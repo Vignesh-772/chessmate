@@ -12,6 +12,8 @@ class BoardPalette {
     required this.selected,
     required this.check,
     required this.hint,
+    required this.arrow,
+    required this.threat,
     required this.coordinateOnLight,
     required this.coordinateOnDark,
   });
@@ -24,6 +26,12 @@ class BoardPalette {
 
   /// Legal-destination markers: a dot on an empty square, a ring on a capture.
   final Color hint;
+
+  /// The suggested-move arrow.
+  final Color arrow;
+
+  /// Squares the opponent attacks, under the threat overlay.
+  final Color threat;
   final Color coordinateOnLight;
   final Color coordinateOnDark;
 
@@ -37,6 +45,8 @@ class BoardPalette {
     selected: Color(0x99F2C14E),
     check: Color(0xCCD64545),
     hint: Color(0x4D1B2A22),
+    arrow: Color(0xCC1F6E52),
+    threat: Color(0x33C0392B),
     coordinateOnLight: Color(0xFF5D8269),
     coordinateOnDark: Color(0xFFE9EDE7),
   );

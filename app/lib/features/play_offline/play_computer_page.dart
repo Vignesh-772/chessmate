@@ -2,6 +2,7 @@ import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../analysis/analysis_page.dart';
 import '../board/chess_board.dart';
 import '../engine/difficulty.dart';
 import '../engine/engine_adapter.dart';
@@ -51,6 +52,16 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
   bool _thinking = false;
   bool _resigned = false;
 
+  /// A suggested move, shown as an arrow until the player moves.
+  NormalMove? _hint;
+
+  /// Budgeted so asking for help stays a decision rather than a habit. The
+  /// number will come from config once that exists — see ADR 0006.
+  static const _hintsPerGame = 3;
+  int _hintsUsed = 0;
+
+  bool _showThreats = false;
+
   /// Bumped whenever the game is reset or abandoned, so a move arriving from a
   /// search we no longer care about is dropped instead of played onto a board
   /// that has moved on.
@@ -86,6 +97,7 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
     setState(() {
       _position = next;
       _history.add((before: before, move: move, san: san));
+      _hint = null; // a hint is about one position only
     });
 
     if (next.isCheck) {
@@ -144,8 +156,48 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
       _history.clear();
       _thinking = false;
       _resigned = false;
+      _hint = null;
+      _hintsUsed = 0;
     });
     if (!_playerToMove) _letComputerMove();
+  }
+
+  Future<void> _requestHint() async {
+    if (_hintsUsed >= _hintsPerGame || _thinking || _isOver || !_playerToMove) {
+      return;
+    }
+    final generation = _generation;
+    setState(() => _thinking = true);
+    final result = await _engine.search(
+      _position,
+      limits: const SearchLimits(
+        depth: 6,
+        moveTime: Duration(milliseconds: 700),
+      ),
+    );
+    if (!mounted || generation != _generation) return;
+    setState(() {
+      _thinking = false;
+      _hint = result.best?.move;
+      if (_hint != null) _hintsUsed++;
+    });
+  }
+
+  void _review() {
+    // positions must be one longer than moves: every `before`, plus where the
+    // game actually ended.
+    final positions = [
+      for (final ply in _history) ply.before,
+      _position,
+    ];
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => AnalysisPage(
+        positions: positions,
+        moves: [for (final ply in _history) ply.move],
+        sans: [for (final ply in _history) ply.san],
+        orientation: widget.playerSide,
+      ),
+    ));
   }
 
   Future<void> _copyPgn() async {
@@ -184,6 +236,12 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
       appBar: AppBar(
         title: Text('Level ${widget.level.level} · ${widget.level.name}'),
         actions: [
+          IconButton(
+            tooltip: _showThreats ? 'Hide threats' : 'Show threats',
+            isSelected: _showThreats,
+            icon: const Icon(Icons.warning_amber_outlined),
+            onPressed: () => setState(() => _showThreats = !_showThreats),
+          ),
           IconButton(
             tooltip: 'Copy PGN',
             icon: const Icon(Icons.content_copy),
@@ -227,6 +285,8 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
                       orientation: widget.playerSide,
                       lastMove: _history.isEmpty ? null : _history.last.move,
                       interactive: _playerToMove && !_thinking && !_isOver,
+                      hint: _hint,
+                      showThreats: _showThreats,
                       onMove: _onPlayerMove,
                     ),
                   ),
@@ -237,31 +297,57 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
             Expanded(flex: 2, child: _MoveStrip(history: _history)),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-              child: Row(
-                spacing: 10,
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: (_history.isEmpty || _thinking) ? null : _takeback,
-                      child: const Text('Takeback'),
+              child: _isOver
+                  ? Row(
+                      spacing: 10,
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: _history.isEmpty ? null : _review,
+                            icon: const Icon(Icons.insights_outlined),
+                            label: const Text('Review game'),
+                          ),
+                        ),
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: _newGame,
+                            child: const Text('New game'),
+                          ),
+                        ),
+                      ],
+                    )
+                  : Row(
+                      spacing: 10,
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed:
+                                (_history.isEmpty || _thinking) ? null : _takeback,
+                            child: const Text('Takeback'),
+                          ),
+                        ),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: (_hintsUsed >= _hintsPerGame ||
+                                    _thinking ||
+                                    !_playerToMove)
+                                ? null
+                                : _requestHint,
+                            icon: const Icon(Icons.lightbulb_outline, size: 18),
+                            label: Text('Hint '
+                                '(${_hintsPerGame - _hintsUsed})'),
+                          ),
+                        ),
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: _history.isEmpty
+                                ? null
+                                : () => setState(() => _resigned = true),
+                            child: const Text('Resign'),
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: (_isOver || _history.isEmpty)
-                          ? null
-                          : () => setState(() => _resigned = true),
-                      child: const Text('Resign'),
-                    ),
-                  ),
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: _history.isEmpty ? null : _newGame,
-                      child: const Text('New game'),
-                    ),
-                  ),
-                ],
-              ),
             ),
           ],
         ),

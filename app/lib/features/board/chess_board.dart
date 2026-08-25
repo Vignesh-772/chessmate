@@ -1,6 +1,7 @@
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 
+import '../../core/chess/moves.dart';
 import '../../core/theme.dart';
 
 /// Unicode solid glyphs. The outline set (U+2654..) renders inconsistently
@@ -30,6 +31,8 @@ class ChessBoard extends StatefulWidget {
     this.orientation = Side.white,
     this.interactive = true,
     this.palette = BoardPalette.tournament,
+    this.hint,
+    this.showThreats = false,
   });
 
   final Position position;
@@ -38,6 +41,12 @@ class ChessBoard extends StatefulWidget {
   final Side orientation;
   final bool interactive;
   final BoardPalette palette;
+
+  /// A suggested move, drawn as an arrow.
+  final NormalMove? hint;
+
+  /// Shade every square the side NOT to move attacks.
+  final bool showThreats;
 
   @override
   State<ChessBoard> createState() => _ChessBoardState();
@@ -76,7 +85,10 @@ class _ChessBoardState extends State<ChessBoard> {
   }
 
   void _recomputeLegalMoves() {
-    _legal = makeLegalMoves(widget.position, includeAlternateCastlingMoves: true);
+    _legal = makeLegalMoves(
+      widget.position,
+      includeAlternateCastlingMoves: true,
+    );
   }
 
   void _clearSelection() {
@@ -207,7 +219,8 @@ class _ChessBoardState extends State<ChessBoard> {
       _dragFrom = null;
       _dragAt = null;
     });
-    if (to != null && (_dests.contains(to) || _resolveCastleTarget(from, to) != to)) {
+    if (to != null &&
+        (_dests.contains(to) || _resolveCastleTarget(from, to) != to)) {
       _attemptMove(from, to);
     }
   }
@@ -238,12 +251,20 @@ class _ChessBoardState extends State<ChessBoard> {
         content: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            for (final role in const [Role.queen, Role.rook, Role.bishop, Role.knight])
+            for (final role in const [
+              Role.queen,
+              Role.rook,
+              Role.bishop,
+              Role.knight,
+            ])
               IconButton(
                 iconSize: 44,
                 tooltip: role.name,
                 onPressed: () => Navigator.of(ctx).pop(role),
-                icon: _PieceGlyph(piece: Piece(color: side, role: role), size: 44),
+                icon: _PieceGlyph(
+                  piece: Piece(color: side, role: role),
+                  size: 44,
+                ),
               ),
           ],
         ),
@@ -261,70 +282,119 @@ class _ChessBoardState extends State<ChessBoard> {
         final side = board / 8;
         final dragFrom = _dragFrom;
 
-        return SizedBox(
-          width: board,
-          height: board,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapDown: (d) => _onTapDown(d, side),
-            onPanDown: (d) => _onPanDown(d, side),
-            onPanStart: (d) => _onPanStart(d, side),
-            onPanUpdate: _onPanUpdate,
-            onPanEnd: (d) => _onPanEnd(d, side),
-            child: Stack(
-              children: [
-                CustomPaint(
-                  size: Size.square(board),
-                  painter: _BoardPainter(
-                    palette: widget.palette,
-                    orientation: widget.orientation,
-                    lastMove: widget.lastMove,
-                    selected: _selected,
-                    checkedKing: _checkedKingSquare(),
-                  ),
-                ),
-                for (final entry in _piecesToDraw(dragFrom))
-                  AnimatedPositioned(
-                    key: ValueKey(entry.$1.value),
-                    duration: const Duration(milliseconds: 130),
-                    curve: Curves.easeOutCubic,
-                    left: _topLeftOf(entry.$1, side).dx,
-                    top: _topLeftOf(entry.$1, side).dy,
-                    width: side,
-                    height: side,
-                    child: IgnorePointer(
-                      child: _PieceGlyph(piece: entry.$2, size: side),
+        return Semantics(
+          // A screen-reader user cannot see the board, so the board has to say
+          // what it is: whose turn it is, what just happened, and whether they
+          // are in check.
+          //
+          // container: true is load-bearing — without it this annotation is
+          // merged into the descendants' nodes and no node carries the label.
+          container: true,
+          label: 'Chess board',
+          value: _describePosition(),
+          child: SizedBox(
+            width: board,
+            height: board,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapDown: (d) => _onTapDown(d, side),
+              onPanDown: (d) => _onPanDown(d, side),
+              onPanStart: (d) => _onPanStart(d, side),
+              onPanUpdate: _onPanUpdate,
+              onPanEnd: (d) => _onPanEnd(d, side),
+              child: Stack(
+                children: [
+                  CustomPaint(
+                    size: Size.square(board),
+                    painter: _BoardPainter(
+                      palette: widget.palette,
+                      orientation: widget.orientation,
+                      lastMove: widget.lastMove,
+                      selected: _selected,
+                      checkedKing: _checkedKingSquare(),
                     ),
                   ),
-                CustomPaint(
-                  size: Size.square(board),
-                  painter: _HintPainter(
-                    palette: widget.palette,
-                    dests: _dests,
-                    board: widget.position.board,
-                    topLeftOf: (sq) => _topLeftOf(sq, side),
-                    side: side,
-                  ),
-                ),
-                if (dragFrom != null && _dragAt != null)
-                  Positioned(
-                    left: _dragAt!.dx - side * 0.6,
-                    top: _dragAt!.dy - side * 0.6,
-                    width: side * 1.2,
-                    height: side * 1.2,
-                    child: IgnorePointer(
-                      child: _PieceGlyph(
-                        piece: widget.position.board.pieceAt(dragFrom)!,
-                        size: side * 1.2,
+                  for (final entry in _piecesToDraw(dragFrom))
+                    AnimatedPositioned(
+                      key: ValueKey(entry.$1.value),
+                      duration: const Duration(milliseconds: 130),
+                      curve: Curves.easeOutCubic,
+                      left: _topLeftOf(entry.$1, side).dx,
+                      top: _topLeftOf(entry.$1, side).dy,
+                      width: side,
+                      height: side,
+                      child: IgnorePointer(
+                        child: _PieceGlyph(piece: entry.$2, size: side),
                       ),
                     ),
+                  if (widget.showThreats)
+                    CustomPaint(
+                      size: Size.square(board),
+                      painter: _ThreatPainter(
+                        colour: widget.palette.threat,
+                        threatened: attackedSquares(
+                          widget.position,
+                          widget.position.turn.opposite,
+                        ),
+                        topLeftOf: (sq) => _topLeftOf(sq, side),
+                        side: side,
+                      ),
+                    ),
+                  CustomPaint(
+                    size: Size.square(board),
+                    painter: _HintPainter(
+                      palette: widget.palette,
+                      dests: _dests,
+                      board: widget.position.board,
+                      topLeftOf: (sq) => _topLeftOf(sq, side),
+                      side: side,
+                    ),
                   ),
-              ],
+                  if (widget.hint != null)
+                    CustomPaint(
+                      size: Size.square(board),
+                      painter: _ArrowPainter(
+                        colour: widget.palette.arrow,
+                        from:
+                            _topLeftOf(widget.hint!.from, side) +
+                            Offset(side / 2, side / 2),
+                        to:
+                            _topLeftOf(widget.hint!.to, side) +
+                            Offset(side / 2, side / 2),
+                        side: side,
+                      ),
+                    ),
+                  if (dragFrom != null && _dragAt != null)
+                    Positioned(
+                      left: _dragAt!.dx - side * 0.6,
+                      top: _dragAt!.dy - side * 0.6,
+                      width: side * 1.2,
+                      height: side * 1.2,
+                      child: IgnorePointer(
+                        child: _PieceGlyph(
+                          piece: widget.position.board.pieceAt(dragFrom)!,
+                          size: side * 1.2,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         );
       },
     );
+  }
+
+  String _describePosition() {
+    final mover = widget.position.turn == Side.white ? 'White' : 'Black';
+    final parts = <String>['$mover to move'];
+    final last = widget.lastMove;
+    if (last != null) {
+      parts.add('last move ${last.from.name} to ${last.to.name}');
+    }
+    if (widget.position.isCheck) parts.add('check');
+    return parts.join(', ');
   }
 
   /// Every piece except the one currently under the finger, which is drawn
@@ -375,7 +445,10 @@ class _BoardPainter extends CustomPainter {
       final rect = Rect.fromLTWH(col * side, row * side, side, side);
 
       final isLight = (file + rank).isOdd;
-      canvas.drawRect(rect, Paint()..color = isLight ? palette.light : palette.dark);
+      canvas.drawRect(
+        rect,
+        Paint()..color = isLight ? palette.light : palette.dark,
+      );
 
       if (sq == lastMove?.from || sq == lastMove?.to) {
         canvas.drawRect(rect, Paint()..color = palette.lastMove);
@@ -388,26 +461,50 @@ class _BoardPainter extends CustomPainter {
           rect.center,
           side * 0.48,
           Paint()
-            ..shader = RadialGradient(
-              colors: [palette.check, palette.check.withValues(alpha: 0)],
-            ).createShader(Rect.fromCircle(center: rect.center, radius: side * 0.48)),
+            ..shader =
+                RadialGradient(
+                  colors: [palette.check, palette.check.withValues(alpha: 0)],
+                ).createShader(
+                  Rect.fromCircle(center: rect.center, radius: side * 0.48),
+                ),
         );
       }
 
       // Coordinates on the outer edges only, in the opposite square colour.
-      final labelColour = isLight ? palette.coordinateOnLight : palette.coordinateOnDark;
+      final labelColour = isLight
+          ? palette.coordinateOnLight
+          : palette.coordinateOnDark;
       if (row == 7) {
-        _label(canvas, labels, sq.name[0], labelColour, side,
-            Offset(rect.right - side * 0.26, rect.bottom - side * 0.28));
+        _label(
+          canvas,
+          labels,
+          sq.name[0],
+          labelColour,
+          side,
+          Offset(rect.right - side * 0.26, rect.bottom - side * 0.28),
+        );
       }
       if (col == 0) {
-        _label(canvas, labels, sq.name[1], labelColour, side,
-            Offset(rect.left + side * 0.06, rect.top + side * 0.04));
+        _label(
+          canvas,
+          labels,
+          sq.name[1],
+          labelColour,
+          side,
+          Offset(rect.left + side * 0.06, rect.top + side * 0.04),
+        );
       }
     }
   }
 
-  void _label(Canvas canvas, TextPainter tp, String text, Color colour, double side, Offset at) {
+  void _label(
+    Canvas canvas,
+    TextPainter tp,
+    String text,
+    Color colour,
+    double side,
+    Offset at,
+  ) {
     tp
       ..text = TextSpan(
         text: text,
@@ -466,7 +563,8 @@ class _HintPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_HintPainter old) => old.dests != dests || old.side != side;
+  bool shouldRepaint(_HintPainter old) =>
+      old.dests != dests || old.side != side;
 }
 
 /// A piece drawn as an outlined Unicode glyph.
@@ -484,23 +582,109 @@ class _PieceGlyph extends StatelessWidget {
     final stroke = isWhite ? const Color(0xFF1B2320) : const Color(0xFFE9EDE7);
     final style = TextStyle(fontSize: size * 0.78, height: 1.0);
 
-    return Center(
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Text(
-            glyph,
-            style: style.copyWith(
-              foreground: Paint()
-                ..style = PaintingStyle.stroke
-                ..strokeWidth = size * 0.05
-                ..strokeJoin = StrokeJoin.round
-                ..color = stroke,
+    // Excluded from semantics deliberately. Each piece is a Unicode glyph in a
+    // Text widget, drawn twice for the outline, so without this the board's
+    // semantics node reads "Chess board" followed by a hundred and twenty-eight
+    // piece characters. The board describes itself; the glyphs are decoration.
+    return ExcludeSemantics(
+      child: Center(
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Text(
+              glyph,
+              style: style.copyWith(
+                foreground: Paint()
+                  ..style = PaintingStyle.stroke
+                  ..strokeWidth = size * 0.05
+                  ..strokeJoin = StrokeJoin.round
+                  ..color = stroke,
+              ),
             ),
-          ),
-          Text(glyph, style: style.copyWith(color: fill)),
-        ],
+            Text(glyph, style: style.copyWith(color: fill)),
+          ],
+        ),
       ),
     );
   }
+}
+
+/// Shades every square the opponent attacks.
+class _ThreatPainter extends CustomPainter {
+  _ThreatPainter({
+    required this.colour,
+    required this.threatened,
+    required this.topLeftOf,
+    required this.side,
+  });
+
+  final Color colour;
+  final SquareSet threatened;
+  final Offset Function(Square) topLeftOf;
+  final double side;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = colour;
+    for (final square in threatened.squares) {
+      canvas.drawRect(topLeftOf(square) & Size(side, side), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ThreatPainter old) =>
+      old.threatened != threatened || old.side != side;
+}
+
+/// Draws the suggested move as an arrow.
+class _ArrowPainter extends CustomPainter {
+  _ArrowPainter({
+    required this.colour,
+    required this.from,
+    required this.to,
+    required this.side,
+  });
+
+  final Color colour;
+  final Offset from;
+  final Offset to;
+  final double side;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final direction = to - from;
+    final length = direction.distance;
+    if (length < 1) return;
+
+    final unit = direction / length;
+    final head = side * 0.34;
+    // Stop the shaft short so it meets the base of the head rather than
+    // poking through its tip.
+    final shaftEnd = to - unit * head;
+
+    final paint = Paint()
+      ..color = colour
+      ..strokeWidth = side * 0.14
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+    canvas.drawLine(from + unit * (side * 0.25), shaftEnd, paint);
+
+    final normal = Offset(-unit.dy, unit.dx);
+    final path = Path()
+      ..moveTo(to.dx, to.dy)
+      ..lineTo(
+        shaftEnd.dx + normal.dx * head * 0.5,
+        shaftEnd.dy + normal.dy * head * 0.5,
+      )
+      ..lineTo(
+        shaftEnd.dx - normal.dx * head * 0.5,
+        shaftEnd.dy - normal.dy * head * 0.5,
+      )
+      ..close();
+    canvas.drawPath(path, Paint()..color = colour);
+  }
+
+  @override
+  bool shouldRepaint(_ArrowPainter old) =>
+      old.from != from || old.to != to || old.colour != colour;
 }

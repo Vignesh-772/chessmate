@@ -67,6 +67,16 @@ make something feel faster — render optimistically and reconcile instead.
   the pod installs, is never linked, and the app builds *successfully* with no
   engine inside. Silent, not loud.
 
+- **Move quality is graded on winning chances, not centipawns.** Losing 200
+  centipawns from level is a blunder; losing the same 200 from +900 is nothing.
+  Grading on raw loss calls both a blunder, which is the feedback that makes
+  review screens feel wrong. See `move_quality.dart`.
+- **Decorative widgets must be excluded from semantics.** The board's pieces are
+  Unicode glyphs in `Text`, drawn twice each for the outline; before they were
+  wrapped in `ExcludeSemantics` the board's accessibility label was "Chess
+  board" followed by 128 piece characters. Any glyph, icon or spacer that a
+  screen reader should not read needs the same treatment.
+
 ## Conventions
 
 - Tests state the rule they protect in the test name, and carry a message

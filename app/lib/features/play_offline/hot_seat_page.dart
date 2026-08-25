@@ -2,6 +2,7 @@ import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../analysis/analysis_page.dart';
 import '../board/chess_board.dart';
 import 'pgn_export.dart';
 
@@ -29,6 +30,7 @@ class _HotSeatPageState extends State<HotSeatPage> {
   final List<_Ply> _history = [];
   Side _orientation = Side.white;
   bool _autoFlip = false;
+  bool _showThreats = false;
 
   bool get _isOver => _terminationLabel(_position) != null;
 
@@ -76,6 +78,17 @@ class _HotSeatPageState extends State<HotSeatPage> {
     );
   }
 
+  void _review() {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => AnalysisPage(
+        positions: [for (final ply in _history) ply.before, _position],
+        moves: [for (final ply in _history) ply.move],
+        sans: [for (final ply in _history) ply.san],
+        orientation: _orientation,
+      ),
+    ));
+  }
+
   void _newGame() {
     setState(() {
       _position = Chess.initial;
@@ -111,6 +124,12 @@ class _HotSeatPageState extends State<HotSeatPage> {
       appBar: AppBar(
         title: const Text('Hot seat'),
         actions: [
+          IconButton(
+            tooltip: _showThreats ? 'Hide threats' : 'Show threats',
+            isSelected: _showThreats,
+            icon: const Icon(Icons.warning_amber_outlined),
+            onPressed: () => setState(() => _showThreats = !_showThreats),
+          ),
           IconButton(
             tooltip: _autoFlip ? 'Auto-flip on' : 'Auto-flip off',
             isSelected: _autoFlip,
@@ -181,6 +200,7 @@ class _HotSeatPageState extends State<HotSeatPage> {
                       orientation: _orientation,
                       lastMove: _history.isEmpty ? null : _history.last.move,
                       interactive: !over,
+                      showThreats: _showThreats,
                       onMove: _onMove,
                     ),
                   ),
@@ -202,11 +222,17 @@ class _HotSeatPageState extends State<HotSeatPage> {
                     ),
                   ),
                   Expanded(
-                    child: FilledButton.icon(
-                      onPressed: _history.isEmpty ? null : _newGame,
-                      icon: const Icon(Icons.restart_alt),
-                      label: const Text('New game'),
-                    ),
+                    child: over
+                        ? FilledButton.icon(
+                            onPressed: _history.isEmpty ? null : _review,
+                            icon: const Icon(Icons.insights_outlined),
+                            label: const Text('Review'),
+                          )
+                        : FilledButton.icon(
+                            onPressed: _history.isEmpty ? null : _newGame,
+                            icon: const Icon(Icons.restart_alt),
+                            label: const Text('New game'),
+                          ),
                   ),
                 ],
               ),

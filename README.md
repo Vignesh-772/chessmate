@@ -4,10 +4,11 @@ Cross-platform chess for Android and iOS: online multiplayer with an
 authoritative server, in-game voice, platform account linking, and an offline
 computer opponent with eight difficulty levels.
 
-**Status: Phase 2 complete.** Eight difficulty levels with Stockfish 11 embedded
-natively on both platforms, an offline engine running off the UI thread, hot-seat
-play, and PGN export. The server boots and talks to Postgres and Valkey. No
-network play yet.
+**Status: Phase 3 in progress.** Eight difficulty levels with Stockfish 11
+embedded natively on both platforms, hint arrows, a threat overlay, and a
+post-game review that grades every move and says what went wrong in words. Plus
+hot-seat play and PGN export. The server boots and talks to Postgres and Valkey.
+No network play yet.
 
 ## Layout
 
@@ -16,7 +17,7 @@ network play yet.
 | `crates/chess-core` | Authoritative rules, game state, clock arithmetic |
 | `crates/protocol` | WebSocket message types shared by server and dev-stub |
 | `crates/server` | Axum service: REST + (later) WebSocket gateway |
-| `app/` | Flutter client: board, difficulty ladder, hot-seat, PGN |
+| `app/` | Flutter client: board, difficulty ladder, review, hot-seat, PGN |
 | `packages/chessmate_engine` | Vendored Stockfish 11 + UCI bridge, as an FFI plugin |
 | `conformance/` | Shared corpus holding both rules engines to the same answers |
 | `infra/` | Local Postgres + Valkey |

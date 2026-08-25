@@ -51,3 +51,22 @@ bool isCapture(Position pos, NormalMove move) {
   return pos.board.roleAt(move.from) == Role.pawn &&
       (move.from.value & 7) != (move.to.value & 7);
 }
+
+/// Every square [side] currently attacks in [pos].
+///
+/// Drives the threat overlay, which is the single most effective teaching
+/// device for a beginner: "which squares are dangerous" is the question they
+/// cannot yet answer by looking.
+///
+/// Note this is attack coverage, not legal moves — a pinned piece still attacks
+/// the squares it guards, and a square defended by a pinned piece is still not
+/// safe to walk onto.
+SquareSet attackedSquares(Position pos, Side side) {
+  var covered = SquareSet.empty;
+  for (final square in pos.board.bySide(side).squares) {
+    final piece = pos.board.pieceAt(square);
+    if (piece == null) continue;
+    covered = covered.union(attacks(piece, square, pos.board.occupied));
+  }
+  return covered;
+}
