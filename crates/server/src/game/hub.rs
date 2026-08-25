@@ -127,9 +127,9 @@ impl Hub {
             return Vec::new();
         }
 
-        let Some(pairing) = self
-            .matchmaker
-            .join(time_control, player, rating, now_ms, colour_seed)
+        let Some(pairing) =
+            self.matchmaker
+                .join_avoiding(time_control, player, rating, now_ms, colour_seed, avoid)
         else {
             return Vec::new();
         };
@@ -638,6 +638,22 @@ mod tests {
     fn a_player_already_in_a_game_cannot_queue_for_another() {
         let (mut hub, _) = paired();
         assert!(hub.queue(player(1), 1500.0, "3+2", 5_000, true).is_empty());
+    }
+
+    #[test]
+    fn the_hub_actually_passes_the_block_list_to_the_matchmaker() {
+        // Regression guard. The matchmaker had its own test for this, and the
+        // hub still called the unfiltered join — so blocking compiled, tested
+        // green, and did nothing. Clippy's unused-variable warning was the only
+        // thing that noticed.
+        let mut hub = Hub::new();
+        hub.queue(player(1), 1500.0, "3+2", 0, true);
+        let events = hub.queue_avoiding(player(2), 1500.0, "3+2", 0, true, &[player(1)]);
+        assert!(
+            events.is_empty(),
+            "a blocked pair must not be matched, however well their ratings fit"
+        );
+        assert_eq!(hub.game_of(player(2)), None);
     }
 
     #[test]
