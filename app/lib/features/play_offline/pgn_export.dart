@@ -27,7 +27,8 @@ String exportPgn({
       'Event': event,
       'Site': 'ChessMate',
       // PGN dates are YYYY.MM.DD with zero padding, not ISO-8601.
-      'Date': '${playedOn.year.toString().padLeft(4, '0')}.'
+      'Date':
+          '${playedOn.year.toString().padLeft(4, '0')}.'
           '${playedOn.month.toString().padLeft(2, '0')}.'
           '${playedOn.day.toString().padLeft(2, '0')}',
       'Round': '-',

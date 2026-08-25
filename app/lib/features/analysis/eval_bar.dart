@@ -42,8 +42,9 @@ class EvalBar extends StatelessWidget {
     return Semantics(
       label: 'Evaluation',
       value: switch (mateIn) {
-        null => '${centipawns >= 0 ? 'White' : 'Black'} by '
-            '${(centipawns.abs() / 100).toStringAsFixed(1)}',
+        null =>
+          '${centipawns >= 0 ? 'White' : 'Black'} by '
+              '${(centipawns.abs() / 100).toStringAsFixed(1)}',
         0 => 'Checkmate',
         final m => '${m > 0 ? 'White' : 'Black'} mates in ${m.abs()}',
       },

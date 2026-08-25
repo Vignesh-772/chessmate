@@ -2,6 +2,8 @@ import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/settings.dart';
+import '../../core/sound.dart';
 import '../analysis/analysis_page.dart';
 import '../board/chess_board.dart';
 import 'pgn_export.dart';
@@ -30,7 +32,7 @@ class _HotSeatPageState extends State<HotSeatPage> {
   final List<_Ply> _history = [];
   Side _orientation = Side.white;
   bool _autoFlip = false;
-  bool _showThreats = false;
+  bool _showThreats = Settings.instance.threatsByDefault;
 
   bool get _isOver => _terminationLabel(_position) != null;
 
@@ -47,12 +49,20 @@ class _HotSeatPageState extends State<HotSeatPage> {
 
     // Distinct feedback per event: a capture should not feel like a quiet move,
     // and check should not feel like either.
-    if (next.isCheck) {
+    // Sound and haptics carry the same three-way distinction, so the game is
+    // legible with either one switched off.
+    if (_terminationLabel(next) != null) {
       HapticFeedback.heavyImpact();
+      Sounds.instance.play(Sfx.gameEnd);
+    } else if (next.isCheck) {
+      HapticFeedback.heavyImpact();
+      Sounds.instance.play(Sfx.check);
     } else if (before.board.pieceAt(move.to) != null) {
       HapticFeedback.mediumImpact();
+      Sounds.instance.play(Sfx.capture);
     } else {
       HapticFeedback.selectionClick();
+      Sounds.instance.play(Sfx.move);
     }
   }
 
@@ -73,20 +83,21 @@ class _HotSeatPageState extends State<HotSeatPage> {
     );
     await Clipboard.setData(ClipboardData(text: pgn));
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('PGN copied')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('PGN copied')));
   }
 
   void _review() {
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => AnalysisPage(
-        positions: [for (final ply in _history) ply.before, _position],
-        moves: [for (final ply in _history) ply.move],
-        sans: [for (final ply in _history) ply.san],
-        orientation: _orientation,
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AnalysisPage(
+          positions: [for (final ply in _history) ply.before, _position],
+          moves: [for (final ply in _history) ply.move],
+          sans: [for (final ply in _history) ply.san],
+          orientation: _orientation,
+        ),
       ),
-    ));
+    );
   }
 
   void _newGame() {
@@ -149,7 +160,9 @@ class _HotSeatPageState extends State<HotSeatPage> {
             tooltip: 'Flip board',
             icon: const Icon(Icons.screen_rotation_alt),
             onPressed: () => setState(() {
-              _orientation = _orientation == Side.white ? Side.black : Side.white;
+              _orientation = _orientation == Side.white
+                  ? Side.black
+                  : Side.white;
             }),
           ),
         ],
@@ -167,8 +180,8 @@ class _HotSeatPageState extends State<HotSeatPage> {
                     color: over
                         ? theme.colorScheme.primary
                         : (_position.turn == Side.white
-                            ? theme.colorScheme.onSurface
-                            : theme.colorScheme.onSurfaceVariant),
+                              ? theme.colorScheme.onSurface
+                              : theme.colorScheme.onSurfaceVariant),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -179,9 +192,12 @@ class _HotSeatPageState extends State<HotSeatPage> {
                       ),
                     ),
                   ),
-                  Text('${_history.length} ply',
-                      style: theme.textTheme.labelMedium
-                          ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+                  Text(
+                    '${_history.length} ply',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -201,6 +217,7 @@ class _HotSeatPageState extends State<HotSeatPage> {
                       lastMove: _history.isEmpty ? null : _history.last.move,
                       interactive: !over,
                       showThreats: _showThreats,
+                      palette: Settings.instance.palette,
                       onMove: _onMove,
                     ),
                   ),
@@ -256,8 +273,9 @@ class _MoveList extends StatelessWidget {
       return Center(
         child: Text(
           'Drag a piece, or tap it and tap where it goes.',
-          style: theme.textTheme.bodyMedium
-              ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
         ),
       );
     }
@@ -274,11 +292,13 @@ class _MoveList extends StatelessWidget {
             children: [
               SizedBox(
                 width: 34,
-                child: Text('$number.',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    )),
+                child: Text(
+                  '$number.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
               ),
               SizedBox(width: 64, child: Text(white)),
               SizedBox(width: 64, child: Text(black)),

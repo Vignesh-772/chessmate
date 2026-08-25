@@ -5,10 +5,21 @@ import 'dart_engine.dart';
 import 'engine_adapter.dart';
 
 /// Everything the worker needs, in a form that can cross an isolate boundary.
-typedef _Request = (String fen, int? depth, int? moveTimeMs, int? maxNodes, int multiPv);
+typedef _Request = (
+  String fen,
+  int? depth,
+  int? moveTimeMs,
+  int? maxNodes,
+  int multiPv,
+);
 
 /// Ranked moves plus search statistics, as plain data.
-typedef _Response = (List<(String, int, int?)> moves, int depth, int nodes, int elapsedUs);
+typedef _Response = (
+  List<(String, int, int?)> moves,
+  int depth,
+  int nodes,
+  int elapsedUs,
+);
 
 /// Runs the search in a background isolate.
 ///
@@ -52,17 +63,13 @@ class IsolateEngine implements EngineAdapter {
     int multiPv = 1,
   }) async {
     final generation = _generation;
-    final response = await compute(
-      _searchWorker,
-      (
-        position.fen,
-        limits.depth,
-        limits.moveTime?.inMilliseconds,
-        limits.maxNodes,
-        multiPv,
-      ),
-      debugLabel: 'chess-search',
-    );
+    final response = await compute(_searchWorker, (
+      position.fen,
+      limits.depth,
+      limits.moveTime?.inMilliseconds,
+      limits.maxNodes,
+      multiPv,
+    ), debugLabel: 'chess-search');
 
     if (generation != _generation) {
       // A stop() landed while we were searching; the caller has moved on.
@@ -78,7 +85,11 @@ class IsolateEngine implements EngineAdapter {
     return SearchResult(
       ranked: [
         for (final (uci, score, mateIn) in moves)
-          ScoredMove(move: NormalMove.fromUci(uci), score: score, mateIn: mateIn),
+          ScoredMove(
+            move: NormalMove.fromUci(uci),
+            score: score,
+            mateIn: mateIn,
+          ),
       ],
       depth: depth,
       nodes: nodes,

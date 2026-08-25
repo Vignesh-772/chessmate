@@ -24,11 +24,18 @@ List<NormalMove> legalMoves(Position pos) {
   makeLegalMoves(pos, includeAlternateCastlingMoves: true).forEach((from, tos) {
     final role = pos.board.roleAt(from);
     for (final to in tos) {
-      if (role == Role.king && from == kingSquare && isRookSquareCastle(from, to)) {
+      if (role == Role.king &&
+          from == kingSquare &&
+          isRookSquareCastle(from, to)) {
         continue;
       }
       if (role == Role.pawn && (to.value >= 56 || to.value < 8)) {
-        for (final piece in const [Role.queen, Role.rook, Role.bishop, Role.knight]) {
+        for (final piece in const [
+          Role.queen,
+          Role.rook,
+          Role.bishop,
+          Role.knight,
+        ]) {
           out.add(NormalMove(from: from, to: to, promotion: piece));
         }
       } else {

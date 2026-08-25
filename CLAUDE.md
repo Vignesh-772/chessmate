@@ -77,6 +77,13 @@ make something feel faster — render optimistically and reconcile instead.
   board" followed by 128 piece characters. Any glyph, icon or spacer that a
   screen reader should not read needs the same treatment.
 
+- **Puzzle solutions are generated, never hand-written** (`tool/generate_puzzles.dart`),
+  and a position is rejected unless one move is clearly best. Same rule as the
+  conformance corpus: author the inputs, generate the expectations.
+- **Sound is decoration and fails silently.** `Sounds` swallows every error,
+  including the unregistered platform channel in every widget test. Audio must
+  never turn into a move that did not happen.
+
 ## Conventions
 
 - Tests state the rule they protect in the test name, and carry a message

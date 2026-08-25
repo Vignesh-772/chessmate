@@ -4,11 +4,15 @@ Cross-platform chess for Android and iOS: online multiplayer with an
 authoritative server, in-game voice, platform account linking, and an offline
 computer opponent with eight difficulty levels.
 
-**Status: Phase 3 in progress.** Eight difficulty levels with Stockfish 11
-embedded natively on both platforms, hint arrows, a threat overlay, and a
-post-game review that grades every move and says what went wrong in words. Plus
-hot-seat play and PGN export. The server boots and talks to Postgres and Valkey.
-No network play yet.
+**Status: Phase 3 complete.** Eight difficulty levels with Stockfish 11 embedded
+natively on both platforms, hint arrows, a threat overlay, a post-game review
+that grades every move and says what went wrong in words, puzzles (a daily one
+plus every position you got wrong), sound, three board palettes including a
+colour-blind-safe one, and hot-seat play with PGN export. The server boots and
+talks to Postgres and Valkey. No network play yet.
+
+Still owed from Phase 3: a licensed piece set. The board currently draws
+outlined Unicode glyphs, which are legible and consistent but are placeholders.
 
 ## Layout
 
@@ -46,6 +50,23 @@ cargo deny check licenses bans sources
 
 cd app && flutter analyze && flutter test
 ```
+
+### Generated content
+
+Two things in this repository are derived rather than written, and both follow
+the same rule: **author the inputs, generate the expectations.**
+
+```sh
+python3 tools/generate_sounds.py             # assets/sounds/*.wav
+cd app && dart run tool/generate_puzzles.dart  # assets/puzzles.json
+```
+
+Sounds are synthesised so the repository carries no third-party audio. Puzzle
+solutions come from the engine, and a position is only accepted as a puzzle if
+one move is at least 250 centipawns better than every alternative — otherwise it
+is a position, not a puzzle, and marking a reasonable move wrong is the fastest
+way to lose a player's trust. One authored position is currently rejected by
+that rule, which is the rule working.
 
 ### The conformance corpus
 

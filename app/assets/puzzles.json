@@ -1,0 +1,78 @@
+{
+  "generated_by": "dart run tool/generate_puzzles.dart",
+  "required_margin_centipawns": 250,
+  "puzzles": [
+    {
+      "name": "Back rank",
+      "theme": "Mate in one",
+      "hint": "His own pawns are the problem.",
+      "fen": "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1",
+      "side_to_move": "white",
+      "solution": "a1a8",
+      "solution_san": "Ra8#",
+      "margin": 99794,
+      "mate_in": 1,
+      "legal_move_count": 17
+    },
+    {
+      "name": "Royal fork",
+      "theme": "Fork",
+      "hint": "One square attacks both.",
+      "fen": "4k3/8/8/1q3N2/8/8/8/4K3 w - - 0 1",
+      "side_to_move": "white",
+      "solution": "f5d6",
+      "solution_san": "Nd6+",
+      "margin": 870,
+      "mate_in": null,
+      "legal_move_count": 11
+    },
+    {
+      "name": "Free queen",
+      "theme": "Hanging piece",
+      "hint": "Nothing is defending it.",
+      "fen": "rnb1kbnr/ppp1pppp/8/3q4/8/2N5/PPPPPPPP/R1BQKBNR w KQkq - 0 1",
+      "side_to_move": "white",
+      "solution": "c3d5",
+      "solution_san": "Nxd5",
+      "margin": 845,
+      "mate_in": null,
+      "legal_move_count": 22
+    },
+    {
+      "name": "One square from home",
+      "theme": "Promotion",
+      "hint": "The knight cannot get back in time.",
+      "fen": "8/P5k1/8/1n6/8/8/8/6K1 w - - 0 1",
+      "side_to_move": "white",
+      "solution": "a7a8q",
+      "solution_san": "a8=Q",
+      "margin": 450,
+      "mate_in": null,
+      "legal_move_count": 9
+    },
+    {
+      "name": "Two moves in",
+      "theme": "Mate in one",
+      "hint": "He has opened the door to his own king.",
+      "fen": "rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq g3 0 2",
+      "side_to_move": "black",
+      "solution": "d8h4",
+      "solution_san": "Qh4#",
+      "margin": 99879,
+      "mate_in": 1,
+      "legal_move_count": 30
+    },
+    {
+      "name": "Knight takes all",
+      "theme": "Fork",
+      "hint": "Check first, collect afterwards.",
+      "fen": "r3k3/8/8/1N6/8/8/8/4K3 w - - 0 1",
+      "side_to_move": "white",
+      "solution": "b5c7",
+      "solution_san": "Nc7+",
+      "margin": 410,
+      "mate_in": null,
+      "legal_move_count": 11
+    }
+  ]
+}

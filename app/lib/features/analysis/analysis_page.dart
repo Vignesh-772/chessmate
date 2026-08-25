@@ -1,7 +1,9 @@
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 
+import '../../core/settings.dart';
 import '../board/chess_board.dart';
+import '../puzzles/puzzle.dart';
 import '../engine/engine_adapter.dart';
 import '../engine/isolate_engine.dart';
 import 'eval_bar.dart';
@@ -64,11 +66,31 @@ class _AnalysisPageState extends State<AnalysisPage> {
 
   MoveAssessment? get _current =>
       _cursor > 0 && _cursor - 1 < _assessments.length
-          ? _assessments[_cursor - 1]
-          : null;
+      ? _assessments[_cursor - 1]
+      : null;
 
-  void _goTo(int cursor) => setState(
-      () => _cursor = cursor.clamp(0, widget.positions.length - 1));
+  /// Keeps the position the player got wrong, with the engine's move as the
+  /// answer. This is where the "your mistakes" set comes from: no content
+  /// pipeline, and every puzzle is one they have already failed once.
+  Future<void> _practise(MoveAssessment assessment) async {
+    final before = widget.positions[assessment.ply];
+    await PuzzleStore.instance.save(
+      Puzzle(
+        name: 'Move ${assessment.moveNumber}',
+        theme: '${assessment.quality.label} in your game',
+        fen: before.fen,
+        solution: assessment.bestMove!.uci,
+        solutionSan: assessment.bestSan ?? assessment.bestMove!.uci,
+        hint: 'You played ${assessment.san} here.',
+      ),
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Saved to your mistakes')));
+  }
+
+  void _goTo(int cursor) =>
+      setState(() => _cursor = cursor.clamp(0, widget.positions.length - 1));
 
   @override
   Widget build(BuildContext context) {
@@ -79,7 +101,9 @@ class _AnalysisPageState extends State<AnalysisPage> {
     // White's.
     final centipawns = current == null
         ? 0
-        : (current.mover == Side.white ? current.scoreAfter : -current.scoreAfter);
+        : (current.mover == Side.white
+              ? current.scoreAfter
+              : -current.scoreAfter);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Game review')),
@@ -110,6 +134,7 @@ class _AnalysisPageState extends State<AnalysisPage> {
                             position: widget.positions[_cursor],
                             orientation: widget.orientation,
                             lastMove: current?.move,
+                            palette: Settings.instance.palette,
                             interactive: false,
                             onMove: (_) {},
                           ),
@@ -120,7 +145,13 @@ class _AnalysisPageState extends State<AnalysisPage> {
                 ),
               ),
             ),
-            _Verdict(assessment: current, analysed: _done),
+            _Verdict(
+              assessment: current,
+              analysed: _done,
+              onPractise: current != null && current.bestMove != null
+                  ? () => _practise(current)
+                  : null,
+            ),
             Expanded(
               flex: 2,
               child: _AnalysedMoveList(
@@ -144,8 +175,10 @@ class _AnalysisPageState extends State<AnalysisPage> {
                     onPressed: _cursor == 0 ? null : () => _goTo(_cursor - 1),
                     icon: const Icon(Icons.chevron_left),
                   ),
-                  Text('$_cursor / ${widget.positions.length - 1}',
-                      style: theme.textTheme.labelLarge),
+                  Text(
+                    '$_cursor / ${widget.positions.length - 1}',
+                    style: theme.textTheme.labelLarge,
+                  ),
                   IconButton.filledTonal(
                     tooltip: 'Next move',
                     onPressed: _cursor >= widget.positions.length - 1
@@ -192,31 +225,39 @@ class _Summary extends StatelessWidget {
         assessments.where((a) => a.mover == side && a.quality == q).length;
 
     Widget column(Side side) => Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(side == Side.white ? 'White' : 'Black',
-                style: theme.textTheme.labelMedium
-                    ?.copyWith(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 2),
-            for (final q in [
-              MoveQuality.blunder,
-              MoveQuality.mistake,
-              MoveQuality.inaccuracy,
-            ])
-              if (count(side, q) > 0)
-                Text('${count(side, q)} ${q.label.toLowerCase()}'
-                    '${count(side, q) == 1 ? '' : 's'}',
-                    style: theme.textTheme.bodySmall
-                        ?.copyWith(color: qualityColour(q, theme.colorScheme))),
-            if (count(side, MoveQuality.blunder) == 0 &&
-                count(side, MoveQuality.mistake) == 0 &&
-                count(side, MoveQuality.inaccuracy) == 0)
-              Text('Clean game',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                      color: qualityColour(
-                          MoveQuality.best, theme.colorScheme))),
-          ],
-        );
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          side == Side.white ? 'White' : 'Black',
+          style: theme.textTheme.labelMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 2),
+        for (final q in [
+          MoveQuality.blunder,
+          MoveQuality.mistake,
+          MoveQuality.inaccuracy,
+        ])
+          if (count(side, q) > 0)
+            Text(
+              '${count(side, q)} ${q.label.toLowerCase()}'
+              '${count(side, q) == 1 ? '' : 's'}',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: qualityColour(q, theme.colorScheme),
+              ),
+            ),
+        if (count(side, MoveQuality.blunder) == 0 &&
+            count(side, MoveQuality.mistake) == 0 &&
+            count(side, MoveQuality.inaccuracy) == 0)
+          Text(
+            'Clean game',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: qualityColour(MoveQuality.best, theme.colorScheme),
+            ),
+          ),
+      ],
+    );
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
@@ -231,10 +272,15 @@ class _Summary extends StatelessWidget {
 }
 
 class _Verdict extends StatelessWidget {
-  const _Verdict({required this.assessment, required this.analysed});
+  const _Verdict({
+    required this.assessment,
+    required this.analysed,
+    this.onPractise,
+  });
 
   final MoveAssessment? assessment;
   final bool analysed;
+  final VoidCallback? onPractise;
 
   @override
   Widget build(BuildContext context) {
@@ -244,8 +290,9 @@ class _Verdict extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
         child: Text(
           analysed ? 'Starting position.' : 'Analysing…',
-          style: theme.textTheme.bodyMedium
-              ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
         ),
       );
     }
@@ -256,19 +303,27 @@ class _Verdict extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('${a.moveNumber}${a.mover == Side.white ? '.' : '...'} ${a.san}',
-              style: theme.textTheme.titleSmall
-                  ?.copyWith(fontWeight: FontWeight.w700)),
+          Text(
+            '${a.moveNumber}${a.mover == Side.white ? '.' : '...'} ${a.san}',
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
           const SizedBox(width: 8),
-          Text(a.quality.label,
-              style: theme.textTheme.titleSmall
-                  ?.copyWith(color: colour, fontWeight: FontWeight.w600)),
+          Text(
+            a.quality.label,
+            style: theme.textTheme.titleSmall?.copyWith(
+              color: colour,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
               a.note ?? '',
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
         ],
@@ -327,21 +382,27 @@ class _AnalysedMoveList extends StatelessWidget {
 
     final rows = <Widget>[];
     for (var i = 0; i < assessments.length; i += 2) {
-      rows.add(Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
-        child: Row(children: [
-          SizedBox(
-            width: 32,
-            child: Text('${(i ~/ 2) + 1}.',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                )),
+      rows.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 32,
+                child: Text(
+                  '${(i ~/ 2) + 1}.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              cell(i),
+              cell(i + 1),
+            ],
           ),
-          cell(i),
-          cell(i + 1),
-        ]),
-      ));
+        ),
+      );
     }
     return ListView(children: rows);
   }

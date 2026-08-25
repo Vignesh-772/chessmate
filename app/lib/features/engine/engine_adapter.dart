@@ -4,8 +4,10 @@ import 'package:dartchess/dartchess.dart';
 /// think forever.
 class SearchLimits {
   const SearchLimits({this.depth, this.moveTime, this.maxNodes})
-      : assert(depth != null || moveTime != null || maxNodes != null,
-            'a search needs at least one limit');
+    : assert(
+        depth != null || moveTime != null || maxNodes != null,
+        'a search needs at least one limit',
+      );
 
   final int? depth;
   final Duration? moveTime;
@@ -29,8 +31,7 @@ class ScoredMove {
   bool get isMate => mateIn != null;
 
   @override
-  String toString() =>
-      '${move.uci}(${isMate ? "#$mateIn" : score})';
+  String toString() => '${move.uci}(${isMate ? "#$mateIn" : score})';
 }
 
 /// The outcome of a search. [ranked] is ordered best-first and is never empty

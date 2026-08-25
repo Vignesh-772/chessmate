@@ -103,7 +103,9 @@ class UciParser {
     final deepest = <int, UciInfo>{};
     for (final info in infos) {
       final held = deepest[info.multipv];
-      if (held == null || info.depth >= held.depth) deepest[info.multipv] = info;
+      if (held == null || info.depth >= held.depth) {
+        deepest[info.multipv] = info;
+      }
     }
     final ordered = deepest.keys.toList()..sort();
     return [

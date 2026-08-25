@@ -1,0 +1,36 @@
+[
+  { "name": "Back rank",
+    "theme": "Mate in one",
+    "hint": "His own pawns are the problem.",
+    "fen": "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1" },
+
+  { "name": "Royal fork",
+    "theme": "Fork",
+    "hint": "One square attacks both.",
+    "fen": "4k3/8/8/1q3N2/8/8/8/4K3 w - - 0 1" },
+
+  { "name": "Corner to corner",
+    "theme": "Mate in two",
+    "hint": "Take the seventh rank first.",
+    "fen": "7k/8/8/8/8/8/R7/1R5K w - - 0 1" },
+
+  { "name": "Free queen",
+    "theme": "Hanging piece",
+    "hint": "Nothing is defending it.",
+    "fen": "rnb1kbnr/ppp1pppp/8/3q4/8/2N5/PPPPPPPP/R1BQKBNR w KQkq - 0 1" },
+
+  { "name": "One square from home",
+    "theme": "Promotion",
+    "hint": "The knight cannot get back in time.",
+    "fen": "8/P5k1/8/1n6/8/8/8/6K1 w - - 0 1" },
+
+  { "name": "Two moves in",
+    "theme": "Mate in one",
+    "hint": "He has opened the door to his own king.",
+    "fen": "rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq g3 0 2" },
+
+  { "name": "Knight takes all",
+    "theme": "Fork",
+    "hint": "Check first, collect afterwards.",
+    "fen": "r3k3/8/8/1N6/8/8/8/4K3 w - - 0 1" }
+]

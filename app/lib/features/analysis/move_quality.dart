@@ -18,8 +18,7 @@ enum MoveQuality {
   /// player expects.
   final String glyph;
 
-  bool get isBad =>
-      this == inaccuracy || this == mistake || this == blunder;
+  bool get isBad => this == inaccuracy || this == mistake || this == blunder;
 }
 
 /// Converts a centipawn evaluation into a probability of winning, from the

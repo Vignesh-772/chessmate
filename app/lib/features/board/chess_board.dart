@@ -1,7 +1,10 @@
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 
+import 'package:flutter/services.dart';
+
 import '../../core/chess/moves.dart';
+import '../../core/sound.dart';
 import '../../core/theme.dart';
 
 /// Unicode solid glyphs. The outline set (U+2654..) renders inconsistently
@@ -172,6 +175,9 @@ class _ChessBoardState extends State<ChessBoard> {
     if (_isOwnPiece(sq)) {
       _select(sq);
     } else {
+      // Tapping a square this piece cannot reach is a rejected move, not just
+      // a deselection — say so, quietly.
+      if (selected != null) _rejected();
       setState(_clearSelection);
     }
   }
@@ -223,6 +229,11 @@ class _ChessBoardState extends State<ChessBoard> {
         (_dests.contains(to) || _resolveCastleTarget(from, to) != to)) {
       _attemptMove(from, to);
     }
+  }
+
+  void _rejected() {
+    HapticFeedback.lightImpact();
+    Sounds.instance.play(Sfx.illegal);
   }
 
   Future<void> _attemptMove(Square from, Square rawTo) async {

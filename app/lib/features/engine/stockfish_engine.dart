@@ -4,7 +4,9 @@ import 'dart:isolate';
 import 'package:dartchess/dartchess.dart';
 
 import 'engine_adapter.dart';
+
 import 'package:chessmate_engine/chessmate_engine.dart';
+
 import 'uci.dart';
 
 /// Reads engine output forever and forwards it to the app.
@@ -172,8 +174,10 @@ class StockfishEngine implements EngineAdapter {
       // Never leave the engine searching: the next call would see this search's
       // output and answer the wrong question.
       bindings.send('stop');
-      bestMove = await finished.future
-          .timeout(const Duration(seconds: 5), onTimeout: () => null);
+      bestMove = await finished.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => null,
+      );
     } finally {
       await subscription.cancel();
     }
@@ -235,6 +239,5 @@ class StockfishEngine implements EngineAdapter {
   Future<String> _expect(
     bool Function(String) matches, {
     Duration timeout = const Duration(seconds: 15),
-  }) =>
-      _lines.stream.firstWhere(matches).timeout(timeout);
+  }) => _lines.stream.firstWhere(matches).timeout(timeout);
 }

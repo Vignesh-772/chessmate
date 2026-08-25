@@ -146,7 +146,13 @@ class DartEngine implements EngineAdapter {
 
     var bestScore = -mateScore * 2;
     for (final move in _orderMoves(pos, moves)) {
-      final score = -_negamax(pos.playUnchecked(move), depth - 1, -beta, -alpha, ply + 1);
+      final score = -_negamax(
+        pos.playUnchecked(move),
+        depth - 1,
+        -beta,
+        -alpha,
+        ply + 1,
+      );
       if (score > bestScore) bestScore = score;
       if (bestScore > alpha) alpha = bestScore;
       if (alpha >= beta) break; // opponent would never allow this line
@@ -188,7 +194,8 @@ class DartEngine implements EngineAdapter {
       final victim = pos.board.roleAt(m.to);
       if (victim != null) {
         final attacker = pos.board.roleAt(m.from) ?? Role.pawn;
-        score += 8000 + centipawnValues[victim]! * 10 - centipawnValues[attacker]!;
+        score +=
+            8000 + centipawnValues[victim]! * 10 - centipawnValues[attacker]!;
       } else if (isCapture(pos, m)) {
         score += 8000 + centipawnValues[Role.pawn]! * 10; // en passant
       }

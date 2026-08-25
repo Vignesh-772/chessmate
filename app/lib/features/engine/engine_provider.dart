@@ -1,7 +1,9 @@
 import 'difficulty.dart';
 import 'engine_adapter.dart';
 import 'isolate_engine.dart';
+
 import 'package:chessmate_engine/chessmate_engine.dart';
+
 import 'stockfish_engine.dart';
 
 /// Picks the engine for a difficulty level.

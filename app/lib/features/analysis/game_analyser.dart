@@ -88,8 +88,10 @@ class GameAnalyser {
     required List<String> sans,
     required List<MoveAssessment> into,
   }) async* {
-    assert(positions.length == moves.length + 1,
-        'positions must include the final position');
+    assert(
+      positions.length == moves.length + 1,
+      'positions must include the final position',
+    );
 
     final results = <SearchResult>[];
     for (var i = 0; i < positions.length; i++) {
@@ -98,15 +100,17 @@ class GameAnalyser {
     }
 
     for (var i = 0; i < moves.length; i++) {
-      into.add(_assess(
-        ply: i,
-        before: positions[i],
-        after: positions[i + 1],
-        move: moves[i],
-        san: sans[i],
-        beforeResult: results[i],
-        afterResult: results[i + 1],
-      ));
+      into.add(
+        _assess(
+          ply: i,
+          before: positions[i],
+          after: positions[i + 1],
+          move: moves[i],
+          san: sans[i],
+          beforeResult: results[i],
+          afterResult: results[i + 1],
+        ),
+      );
     }
   }
 
