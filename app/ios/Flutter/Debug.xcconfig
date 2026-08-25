@@ -1,1 +1,6 @@
+// Pull in CocoaPods' settings before Flutter's own. Required because the
+// chessmate_engine pod (vendored Stockfish) is integrated with CocoaPods while
+// Flutter's plugins use Swift Package Manager; without this line pod install
+// cannot set the base configuration and the build fails as out of sync.
+#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"
 #include "Generated.xcconfig"

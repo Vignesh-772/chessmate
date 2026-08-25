@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import '../board/chess_board.dart';
 import '../engine/difficulty.dart';
 import '../engine/engine_adapter.dart';
-import '../engine/isolate_engine.dart';
+import '../engine/engine_provider.dart';
 import 'pgn_export.dart';
 
 class PlayComputerPage extends StatefulWidget {
@@ -20,7 +20,9 @@ class PlayComputerPage extends StatefulWidget {
   final DifficultyLevel level;
   final Side playerSide;
 
-  /// The engine to play against. Defaults to the background-isolate search.
+  /// The engine to play against. Defaults to whatever [EngineProvider] picks
+  /// for this level — the native engine at the top of the ladder, the Dart
+  /// search below it.
   ///
   /// This is the seam ADR 0006 exists for: the native engine will arrive here
   /// without this page changing, and tests inject an in-process engine so they
@@ -39,7 +41,8 @@ class PlayComputerPage extends StatefulWidget {
 }
 
 class _PlayComputerPageState extends State<PlayComputerPage> {
-  late final EngineAdapter _engine = widget.engine ?? IsolateEngine();
+  late final EngineAdapter _engine =
+      widget.engine ?? EngineProvider.forLevel(widget.level);
   late final ComputerPlayer _computer =
       ComputerPlayer(engine: _engine, level: widget.level);
 

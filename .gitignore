@@ -8,6 +8,16 @@ app/.dart_tool/
 app/.flutter-plugins*
 app/ios/Pods/
 app/ios/.symlinks/
+app/ios/Podfile.lock
+app/ios/Flutter/ephemeral/
+app/android/app/.cxx/
+app/.flutter-plugins-dependencies
+packages/*/.dart_tool/
+packages/*/android/.cxx/
+packages/*/android/build/
+packages/*/ios/Pods/
+packages/*/.flutter-plugins*
+packages/*/build/
 app/android/.gradle/
 app/android/local.properties
 *.iml

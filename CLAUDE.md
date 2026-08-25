@@ -52,6 +52,21 @@ make something feel faster — render optimistically and reconcile instead.
 - **`pumpAndSettle` never settles while an indeterminate progress indicator is
   on screen.** It schedules frames forever. Poll for a condition instead.
 
+- **Stockfish is one engine per process** (ADR 0007). Its thread pool and
+  transposition table are globals, so `StockfishEngine()` returns a singleton
+  and `dispose()` is a no-op. `terminate()` is terminal — nothing restarts after
+  it. Use `stop()` to abandon a search.
+- **The native build is C++14, not 17.** Stockfish 11 defines its own `clamp()`.
+  Do not "modernise" it, and do not patch the vendored sources — a version bump
+  should stay a clean re-copy.
+- **`packages/chessmate_engine/ios/Classes` is generated.** CocoaPods cannot glob
+  outside the pod root and does not follow symlinks (Ruby's `Dir.glob` does,
+  which makes a broken podspec look fine). Run
+  `tool/generate_ios_sources.sh` after touching anything in `src/`.
+- **iOS requires `flutter config --no-enable-swift-package-manager`.** Without it
+  the pod installs, is never linked, and the app builds *successfully* with no
+  engine inside. Silent, not loud.
+
 ## Conventions
 
 - Tests state the rule they protect in the test name, and carry a message

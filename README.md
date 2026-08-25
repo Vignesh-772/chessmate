@@ -4,13 +4,10 @@ Cross-platform chess for Android and iOS: online multiplayer with an
 authoritative server, in-game voice, platform account linking, and an offline
 computer opponent with eight difficulty levels.
 
-**Status: Phase 2 — playing the computer.** Eight difficulty levels, an offline
-engine running off the UI thread, hot-seat play, and PGN export. The server boots
-and talks to Postgres and Valkey. No network play yet.
-
-Levels 1-6 hit their target strengths. Levels 7-8 are capped by the current
-engine at roughly 1900-2000 until Stockfish lands — see
-[ADR 0006](docs/adr/0006-engine-adapter.md).
+**Status: Phase 2 complete.** Eight difficulty levels with Stockfish 11 embedded
+natively on both platforms, an offline engine running off the UI thread, hot-seat
+play, and PGN export. The server boots and talks to Postgres and Valkey. No
+network play yet.
 
 ## Layout
 
@@ -19,7 +16,8 @@ engine at roughly 1900-2000 until Stockfish lands — see
 | `crates/chess-core` | Authoritative rules, game state, clock arithmetic |
 | `crates/protocol` | WebSocket message types shared by server and dev-stub |
 | `crates/server` | Axum service: REST + (later) WebSocket gateway |
-| `app/` | Flutter client: board, offline engine, difficulty ladder, hot-seat |
+| `app/` | Flutter client: board, difficulty ladder, hot-seat, PGN |
+| `packages/chessmate_engine` | Vendored Stockfish 11 + UCI bridge, as an FFI plugin |
 | `conformance/` | Shared corpus holding both rules engines to the same answers |
 | `infra/` | Local Postgres + Valkey |
 | `docs/adr/` | Why things are the way they are. Read these first. |
@@ -68,6 +66,28 @@ test fails if the two files fall out of step.
 out of the server's dependency tree; see
 [ADR 0005](docs/adr/0005-licensing-posture.md) for why that specific licence is
 the one that matters.
+
+## iOS setup — one required step
+
+```sh
+flutter config --no-enable-swift-package-manager
+```
+
+The engine plugin is CocoaPods only. With Swift Package Manager enabled the pod
+installs but is never linked, and **the app builds cleanly with no engine in
+it** — which is a far worse failure than a build error. This is a
+developer-machine setting the repository cannot carry, so CI sets it too.
+Details, and the follow-up to adopt SPM, are in
+[ADR 0007](docs/adr/0007-stockfish-11.md).
+
+## Running the engine tests on a device
+
+The UCI protocol is covered by host tests. The native library can only be
+verified on a real device or simulator:
+
+```sh
+flutter test integration_test/stockfish_test.dart -d <device>
+```
 
 ## Toolchain
 

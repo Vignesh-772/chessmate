@@ -1,0 +1,39 @@
+group = "com.chessmate.chessmate_engine"
+version = "0.1.0"
+
+buildscript {
+    repositories { google(); mavenCentral() }
+    dependencies { classpath("com.android.tools.build:gradle:8.7.3") }
+}
+
+rootProject.allprojects {
+    repositories { google(); mavenCentral() }
+}
+
+apply plugin: "com.android.library"
+
+android {
+    namespace = "com.chessmate.chessmate_engine"
+    compileSdk = 35
+    ndkVersion = android.ndkVersion
+
+    defaultConfig {
+        minSdk = 24
+        // Stockfish is C++ and needs the shared STL. Without this the library
+        // loads but fails the moment std::thread or std::string crosses a
+        // boundary.
+        externalNativeBuild {
+            cmake {
+                arguments "-DANDROID_STL=c++_shared"
+                cppFlags "-std=c++14"  // see src/CMakeLists.txt for why not 17
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = "../src/CMakeLists.txt"
+            version = "3.22.1"
+        }
+    }
+}
