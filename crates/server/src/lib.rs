@@ -9,4 +9,5 @@ pub mod config;
 pub mod game;
 pub mod rating;
 pub mod store;
+pub mod voice;
 pub mod ws;

@@ -101,6 +101,7 @@ impl Hub {
     }
 
     /// Queue for a game, pairing immediately if somebody suitable is waiting.
+    /// Convenience for callers with nobody blocked.
     pub fn queue(
         &mut self,
         player: Uuid,
@@ -108,6 +109,18 @@ impl Hub {
         time_control: &str,
         now_ms: u64,
         colour_seed: bool,
+    ) -> Vec<Outbound> {
+        self.queue_avoiding(player, rating, time_control, now_ms, colour_seed, &[])
+    }
+
+    pub fn queue_avoiding(
+        &mut self,
+        player: Uuid,
+        rating: f64,
+        time_control: &str,
+        now_ms: u64,
+        colour_seed: bool,
+        avoid: &[Uuid],
     ) -> Vec<Outbound> {
         // Somebody already in a game cannot also be in the queue.
         if self.playing.contains_key(&player) {

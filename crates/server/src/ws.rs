@@ -351,6 +351,17 @@ async fn serve(socket: WebSocket, state: AppState, player: Uuid) {
 
 async fn handle(state: &AppState, player: Uuid, inbound: Inbound) -> Vec<Outbound> {
     let now = now_ms();
+
+    // Looked up before taking the hub lock: a database round trip is not
+    // something to hold a global mutex across.
+    let avoid = if matches!(inbound, Inbound::QueueJoin { .. }) {
+        store::unmatchable(&state.db, player)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     let mut hub = state.live.hub.lock().await;
     match inbound {
         Inbound::QueueJoin { time_control } => {
@@ -359,7 +370,14 @@ async fn handle(state: &AppState, player: Uuid, inbound: Inbound) -> Vec<Outboun
             // Colour is a coin flip, not a function of the clock: deriving it
             // from the timestamp would make it predictable, and predictable
             // colours are worth a few rating points to anyone who notices.
-            hub.queue(player, 1500.0, &time_control, now, rand::random::<bool>())
+            hub.queue_avoiding(
+                player,
+                1500.0,
+                &time_control,
+                now,
+                rand::random::<bool>(),
+                &avoid,
+            )
         }
         Inbound::QueueLeave => {
             hub.leave_queue(player);

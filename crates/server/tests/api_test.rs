@@ -539,3 +539,224 @@ async fn one_platform_identity_cannot_belong_to_two_accounts() {
 
     db.drop_it().await;
 }
+
+// ---- moderation ---------------------------------------------------------
+
+/// Signs in a guest and returns (user id, access token).
+async fn guest(app: &axum::Router, device: &str) -> (Uuid, String) {
+    let (status, session) = call(
+        app,
+        post_json(
+            "/v1/auth/exchange",
+            serde_json::json!({
+                "provider": "device", "token": device, "age_bracket": "adult",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    (
+        Uuid::parse_str(session["user"]["id"].as_str().unwrap()).unwrap(),
+        session["access_token"].as_str().unwrap().to_owned(),
+    )
+}
+
+fn post_json_as(uri: &str, token: &str, body: serde_json::Value) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn blocking_is_symmetric_so_the_blocked_party_cannot_keep_turning_up() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+    let (alice, alice_token) = guest(&app, "alice-device-0123456789").await;
+    let (bob, _) = guest(&app, "bob-device-0123456789xx").await;
+
+    let (status, _) = call(
+        &app,
+        post_json_as(
+            "/v1/moderation/block",
+            &alice_token,
+            serde_json::json!({ "player": bob }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Both directions: a one-way block would let Bob keep being matched with
+    // Alice, which is precisely what she was trying to stop.
+    assert_eq!(
+        store::unmatchable(&db.pool, alice).await.unwrap(),
+        vec![bob]
+    );
+    assert_eq!(
+        store::unmatchable(&db.pool, bob).await.unwrap(),
+        vec![alice]
+    );
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn blocking_twice_is_not_an_error() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+    let (_, token) = guest(&app, "alice-device-0123456789").await;
+    let (bob, _) = guest(&app, "bob-device-0123456789xx").await;
+
+    for _ in 0..3 {
+        let (status, _) = call(
+            &app,
+            post_json_as(
+                "/v1/moderation/block",
+                &token,
+                serde_json::json!({ "player": bob }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn unblocking_undoes_it() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+    let (alice, token) = guest(&app, "alice-device-0123456789").await;
+    let (bob, _) = guest(&app, "bob-device-0123456789xx").await;
+
+    call(
+        &app,
+        post_json_as(
+            "/v1/moderation/block",
+            &token,
+            serde_json::json!({"player": bob}),
+        ),
+    )
+    .await;
+    call(
+        &app,
+        post_json_as(
+            "/v1/moderation/block",
+            &token,
+            serde_json::json!({"player": bob, "blocked": false}),
+        ),
+    )
+    .await;
+
+    assert!(
+        store::unmatchable(&db.pool, alice)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn reporting_also_blocks_by_default() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+    let (alice, token) = guest(&app, "alice-device-0123456789").await;
+    let (bob, _) = guest(&app, "bob-device-0123456789xx").await;
+
+    let (status, _) = call(
+        &app,
+        post_json_as(
+            "/v1/moderation/report",
+            &token,
+            serde_json::json!({ "player": bob, "reason": "abusive_voice" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Somebody reporting abuse almost always wants it to stop as well, and
+    // making them do it twice is a poor moment to be pedantic.
+    assert_eq!(
+        store::unmatchable(&db.pool, alice).await.unwrap(),
+        vec![bob]
+    );
+    assert_eq!(
+        store::distinct_reporters(&db.pool, bob, 30).await.unwrap(),
+        1
+    );
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn a_report_reason_has_to_be_one_we_recognise() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+    let (_, token) = guest(&app, "alice-device-0123456789").await;
+    let (bob, _) = guest(&app, "bob-device-0123456789xx").await;
+
+    let (status, body) = call(
+        &app,
+        post_json_as(
+            "/v1/moderation/report",
+            &token,
+            serde_json::json!({ "player": bob, "reason": "i just dont like them" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "bad_report");
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn one_persistent_reporter_is_not_ten_people() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+    let (_, token) = guest(&app, "alice-device-0123456789").await;
+    let (bob, _) = guest(&app, "bob-device-0123456789xx").await;
+
+    for _ in 0..5 {
+        call(
+            &app,
+            post_json_as(
+                "/v1/moderation/report",
+                &token,
+                serde_json::json!({ "player": bob, "reason": "cheating" }),
+            ),
+        )
+        .await;
+    }
+
+    // Counting reports rather than reporters would hand anybody a way to get a
+    // stranger restricted.
+    assert_eq!(
+        store::distinct_reporters(&db.pool, bob, 30).await.unwrap(),
+        1
+    );
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn moderation_requires_a_signed_in_caller() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+    let (bob, _) = guest(&app, "bob-device-0123456789xx").await;
+
+    let (status, _) = call(
+        &app,
+        post_json("/v1/moderation/block", serde_json::json!({ "player": bob })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    db.drop_it().await;
+}

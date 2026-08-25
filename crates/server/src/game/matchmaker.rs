@@ -74,6 +74,7 @@ impl Matchmaker {
     ///
     /// `colour_seed` decides who gets White. It is a parameter rather than a
     /// random call so the caller owns the randomness and tests stay deterministic.
+    /// Convenience for callers with nobody blocked.
     pub fn join(
         &mut self,
         time_control: &str,
@@ -81,6 +82,23 @@ impl Matchmaker {
         rating: f64,
         now_ms: u64,
         colour_seed: bool,
+    ) -> Option<Pairing> {
+        self.join_avoiding(time_control, player, rating, now_ms, colour_seed, &[])
+    }
+
+    /// Adds a player and pairs them, never with anybody in `avoid`.
+    ///
+    /// `avoid` is the symmetric block list: if either player has blocked the
+    /// other they must not meet, or blocking would achieve nothing beyond
+    /// hiding one name.
+    pub fn join_avoiding(
+        &mut self,
+        time_control: &str,
+        player: Uuid,
+        rating: f64,
+        now_ms: u64,
+        colour_seed: bool,
+        avoid: &[Uuid],
     ) -> Option<Pairing> {
         let queue = self.queues.entry(time_control.to_owned()).or_default();
         queue.retain(|w| w.player != player);
@@ -104,6 +122,9 @@ impl Matchmaker {
             .iter()
             .enumerate()
             .filter(|(_, waiting)| {
+                if avoid.contains(&waiting.player) {
+                    return false;
+                }
                 let gap = (waiting.rating - rating).abs();
                 gap <= waiting.window(now_ms).max(candidate.window(now_ms))
             })
@@ -293,6 +314,30 @@ mod tests {
         mm.join("3+2", player(1), 1500.0, 0, true);
         mm.join("3+2", player(1), 1500.0, 500, true);
         assert_eq!(mm.waiting_in("3+2"), 1);
+    }
+
+    #[test]
+    fn a_blocked_player_is_never_paired_with() {
+        let mut mm = Matchmaker::new();
+        mm.join("3+2", player(1), 1500.0, 0, true);
+        // Perfect rating match, but they have blocked each other.
+        assert_eq!(
+            mm.join_avoiding("3+2", player(2), 1500.0, 0, true, &[player(1)]),
+            None,
+            "blocking has to mean not meeting, not just not seeing a name"
+        );
+        assert_eq!(mm.waiting_in("3+2"), 2, "both are still looking");
+    }
+
+    #[test]
+    fn blocking_one_player_does_not_block_everybody() {
+        let mut mm = Matchmaker::new();
+        mm.join("3+2", player(1), 1500.0, 0, true);
+        mm.join("3+2", player(2), 1505.0, 0, true);
+        // 1 and 2 pair with each other, so queue a third.
+        mm.join("3+2", player(3), 1500.0, 0, true);
+        let pairing = mm.join_avoiding("3+2", player(4), 1500.0, 0, true, &[player(9)]);
+        assert!(pairing.is_some());
     }
 
     #[test]

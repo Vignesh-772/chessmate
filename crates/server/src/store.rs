@@ -319,3 +319,116 @@ pub async fn rotate_refresh(
         token: next.secret,
     })
 }
+
+// ---- moderation ---------------------------------------------------------
+
+/// The reasons a report may carry.
+///
+/// A fixed list rather than free text: free text invites people to write things
+/// we would then have to store, read and defend.
+pub const REPORT_REASONS: [&str; 5] = [
+    "abusive_voice",
+    "abusive_chat",
+    "cheating",
+    "stalling",
+    "other",
+];
+
+/// Blocks somebody. Idempotent — blocking twice is not an error, and asking the
+/// player to check whether they already did is absurd.
+pub async fn block(pool: &PgPool, blocker: Uuid, blocked: Uuid) -> Result<(), StoreError> {
+    if blocker == blocked {
+        return Ok(());
+    }
+    sqlx::query(
+        "insert into blocks (blocker_id, blocked_id) values ($1, $2)
+         on conflict do nothing",
+    )
+    .bind(blocker)
+    .bind(blocked)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn unblock(pool: &PgPool, blocker: Uuid, blocked: Uuid) -> Result<(), StoreError> {
+    sqlx::query("delete from blocks where blocker_id = $1 and blocked_id = $2")
+        .bind(blocker)
+        .bind(blocked)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Everyone this player must not be matched with.
+///
+/// Symmetric on purpose: if either has blocked the other, they do not meet.
+/// A one-way block would let the blocked party keep turning up, which is
+/// exactly what the person blocking was trying to stop.
+pub async fn unmatchable(pool: &PgPool, player: Uuid) -> Result<Vec<Uuid>, StoreError> {
+    let rows: Vec<(Uuid,)> = sqlx::query_as(
+        "select blocked_id from blocks where blocker_id = $1
+         union
+         select blocker_id from blocks where blocked_id = $1",
+    )
+    .bind(player)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
+/// Files a report.
+///
+/// # Errors
+/// [`StoreError::Corrupt`] if the reason is not one of [`REPORT_REASONS`].
+pub async fn report(
+    pool: &PgPool,
+    reporter: Uuid,
+    reported: Uuid,
+    game_id: Option<Uuid>,
+    reason: &str,
+) -> Result<Uuid, StoreError> {
+    if !REPORT_REASONS.contains(&reason) {
+        return Err(StoreError::Corrupt(format!(
+            "unknown report reason `{reason}`"
+        )));
+    }
+    if reporter == reported {
+        return Err(StoreError::Corrupt("cannot report yourself".to_owned()));
+    }
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "insert into reports (id, reporter_id, reported_id, game_id, reason)
+         values ($1, $2, $3, $4, $5)",
+    )
+    .bind(id)
+    .bind(reporter)
+    .bind(reported)
+    .bind(game_id)
+    .bind(reason)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// How many distinct people have reported this account recently.
+///
+/// Distinct reporters, not reports: one determined person filing ten reports is
+/// not the same signal as ten people filing one each, and treating them alike
+/// hands anybody a way to get a stranger restricted.
+pub async fn distinct_reporters(
+    pool: &PgPool,
+    reported: Uuid,
+    within_days: i32,
+) -> Result<i64, StoreError> {
+    let (count,): (i64,) = sqlx::query_as(
+        "select count(distinct reporter_id) from reports
+          where reported_id = $1
+            and created_at > now() - make_interval(days => $2)",
+    )
+    .bind(reported)
+    .bind(within_days)
+    .fetch_one(pool)
+    .await?;
+    Ok(count)
+}

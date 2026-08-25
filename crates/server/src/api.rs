@@ -63,6 +63,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/auth/refresh", post(refresh))
         .route("/v1/me", get(me))
         .route("/v1/ws", get(crate::ws::handler))
+        .route("/v1/moderation/block", post(block))
+        .route("/v1/moderation/report", post(report))
         .with_state(state)
 }
 
@@ -389,6 +391,86 @@ async fn issue_session(state: &AppState, user: store::User) -> Result<Json<Sessi
         expires_in: ACCESS_TOKEN_TTL.num_seconds(),
         user: user.into(),
     }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BlockRequest {
+    pub player: Uuid,
+    /// False to undo it.
+    #[serde(default = "default_true")]
+    pub blocked: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn block(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<BlockRequest>,
+) -> Result<StatusCode, ApiError> {
+    let me = authenticate(&state, &headers)?;
+    if request.blocked {
+        store::block(&state.db, me, request.player).await?;
+    } else {
+        store::unblock(&state.db, me, request.player).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReportRequest {
+    pub player: Uuid,
+    pub reason: String,
+    pub game_id: Option<Uuid>,
+    /// Blocking is almost always what somebody wants alongside reporting, and
+    /// making them do it twice is a poor moment to be pedantic.
+    #[serde(default = "default_true")]
+    pub also_block: bool,
+}
+
+async fn report(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ReportRequest>,
+) -> Result<StatusCode, ApiError> {
+    let me = authenticate(&state, &headers)?;
+    store::report(
+        &state.db,
+        me,
+        request.player,
+        request.game_id,
+        &request.reason,
+    )
+    .await
+    .map_err(|e| match e {
+        StoreError::Corrupt(message) => {
+            ApiError::new(StatusCode::BAD_REQUEST, "bad_report", message)
+        }
+        other => other.into(),
+    })?;
+
+    if request.also_block {
+        store::block(&state.db, me, request.player).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Pulls the caller's user id out of the bearer token.
+fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError> {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(|| {
+            ApiError::new(StatusCode::UNAUTHORIZED, "missing_token", "no bearer token")
+        })?;
+    state
+        .jwt
+        .verify_access(token)
+        .map(|claims| claims.sub)
+        .map_err(|e| ApiError::new(StatusCode::UNAUTHORIZED, "invalid_token", e.to_string()))
 }
 
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<UserView>, ApiError> {
