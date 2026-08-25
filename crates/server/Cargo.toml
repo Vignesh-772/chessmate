@@ -6,6 +6,20 @@ rust-version.workspace = true
 license.workspace = true
 description = "ChessMate authoritative game server."
 
+# Both a library and a binary: integration tests need to reach the auth and
+# config modules, and `main.rs` alone cannot be imported.
+[lib]
+name = "server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "server"
+path = "src/main.rs"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+
 [dependencies]
 chess-core = { workspace = true }
 protocol = { workspace = true }
@@ -18,5 +32,14 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "macros", "migrate"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "macros", "migrate", "uuid", "chrono", "json"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+# rust_crypto rather than aws_lc_rs: pure Rust, no C toolchain, and one fewer
+# licence to justify in deny.toml.
+jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto", "use_pem"] }
+rand = "0.9"
+sha2 = "0.10"
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 redis = { version = "1", features = ["tokio-comp"] }

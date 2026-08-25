@@ -1,0 +1,9 @@
+//! ChessMate server library.
+//!
+//! `main.rs` is a thin binary over this; everything testable lives here so
+//! integration tests can reach it.
+
+pub mod api;
+pub mod auth;
+pub mod config;
+pub mod store;

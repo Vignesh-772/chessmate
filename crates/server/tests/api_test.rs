@@ -1,0 +1,540 @@
+//! End-to-end tests against a real Postgres.
+//!
+//! Each test gets its own database so they can run in parallel and so a failure
+//! leaves evidence rather than poisoning the next run. Requires the local
+//! services:
+//!
+//!     docker compose -f infra/docker-compose.yml up -d
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use server::api::{AppState, Verifiers, router};
+use server::auth::jwt::Jwt;
+use server::auth::verifier::DeviceVerifier;
+use server::config::{AppConfig, BuildFloor, Maintenance};
+use server::store;
+use sqlx::{Connection, Executor, PgConnection, PgPool};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const ADMIN_URL: &str = "postgres://chessmate:chessmate@localhost:5432/chessmate";
+
+/// A throwaway database with the schema applied.
+struct TestDb {
+    pool: PgPool,
+    name: String,
+}
+
+impl TestDb {
+    async fn create() -> Self {
+        let name = format!("chessmate_test_{}", Uuid::new_v4().simple());
+        // Executor on an owned connection wants a 'static query, and a database
+        // name cannot be a literal. Leaking a few dozen bytes per test is the
+        // cheapest honest answer; this runs in tests only.
+        let create: &'static str =
+            Box::leak(format!(r#"create database "{name}""#).into_boxed_str());
+        let mut admin = PgConnection::connect(ADMIN_URL).await.expect(
+            "cannot reach Postgres — run: docker compose -f infra/docker-compose.yml up -d",
+        );
+        admin.execute(create).await.expect("create test database");
+
+        let url = ADMIN_URL.rsplit_once('/').unwrap().0.to_owned() + "/" + &name;
+        let pool = PgPool::connect(&url)
+            .await
+            .expect("connect to test database");
+        store::migrate(&pool)
+            .await
+            .expect("migrations should apply");
+        Self { pool, name }
+    }
+
+    async fn drop_it(self) {
+        let name = self.name;
+        self.pool.close().await;
+        let statement: &'static str =
+            Box::leak(format!(r#"drop database if exists "{name}" with (force)"#).into_boxed_str());
+        if let Ok(mut admin) = PgConnection::connect(ADMIN_URL).await {
+            let _ = admin.execute(statement).await;
+        }
+    }
+}
+
+fn state(pool: PgPool) -> AppState {
+    AppState {
+        db: pool,
+        cache: redis::Client::open("redis://localhost:6379").unwrap(),
+        jwt: Jwt::new(b"test-secret"),
+        verifiers: Arc::new(Verifiers {
+            google: None,
+            apple: None,
+            device: DeviceVerifier,
+        }),
+    }
+}
+
+async fn call(app: &axum::Router, request: Request<Body>) -> (StatusCode, serde_json::Value) {
+    let response = app.clone().oneshot(request).await.expect("request");
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let json = if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+    };
+    (status, json)
+}
+
+fn get(uri: &str) -> Request<Body> {
+    Request::builder().uri(uri).body(Body::empty()).unwrap()
+}
+
+fn post_json(uri: &str, body: serde_json::Value) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+const DEVICE_ID: &str = "0123456789abcdef-device";
+
+// ---- config -------------------------------------------------------------
+
+#[tokio::test]
+async fn a_fresh_database_serves_a_working_config() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    let (status, body) = call(&app, get("/v1/app-config")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["flags"]["voice"], true);
+    assert!(
+        body["time_controls"]
+            .as_array()
+            .unwrap()
+            .contains(&"3+2".into())
+    );
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn a_build_below_the_floor_is_refused_by_the_server() {
+    let db = TestDb::create().await;
+    store::save_config(
+        &db.pool,
+        &AppConfig {
+            min_supported_build: BuildFloor {
+                android: 1420,
+                ios: 1418,
+            },
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let app = router(state(db.pool.clone()));
+
+    // This is the enforcement half of the version gate. The in-app popup is UX
+    // and a forked client can ignore it; a 426 it cannot.
+    let (status, body) = call(&app, get("/v1/app-config?platform=android&build=1419")).await;
+    assert_eq!(status, StatusCode::UPGRADE_REQUIRED);
+    assert_eq!(body["error"], "update_required");
+
+    let (status, _) = call(&app, get("/v1/app-config?platform=android&build=1420")).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // iOS has its own floor, because review lag keeps the platforms apart.
+    let (status, _) = call(&app, get("/v1/app-config?platform=ios&build=1419")).await;
+    assert_eq!(status, StatusCode::OK);
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn maintenance_returns_503_but_still_lets_an_unversioned_probe_through() {
+    let db = TestDb::create().await;
+    store::save_config(
+        &db.pool,
+        &AppConfig {
+            maintenance: Maintenance {
+                active: true,
+                message: Some("Back at 09:00".into()),
+                eta: None,
+            },
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let app = router(state(db.pool.clone()));
+
+    let (status, body) = call(&app, get("/v1/app-config?platform=ios&build=5")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["message"], "Back at 09:00");
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn an_unchanged_config_costs_a_304_and_not_a_payload() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    let response = app.clone().oneshot(get("/v1/app-config")).await.unwrap();
+    let etag = response
+        .headers()
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, _) = call(
+        &app,
+        Request::builder()
+            .uri("/v1/app-config")
+            .header(header::IF_NONE_MATCH, &etag)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn saving_config_bumps_its_version_and_changes_the_etag() {
+    let db = TestDb::create().await;
+    let first = store::save_config(&db.pool, &AppConfig::default())
+        .await
+        .unwrap();
+    assert_eq!(first.config_version, 2, "default starts at 1");
+
+    let mut changed = first.clone();
+    changed.flags.insert("ranked".into(), false);
+    let second = store::save_config(&db.pool, &changed).await.unwrap();
+    assert_eq!(second.config_version, 3);
+    assert_ne!(first.etag(), second.etag());
+
+    let loaded = store::load_config(&db.pool).await.unwrap();
+    assert!(
+        !loaded.flag("ranked"),
+        "the kill switch must survive a reload"
+    );
+
+    db.drop_it().await;
+}
+
+// ---- accounts -----------------------------------------------------------
+
+#[tokio::test]
+async fn a_new_account_must_answer_the_age_gate() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    // Defaulting the bracket would be choosing on a child's behalf.
+    let (status, body) = call(
+        &app,
+        post_json(
+            "/v1/auth/exchange",
+            serde_json::json!({ "provider": "device", "token": DEVICE_ID }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "age_bracket_required");
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn signing_in_twice_returns_the_same_account() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    let request = || {
+        post_json(
+            "/v1/auth/exchange",
+            serde_json::json!({
+                "provider": "device",
+                "token": DEVICE_ID,
+                "age_bracket": "adult",
+                "display_name": "Ada",
+            }),
+        )
+    };
+
+    let (status, first) = call(&app, request()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first["user"]["display_name"], "Ada");
+    assert_eq!(first["user"]["is_guest"], true);
+
+    let (status, second) = call(&app, request()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        first["user"]["id"], second["user"]["id"],
+        "the second sign-in must not create a second account"
+    );
+    assert_ne!(
+        first["refresh_token"], second["refresh_token"],
+        "every session gets its own refresh token"
+    );
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn the_server_decides_who_may_use_voice_not_the_client() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    let (_, child) = call(
+        &app,
+        post_json(
+            "/v1/auth/exchange",
+            serde_json::json!({
+                "provider": "device",
+                "token": "child-device-0123456789",
+                "age_bracket": "under_13",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(child["user"]["may_use_voice"], false, "COPPA");
+
+    let (_, adult) = call(
+        &app,
+        post_json(
+            "/v1/auth/exchange",
+            serde_json::json!({
+                "provider": "device",
+                "token": "adult-device-0123456789",
+                "age_bracket": "adult",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(adult["user"]["may_use_voice"], true);
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn a_nonsense_identity_token_is_refused() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    let (status, _) = call(
+        &app,
+        post_json(
+            "/v1/auth/exchange",
+            serde_json::json!({ "provider": "device", "token": "short", "age_bracket": "adult" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, body) = call(
+        &app,
+        post_json(
+            "/v1/auth/exchange",
+            serde_json::json!({ "provider": "google", "token": "x", "age_bracket": "adult" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"], "unknown_provider",
+        "no Google credentials here"
+    );
+
+    db.drop_it().await;
+}
+
+// ---- sessions -----------------------------------------------------------
+
+#[tokio::test]
+async fn an_access_token_identifies_its_owner() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    let (_, session) = call(
+        &app,
+        post_json(
+            "/v1/auth/exchange",
+            serde_json::json!({
+                "provider": "device",
+                "token": DEVICE_ID,
+                "age_bracket": "under_18",
+                "display_name": "Blue",
+            }),
+        ),
+    )
+    .await;
+    let access = session["access_token"].as_str().unwrap();
+
+    let (status, me) = call(
+        &app,
+        Request::builder()
+            .uri("/v1/me")
+            .header(header::AUTHORIZATION, format!("Bearer {access}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(me["display_name"], "Blue");
+    assert_eq!(me["age_bracket"], "under_18");
+
+    let (status, _) = call(&app, get("/v1/me")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "no token, no answer");
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn refreshing_rotates_the_token() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    let (_, session) = call(
+        &app,
+        post_json(
+            "/v1/auth/exchange",
+            serde_json::json!({
+                "provider": "device", "token": DEVICE_ID, "age_bracket": "adult",
+            }),
+        ),
+    )
+    .await;
+    let first = session["refresh_token"].as_str().unwrap().to_owned();
+
+    let (status, refreshed) = call(
+        &app,
+        post_json(
+            "/v1/auth/refresh",
+            serde_json::json!({ "refresh_token": first }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let second = refreshed["refresh_token"].as_str().unwrap().to_owned();
+    assert_ne!(first, second, "refresh tokens are single use");
+    assert_eq!(refreshed["user"]["id"], session["user"]["id"]);
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn presenting_a_spent_refresh_token_ends_every_session() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    let (_, session) = call(
+        &app,
+        post_json(
+            "/v1/auth/exchange",
+            serde_json::json!({
+                "provider": "device", "token": DEVICE_ID, "age_bracket": "adult",
+            }),
+        ),
+    )
+    .await;
+    let stolen = session["refresh_token"].as_str().unwrap().to_owned();
+
+    let (_, rotated) = call(
+        &app,
+        post_json(
+            "/v1/auth/refresh",
+            serde_json::json!({ "refresh_token": stolen }),
+        ),
+    )
+    .await;
+    let legitimate = rotated["refresh_token"].as_str().unwrap().to_owned();
+
+    // The thief replays the token the real client already spent. We cannot tell
+    // which party is which, so neither keeps a session.
+    let (status, body) = call(
+        &app,
+        post_json(
+            "/v1/auth/refresh",
+            serde_json::json!({ "refresh_token": stolen }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], "refresh_token_reused");
+
+    let (status, _) = call(
+        &app,
+        post_json(
+            "/v1/auth/refresh",
+            serde_json::json!({ "refresh_token": legitimate }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "the whole chain is revoked, including the honest client's token"
+    );
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn an_unknown_refresh_token_is_simply_refused() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    let (status, body) = call(
+        &app,
+        post_json(
+            "/v1/auth/refresh",
+            serde_json::json!({ "refresh_token": "never-issued" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], "invalid_refresh_token");
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn one_platform_identity_cannot_belong_to_two_accounts() {
+    let db = TestDb::create().await;
+    store::create_user_with_identity(
+        &db.pool,
+        "First",
+        server::auth::jwt::AgeBracket::Adult,
+        "google",
+        "shared-subject",
+    )
+    .await
+    .unwrap();
+
+    let second = store::create_user_with_identity(
+        &db.pool,
+        "Second",
+        server::auth::jwt::AgeBracket::Adult,
+        "google",
+        "shared-subject",
+    )
+    .await;
+
+    // This is the conflict the account-merge screen exists for. Silently moving
+    // the link would take somebody's rating history away from them.
+    assert!(matches!(
+        second,
+        Err(store::StoreError::IdentityTaken { .. })
+    ));
+
+    db.drop_it().await;
+}

@@ -12,6 +12,26 @@ jobs:
   rust:
     name: rust
     runs-on: ubuntu-latest
+    # The api_test suite runs against a real database rather than a mock: the
+    # schema's constraints (the unique identity, the refresh-token chain) are
+    # exactly what those tests are checking.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: chessmate
+          POSTGRES_PASSWORD: chessmate
+          POSTGRES_DB: chessmate
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U chessmate"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

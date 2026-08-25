@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import 'core/config/config_client.dart';
 import 'core/settings.dart';
 import 'features/puzzles/puzzle.dart';
+import 'features/update/update_gate.dart';
 import 'core/theme.dart';
 import 'features/home/home_page.dart';
 
@@ -11,11 +15,27 @@ Future<void> main() async {
   // default palette on the way to the chosen one.
   await Settings.instance.load();
   await PuzzleStore.instance.loadSaved();
-  runApp(const ChessMateApp());
+
+  // Read the cached config before the first frame, then refresh in the
+  // background. The app must never wait on the network to start: config is a
+  // steering wheel, not an ignition key.
+  final config = ConfigClient(
+    baseUrl: const String.fromEnvironment(
+      'CHESSMATE_API',
+      defaultValue: 'http://localhost:8080',
+    ),
+    buildNumber: const int.fromEnvironment('CHESSMATE_BUILD', defaultValue: 1),
+  );
+  await config.loadCache();
+  unawaited(config.refresh());
+
+  runApp(ChessMateApp(config: config));
 }
 
 class ChessMateApp extends StatelessWidget {
-  const ChessMateApp({super.key});
+  const ChessMateApp({super.key, required this.config});
+
+  final ConfigClient config;
 
   @override
   Widget build(BuildContext context) {
@@ -26,7 +46,7 @@ class ChessMateApp extends StatelessWidget {
         debugShowCheckedModeBanner: false,
         theme: chessmateTheme(Brightness.light),
         darkTheme: chessmateTheme(Brightness.dark),
-        home: const HomePage(),
+        home: UpdateGate(config: config, child: const HomePage()),
       ),
     );
   }

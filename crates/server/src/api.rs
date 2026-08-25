@@ -1,0 +1,409 @@
+//! The HTTP surface.
+
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::auth::jwt::{ACCESS_TOKEN_TTL, AgeBracket, Jwt, RefreshToken};
+use crate::auth::verifier::{DeviceVerifier, OidcVerifier, VerifiedIdentity, VerifyError};
+use crate::config::{self, Gate, Platform};
+use crate::store::{self, RefreshOutcome, StoreError};
+
+/// The identity providers this deployment is configured for.
+///
+/// Google and Apple are optional so a development instance can run with no
+/// credentials at all and still serve guests — the alternative is a server
+/// nobody can start without secrets they do not have yet.
+pub struct Verifiers {
+    pub google: Option<OidcVerifier>,
+    pub apple: Option<OidcVerifier>,
+    pub device: DeviceVerifier,
+}
+
+impl Verifiers {
+    pub fn verify(&self, provider: &str, token: &str) -> Result<VerifiedIdentity, VerifyError> {
+        match provider {
+            "google" => self
+                .google
+                .as_ref()
+                .ok_or_else(|| VerifyError::UnknownProvider(provider.to_owned()))?
+                .verify(token),
+            "apple" => self
+                .apple
+                .as_ref()
+                .ok_or_else(|| VerifyError::UnknownProvider(provider.to_owned()))?
+                .verify(token),
+            "device" => self.device.verify(token),
+            other => Err(VerifyError::UnknownProvider(other.to_owned())),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: PgPool,
+    pub cache: redis::Client,
+    pub jwt: Jwt,
+    pub verifiers: std::sync::Arc<Verifiers>,
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/v1/app-config", get(app_config))
+        .route("/v1/auth/exchange", post(exchange))
+        .route("/v1/auth/refresh", post(refresh))
+        .route("/v1/me", get(me))
+        .with_state(state)
+}
+
+// ---- errors -------------------------------------------------------------
+
+pub struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(serde_json::json!({ "error": self.code, "message": self.message })),
+        )
+            .into_response()
+    }
+}
+
+impl From<StoreError> for ApiError {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::IdentityTaken { .. } => {
+                ApiError::new(StatusCode::CONFLICT, "identity_taken", error.to_string())
+            }
+            other => {
+                tracing::error!(%other, "store failure");
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal",
+                    "something went wrong on our side",
+                )
+            }
+        }
+    }
+}
+
+// ---- health -------------------------------------------------------------
+
+#[derive(Serialize)]
+struct Health {
+    status: &'static str,
+    version: &'static str,
+    postgres: Dependency,
+    valkey: Dependency,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+enum Dependency {
+    Up { latency_ms: u128 },
+    Down { error: String },
+}
+
+impl Dependency {
+    fn is_up(&self) -> bool {
+        matches!(self, Dependency::Up { .. })
+    }
+}
+
+async fn health(State(state): State<AppState>) -> (StatusCode, Json<Health>) {
+    let postgres = time_it(sqlx::query("select 1").execute(&state.db)).await;
+    let valkey = time_it(async {
+        let mut conn = state.cache.get_multiplexed_async_connection().await?;
+        redis::cmd("PING").query_async::<String>(&mut conn).await
+    })
+    .await;
+
+    let ok = postgres.is_up() && valkey.is_up();
+    let code = if ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        code,
+        Json(Health {
+            status: if ok { "ok" } else { "degraded" },
+            version: env!("CARGO_PKG_VERSION"),
+            postgres,
+            valkey,
+        }),
+    )
+}
+
+async fn time_it<T, E: std::fmt::Display>(fut: impl Future<Output = Result<T, E>>) -> Dependency {
+    let started = std::time::Instant::now();
+    match fut.await {
+        Ok(_) => Dependency::Up {
+            latency_ms: started.elapsed().as_millis(),
+        },
+        Err(e) => Dependency::Down {
+            error: e.to_string(),
+        },
+    }
+}
+
+// ---- config -------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct ConfigQuery {
+    pub platform: Option<String>,
+    pub build: Option<u32>,
+}
+
+/// Serves the config document, and refuses builds below the floor.
+///
+/// The refusal is the point. The client shows a blocking update screen from the
+/// same numbers, but a forked or stale client can ignore that; a 426 it cannot.
+async fn app_config(
+    State(state): State<AppState>,
+    Query(query): Query<ConfigQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let document = store::load_config(&state.db).await?;
+
+    if let (Some(platform), Some(build)) = (
+        query.platform.as_deref().and_then(Platform::parse),
+        query.build,
+    ) {
+        match config::gate(&document, platform, build) {
+            Gate::UpdateRequired => {
+                return Ok(ApiError::new(
+                    StatusCode::UPGRADE_REQUIRED,
+                    "update_required",
+                    "this version is no longer supported",
+                )
+                .into_response());
+            }
+            Gate::Maintenance => {
+                return Ok(ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "maintenance",
+                    document
+                        .maintenance
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| "back shortly".to_owned()),
+                )
+                .into_response());
+            }
+            Gate::Allowed => {}
+        }
+    }
+
+    let etag = document.etag();
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        == Some(etag.as_str())
+    {
+        return Ok(StatusCode::NOT_MODIFIED.into_response());
+    }
+
+    Ok(([(header::ETAG, etag)], Json(document)).into_response())
+}
+
+// ---- auth ---------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct ExchangeRequest {
+    pub provider: String,
+    pub token: String,
+    /// Required the first time we see this identity, ignored afterwards.
+    pub age_bracket: Option<String>,
+    pub display_name: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Session {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_in: i64,
+    pub user: UserView,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UserView {
+    pub id: Uuid,
+    pub display_name: String,
+    pub age_bracket: String,
+    pub is_guest: bool,
+    /// Derived here rather than by the client, so an old build cannot decide
+    /// for itself that a thirteen-year-old may use voice.
+    pub may_use_voice: bool,
+}
+
+impl From<store::User> for UserView {
+    fn from(user: store::User) -> Self {
+        Self {
+            id: user.id,
+            display_name: user.display_name,
+            age_bracket: user.age_bracket.as_str().to_owned(),
+            is_guest: user.is_guest,
+            may_use_voice: user.age_bracket.may_use_voice(),
+        }
+    }
+}
+
+async fn exchange(
+    State(state): State<AppState>,
+    Json(request): Json<ExchangeRequest>,
+) -> Result<Json<Session>, ApiError> {
+    let identity = state
+        .verifiers
+        .verify(&request.provider, &request.token)
+        .map_err(|e| match e {
+            VerifyError::UnknownProvider(p) => ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "unknown_provider",
+                format!("no verifier for `{p}`"),
+            ),
+            other => ApiError::new(StatusCode::UNAUTHORIZED, "bad_identity", other.to_string()),
+        })?;
+
+    let existing =
+        store::user_for_identity(&state.db, &identity.provider, &identity.subject).await?;
+
+    let user = match existing {
+        Some(user) => user,
+        None => {
+            // First sight of this identity: the age gate must be answered now.
+            // Defaulting it would be choosing on a child's behalf.
+            let bracket = request
+                .age_bracket
+                .as_deref()
+                .and_then(AgeBracket::parse)
+                .ok_or_else(|| {
+                    ApiError::new(
+                        StatusCode::BAD_REQUEST,
+                        "age_bracket_required",
+                        "a new account must state its age bracket",
+                    )
+                })?;
+
+            let name = request
+                .display_name
+                .clone()
+                .or_else(|| identity.display_name.clone())
+                .unwrap_or_else(|| "Player".to_owned());
+
+            store::create_user_with_identity(
+                &state.db,
+                &name,
+                bracket,
+                &identity.provider,
+                &identity.subject,
+            )
+            .await?
+        }
+    };
+
+    issue_session(&state, user).await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RefreshRequest {
+    pub refresh_token: String,
+}
+
+async fn refresh(
+    State(state): State<AppState>,
+    Json(request): Json<RefreshRequest>,
+) -> Result<Json<Session>, ApiError> {
+    let now = Utc::now();
+    match store::rotate_refresh(&state.db, &request.refresh_token, now).await? {
+        RefreshOutcome::Rejected => Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid_refresh_token",
+            "sign in again",
+        )),
+        RefreshOutcome::Reused { user_id } => {
+            tracing::warn!(%user_id, "refresh token reuse: revoked the whole chain");
+            Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "refresh_token_reused",
+                "this session was ended for safety; sign in again",
+            ))
+        }
+        RefreshOutcome::Rotated { user_id, token } => {
+            let user = store::user(&state.db, user_id).await?.ok_or_else(|| {
+                ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "sign in again")
+            })?;
+            let access = state
+                .jwt
+                .issue_access(user.id, user.age_bracket, user.is_guest, now)
+                .map_err(|e| {
+                    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string())
+                })?;
+            Ok(Json(Session {
+                access_token: access,
+                refresh_token: token,
+                expires_in: ACCESS_TOKEN_TTL.num_seconds(),
+                user: user.into(),
+            }))
+        }
+    }
+}
+
+async fn issue_session(state: &AppState, user: store::User) -> Result<Json<Session>, ApiError> {
+    let now = Utc::now();
+    let access = state
+        .jwt
+        .issue_access(user.id, user.age_bracket, user.is_guest, now)
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()))?;
+    let refresh = RefreshToken::generate(now);
+    store::store_refresh(&state.db, user.id, &refresh).await?;
+
+    Ok(Json(Session {
+        access_token: access,
+        refresh_token: refresh.secret,
+        expires_in: ACCESS_TOKEN_TTL.num_seconds(),
+        user: user.into(),
+    }))
+}
+
+async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<UserView>, ApiError> {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(|| {
+            ApiError::new(StatusCode::UNAUTHORIZED, "missing_token", "no bearer token")
+        })?;
+
+    let claims = state
+        .jwt
+        .verify_access(token)
+        .map_err(|e| ApiError::new(StatusCode::UNAUTHORIZED, "invalid_token", e.to_string()))?;
+
+    let user = store::user(&state.db, claims.sub).await?.ok_or_else(|| {
+        ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "unknown account")
+    })?;
+    Ok(Json(user.into()))
+}
