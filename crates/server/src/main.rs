@@ -59,6 +59,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             apple: None,
             device: DeviceVerifier,
         }),
+        live: server::ws::Live::default(),
     };
 
     let app = router(state).layer(TraceLayer::new_for_http());

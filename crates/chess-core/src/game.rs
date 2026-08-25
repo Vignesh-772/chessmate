@@ -11,6 +11,19 @@ use shakmaty::san::SanPlus;
 use shakmaty::uci::UciMove;
 use shakmaty::{CastlingMode, Chess, Color, EnPassantMode, Position};
 
+use crate::clock::Side;
+
+/// shakmaty's colour, in this crate's own vocabulary.
+///
+/// Callers outside chess-core should never need to name a shakmaty type: the
+/// whole point of this crate is that the rules library behind it can change.
+fn side_of(colour: Color) -> Side {
+    match colour {
+        Color::White => Side::White,
+        Color::Black => Side::Black,
+    }
+}
+
 /// How a game ended, or that it has not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -27,6 +40,27 @@ pub enum Status {
 }
 
 impl Status {
+    /// Who won, if anybody, in this crate's own vocabulary.
+    #[must_use]
+    pub fn winner(self) -> Option<Side> {
+        match self {
+            Status::Checkmate { winner } => Some(side_of(winner)),
+            _ => None,
+        }
+    }
+
+    /// True for a finished game that nobody won.
+    #[must_use]
+    pub fn is_draw(self) -> bool {
+        matches!(
+            self,
+            Status::Stalemate
+                | Status::InsufficientMaterial
+                | Status::SeventyFiveMoveRule
+                | Status::FivefoldRepetition
+        )
+    }
+
     /// A stable, language-neutral label used by the conformance corpus so the
     /// Dart client can be checked against the same expectations. Changing these
     /// strings breaks the corpus on purpose — regenerate it deliberately.
@@ -152,6 +186,12 @@ impl Game {
     #[must_use]
     pub fn turn(&self) -> Color {
         self.position.turn()
+    }
+
+    /// Whose move it is, in this crate's own vocabulary.
+    #[must_use]
+    pub fn side_to_move(&self) -> Side {
+        side_of(self.position.turn())
     }
 
     #[must_use]

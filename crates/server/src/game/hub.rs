@@ -1,0 +1,655 @@
+//! The live-game hub: who is connected, who is queued, and which games are running.
+//!
+//! Deliberately free of WebSocket types. Everything here is "message in,
+//! messages out", which is what lets the whole matchmaking-to-checkmate flow be
+//! tested without opening a socket.
+
+use std::collections::HashMap;
+
+use chrono::Utc;
+use uuid::Uuid;
+
+use super::matchmaker::Matchmaker;
+use super::room::{Applied, Colour, GameResult, GameRoom, Rejection};
+
+/// Something to send to one player.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outbound {
+    pub to: Uuid,
+    pub message: Event,
+}
+
+/// What the hub emits. Mapped to the wire protocol by the socket layer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    MatchFound {
+        game_id: Uuid,
+        your_colour: Colour,
+        opponent: Uuid,
+        time_control: String,
+        white_ms: u64,
+        black_ms: u64,
+    },
+    MoveApplied {
+        game_id: Uuid,
+        applied: Box<Applied>,
+    },
+    MoveRejected {
+        game_id: Uuid,
+        seq: u64,
+        reason: String,
+    },
+    ClockSync {
+        game_id: Uuid,
+        white_ms: u64,
+        black_ms: u64,
+    },
+    GameOver {
+        game_id: Uuid,
+        result: GameResult,
+    },
+    StateResume {
+        game_id: Uuid,
+        fen: String,
+        history: Vec<String>,
+        white_ms: u64,
+        black_ms: u64,
+        your_colour: Colour,
+    },
+    /// Nobody suitable turned up. Better than a spinner.
+    OfferBotGame {
+        time_control: String,
+    },
+    OpponentDisconnected {
+        game_id: Uuid,
+        grace_seconds: u64,
+    },
+    OpponentReconnected {
+        game_id: Uuid,
+    },
+}
+
+/// How long a disconnected player has to come back.
+///
+/// Their clock keeps running while they are away, which is the standard and
+/// fair behaviour: a bad connection is not a way to buy thinking time.
+pub const GRACE_SECONDS: u64 = 60;
+
+#[derive(Default)]
+pub struct Hub {
+    rooms: HashMap<Uuid, GameRoom>,
+    /// Which game each player is in, so a reconnect can find its way home.
+    playing: HashMap<Uuid, Uuid>,
+    disconnected_at_ms: HashMap<Uuid, u64>,
+    matchmaker: Matchmaker,
+}
+
+impl Hub {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn game_of(&self, player: Uuid) -> Option<Uuid> {
+        self.playing.get(&player).copied()
+    }
+
+    #[must_use]
+    pub fn room(&self, game_id: Uuid) -> Option<&GameRoom> {
+        self.rooms.get(&game_id)
+    }
+
+    /// Queue for a game, pairing immediately if somebody suitable is waiting.
+    pub fn queue(
+        &mut self,
+        player: Uuid,
+        rating: f64,
+        time_control: &str,
+        now_ms: u64,
+        colour_seed: bool,
+    ) -> Vec<Outbound> {
+        // Somebody already in a game cannot also be in the queue.
+        if self.playing.contains_key(&player) {
+            return Vec::new();
+        }
+
+        let Some(pairing) = self
+            .matchmaker
+            .join(time_control, player, rating, now_ms, colour_seed)
+        else {
+            return Vec::new();
+        };
+
+        let game_id = Uuid::new_v4();
+        let Ok(room) = GameRoom::new(
+            game_id,
+            pairing.white,
+            pairing.black,
+            &pairing.time_control,
+            now_ms,
+        ) else {
+            // An unrecognised time control should never reach here; if it does,
+            // dropping the pairing is better than panicking a live server.
+            return Vec::new();
+        };
+
+        let white_ms = room.remaining_ms(Colour::White, now_ms);
+        let black_ms = room.remaining_ms(Colour::Black, now_ms);
+        self.playing.insert(pairing.white, game_id);
+        self.playing.insert(pairing.black, game_id);
+        self.rooms.insert(game_id, room);
+
+        vec![
+            Outbound {
+                to: pairing.white,
+                message: Event::MatchFound {
+                    game_id,
+                    your_colour: Colour::White,
+                    opponent: pairing.black,
+                    time_control: pairing.time_control.clone(),
+                    white_ms,
+                    black_ms,
+                },
+            },
+            Outbound {
+                to: pairing.black,
+                message: Event::MatchFound {
+                    game_id,
+                    your_colour: Colour::Black,
+                    opponent: pairing.white,
+                    time_control: pairing.time_control,
+                    white_ms,
+                    black_ms,
+                },
+            },
+        ]
+    }
+
+    pub fn leave_queue(&mut self, player: Uuid) {
+        self.matchmaker.leave(player);
+    }
+
+    /// Anyone who has waited long enough to be offered a bot game.
+    pub fn stale_queues(&self, now_ms: u64) -> Vec<Outbound> {
+        self.matchmaker
+            .stale(now_ms)
+            .into_iter()
+            .map(|player| Outbound {
+                to: player,
+                message: Event::OfferBotGame {
+                    time_control: String::new(),
+                },
+            })
+            .collect()
+    }
+
+    /// Applies a move and tells both players what happened.
+    ///
+    /// A rejection goes only to the player who sent it: their opponent has no
+    /// business knowing they tried something illegal, and telling them would
+    /// leak information about what is being clicked.
+    pub fn play(
+        &mut self,
+        player: Uuid,
+        game_id: Uuid,
+        uci: &str,
+        seq: u64,
+        now_ms: u64,
+    ) -> Vec<Outbound> {
+        let Some(room) = self.rooms.get_mut(&game_id) else {
+            return vec![Outbound {
+                to: player,
+                message: Event::MoveRejected {
+                    game_id,
+                    seq,
+                    reason: "no such game".to_owned(),
+                },
+            }];
+        };
+
+        let opponent = match room.colour_of(player) {
+            Some(Colour::White) => room.black,
+            Some(Colour::Black) => room.white,
+            None => {
+                return vec![Outbound {
+                    to: player,
+                    message: Event::MoveRejected {
+                        game_id,
+                        seq,
+                        reason: Rejection::NotAPlayer.to_string(),
+                    },
+                }];
+            }
+        };
+
+        match room.play(player, uci, now_ms) {
+            Err(rejection) => {
+                let mut out = vec![Outbound {
+                    to: player,
+                    message: Event::MoveRejected {
+                        game_id,
+                        seq,
+                        reason: rejection.to_string(),
+                    },
+                }];
+                // A flag can fall while rejecting; both players need to know.
+                if let Some(result) = room.result() {
+                    out.extend(self.finish(game_id, result, player, opponent));
+                }
+                out
+            }
+            Ok(applied) => {
+                let result = applied.result;
+                let boxed = Box::new(applied);
+                let mut out = vec![
+                    Outbound {
+                        to: player,
+                        message: Event::MoveApplied {
+                            game_id,
+                            applied: boxed.clone(),
+                        },
+                    },
+                    Outbound {
+                        to: opponent,
+                        message: Event::MoveApplied {
+                            game_id,
+                            applied: boxed,
+                        },
+                    },
+                ];
+                if let Some(result) = result {
+                    out.extend(self.finish(game_id, result, player, opponent));
+                }
+                out
+            }
+        }
+    }
+
+    pub fn resign(&mut self, player: Uuid, game_id: Uuid) -> Vec<Outbound> {
+        let Some(room) = self.rooms.get_mut(&game_id) else {
+            return Vec::new();
+        };
+        let opponent = match room.colour_of(player) {
+            Some(Colour::White) => room.black,
+            Some(Colour::Black) => room.white,
+            None => return Vec::new(),
+        };
+        match room.resign(player) {
+            Ok(result) => self.finish(game_id, result, player, opponent),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Ends any game whose clock has run out. Called on a timer.
+    pub fn sweep_clocks(&mut self, now_ms: u64) -> Vec<Outbound> {
+        let expired: Vec<(Uuid, GameResult, Uuid, Uuid)> = self
+            .rooms
+            .iter_mut()
+            .filter_map(|(id, room)| {
+                room.check_flag(now_ms)
+                    .map(|result| (*id, result, room.white, room.black))
+            })
+            .collect();
+
+        expired
+            .into_iter()
+            .flat_map(|(id, result, white, black)| self.finish(id, result, white, black))
+            .collect()
+    }
+
+    /// Marks a player as gone. Their clock keeps running.
+    pub fn disconnected(&mut self, player: Uuid, now_ms: u64) -> Vec<Outbound> {
+        self.matchmaker.leave(player);
+        let Some(&game_id) = self.playing.get(&player) else {
+            return Vec::new();
+        };
+        self.disconnected_at_ms.insert(player, now_ms);
+        let Some(room) = self.rooms.get(&game_id) else {
+            return Vec::new();
+        };
+        let opponent = match room.colour_of(player) {
+            Some(Colour::White) => room.black,
+            Some(Colour::Black) => room.white,
+            None => return Vec::new(),
+        };
+        vec![Outbound {
+            to: opponent,
+            message: Event::OpponentDisconnected {
+                game_id,
+                grace_seconds: GRACE_SECONDS,
+            },
+        }]
+    }
+
+    /// Awards games whose absent player never came back.
+    pub fn sweep_abandoned(&mut self, now_ms: u64) -> Vec<Outbound> {
+        let gone: Vec<Uuid> = self
+            .disconnected_at_ms
+            .iter()
+            .filter(|(_, since)| now_ms.saturating_sub(**since) >= GRACE_SECONDS * 1_000)
+            .map(|(player, _)| *player)
+            .collect();
+
+        let mut out = Vec::new();
+        for player in gone {
+            self.disconnected_at_ms.remove(&player);
+            let Some(&game_id) = self.playing.get(&player) else {
+                continue;
+            };
+            let Some(room) = self.rooms.get_mut(&game_id) else {
+                continue;
+            };
+            let (white, black) = (room.white, room.black);
+            if let Ok(result) = room.abandon(player) {
+                out.extend(self.finish(game_id, result, white, black));
+            }
+        }
+        out
+    }
+
+    /// Rejoins a game in progress, with everything needed to redraw it.
+    pub fn resume(&mut self, player: Uuid, now_ms: u64) -> Vec<Outbound> {
+        self.disconnected_at_ms.remove(&player);
+        let Some(&game_id) = self.playing.get(&player) else {
+            return Vec::new();
+        };
+        let Some(room) = self.rooms.get(&game_id) else {
+            return Vec::new();
+        };
+        let Some(colour) = room.colour_of(player) else {
+            return Vec::new();
+        };
+        let opponent = if colour == Colour::White {
+            room.black
+        } else {
+            room.white
+        };
+
+        vec![
+            Outbound {
+                to: player,
+                message: Event::StateResume {
+                    game_id,
+                    fen: room.fen(),
+                    history: room.history().to_vec(),
+                    white_ms: room.remaining_ms(Colour::White, now_ms),
+                    black_ms: room.remaining_ms(Colour::Black, now_ms),
+                    your_colour: colour,
+                },
+            },
+            Outbound {
+                to: opponent,
+                message: Event::OpponentReconnected { game_id },
+            },
+        ]
+    }
+
+    /// Tears a finished game down and tells both sides.
+    fn finish(&mut self, game_id: Uuid, result: GameResult, a: Uuid, b: Uuid) -> Vec<Outbound> {
+        self.rooms.remove(&game_id);
+        self.playing.remove(&a);
+        self.playing.remove(&b);
+        self.disconnected_at_ms.remove(&a);
+        self.disconnected_at_ms.remove(&b);
+        vec![
+            Outbound {
+                to: a,
+                message: Event::GameOver { game_id, result },
+            },
+            Outbound {
+                to: b,
+                message: Event::GameOver { game_id, result },
+            },
+        ]
+    }
+}
+
+/// Milliseconds since the epoch, for callers that do not have their own clock.
+#[must_use]
+pub fn now_ms() -> u64 {
+    Utc::now().timestamp_millis().max(0) as u64
+}
+
+/// Maps a finished game onto the rating outcomes for White and Black.
+///
+/// Every finished game counts, abandonment included. If quitting a lost
+/// position were free it would quickly become the correct strategy.
+#[must_use]
+pub fn rating_outcomes(result: GameResult) -> (crate::rating::Outcome, crate::rating::Outcome) {
+    use crate::rating::Outcome;
+    match result {
+        GameResult::WhiteWins(_) => (Outcome::Win, Outcome::Loss),
+        GameResult::BlackWins(_) => (Outcome::Loss, Outcome::Win),
+        GameResult::Draw(_) => (Outcome::Draw, Outcome::Draw),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::room::Termination;
+
+    fn player(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    fn sent_to(events: &[Outbound], who: Uuid) -> Vec<&Event> {
+        events
+            .iter()
+            .filter(|o| o.to == who)
+            .map(|o| &o.message)
+            .collect()
+    }
+
+    /// Queues two compatible players and returns the hub plus the game id.
+    fn paired() -> (Hub, Uuid) {
+        let mut hub = Hub::new();
+        assert!(hub.queue(player(1), 1500.0, "3+2", 0, true).is_empty());
+        let events = hub.queue(player(2), 1510.0, "3+2", 100, true);
+        let game_id = match sent_to(&events, player(1))[0] {
+            Event::MatchFound { game_id, .. } => *game_id,
+            other => panic!("expected a match, got {other:?}"),
+        };
+        (hub, game_id)
+    }
+
+    #[test]
+    fn the_first_player_waits_and_the_second_starts_a_game() {
+        let (hub, game_id) = paired();
+        assert_eq!(hub.game_of(player(1)), Some(game_id));
+        assert_eq!(hub.game_of(player(2)), Some(game_id));
+    }
+
+    #[test]
+    fn both_players_are_told_their_own_colour() {
+        let mut hub = Hub::new();
+        hub.queue(player(1), 1500.0, "3+2", 0, true);
+        let events = hub.queue(player(2), 1510.0, "3+2", 100, true);
+
+        let colour = |who: Uuid| match sent_to(&events, who)[0] {
+            Event::MatchFound { your_colour, .. } => *your_colour,
+            other => panic!("{other:?}"),
+        };
+        assert_ne!(colour(player(1)), colour(player(2)));
+    }
+
+    #[test]
+    fn a_move_reaches_both_players() {
+        let (mut hub, game_id) = paired();
+        let white = if hub.room(game_id).unwrap().white == player(1) {
+            player(1)
+        } else {
+            player(2)
+        };
+        let events = hub.play(white, game_id, "e2e4", 1, 1_000);
+        assert_eq!(events.len(), 2, "a legal move is everybody's business");
+        for event in events {
+            assert!(matches!(event.message, Event::MoveApplied { .. }));
+        }
+    }
+
+    #[test]
+    fn a_rejection_goes_only_to_the_player_who_earned_it() {
+        // Telling the opponent would leak what is being clicked.
+        let (mut hub, game_id) = paired();
+        let black = hub.room(game_id).unwrap().black;
+        let events = hub.play(black, game_id, "e7e5", 7, 1_000);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].to, black);
+        match &events[0].message {
+            Event::MoveRejected { seq, reason, .. } => {
+                assert_eq!(*seq, 7, "the client needs to know which move to roll back");
+                assert!(reason.contains("turn"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn checkmate_ends_the_game_for_both_players() {
+        let (mut hub, game_id) = paired();
+        let (white, black) = {
+            let room = hub.room(game_id).unwrap();
+            (room.white, room.black)
+        };
+        for (i, uci) in ["f2f3", "e7e5", "g2g4", "d8h4"].iter().enumerate() {
+            let who = if i % 2 == 0 { white } else { black };
+            let events = hub.play(who, game_id, uci, i as u64, (i as u64 + 1) * 1_000);
+            if i == 3 {
+                let over: Vec<_> = events
+                    .iter()
+                    .filter(|e| matches!(e.message, Event::GameOver { .. }))
+                    .collect();
+                assert_eq!(over.len(), 2, "both sides learn the game is over");
+            }
+        }
+        assert_eq!(hub.game_of(white), None, "the room is torn down");
+        assert!(hub.room(game_id).is_none());
+    }
+
+    #[test]
+    fn resigning_ends_it() {
+        let (mut hub, game_id) = paired();
+        let white = hub.room(game_id).unwrap().white;
+        let events = hub.resign(white, game_id);
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            events[0].message,
+            Event::GameOver {
+                result: GameResult::BlackWins(Termination::Resignation),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_clock_sweep_ends_games_nobody_is_playing() {
+        let mut hub = Hub::new();
+        hub.queue(player(1), 1500.0, "1+0", 0, true);
+        hub.queue(player(2), 1500.0, "1+0", 0, true);
+        assert!(hub.sweep_clocks(30_000).is_empty());
+
+        let events = hub.sweep_clocks(61_000);
+        assert_eq!(
+            events.len(),
+            2,
+            "silence is not a defence against the clock"
+        );
+        assert!(matches!(
+            events[0].message,
+            Event::GameOver {
+                result: GameResult::BlackWins(Termination::Timeout),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_disconnect_warns_the_opponent_and_starts_the_grace_period() {
+        let (mut hub, game_id) = paired();
+        let white = hub.room(game_id).unwrap().white;
+        let black = hub.room(game_id).unwrap().black;
+
+        let events = hub.disconnected(white, 5_000);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].to, black);
+        assert!(matches!(
+            events[0].message,
+            Event::OpponentDisconnected {
+                grace_seconds: GRACE_SECONDS,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn coming_back_inside_the_grace_period_restores_the_game() {
+        let (mut hub, game_id) = paired();
+        let white = hub.room(game_id).unwrap().white;
+        hub.play(white, game_id, "d2d4", 1, 1_000);
+        hub.disconnected(white, 2_000);
+
+        let events = hub.resume(white, 10_000);
+        let resumed = sent_to(&events, white);
+        match resumed[0] {
+            Event::StateResume { history, fen, .. } => {
+                assert_eq!(history, &["d2d4"], "the game is replayed, not restarted");
+                assert!(fen.contains(" b "));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(hub.sweep_abandoned(120_000).is_empty(), "they came back");
+        assert_eq!(hub.game_of(white), Some(game_id));
+    }
+
+    #[test]
+    fn never_coming_back_loses_the_game() {
+        let (mut hub, game_id) = paired();
+        let white = hub.room(game_id).unwrap().white;
+        hub.disconnected(white, 0);
+
+        assert!(hub.sweep_abandoned(30_000).is_empty(), "still inside grace");
+        let events = hub.sweep_abandoned(61_000);
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            events[0].message,
+            Event::GameOver {
+                result: GameResult::BlackWins(Termination::Abandoned),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_player_already_in_a_game_cannot_queue_for_another() {
+        let (mut hub, _) = paired();
+        assert!(hub.queue(player(1), 1500.0, "3+2", 5_000, true).is_empty());
+    }
+
+    #[test]
+    fn a_long_wait_is_offered_a_bot() {
+        let mut hub = Hub::new();
+        hub.queue(player(1), 1500.0, "3+2", 0, true);
+        assert!(hub.stale_queues(30_000).is_empty());
+        assert_eq!(hub.stale_queues(60_000).len(), 1);
+    }
+
+    #[test]
+    fn every_finished_game_produces_two_rating_outcomes() {
+        use crate::rating::Outcome;
+        assert_eq!(
+            rating_outcomes(GameResult::WhiteWins(Termination::Checkmate)),
+            (Outcome::Win, Outcome::Loss)
+        );
+        assert_eq!(
+            rating_outcomes(GameResult::Draw(Termination::Stalemate)),
+            (Outcome::Draw, Outcome::Draw)
+        );
+        assert_eq!(
+            rating_outcomes(GameResult::BlackWins(Termination::Abandoned)),
+            (Outcome::Loss, Outcome::Win),
+            "quitting a lost position must not be free"
+        );
+    }
+}

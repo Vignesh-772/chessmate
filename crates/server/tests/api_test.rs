@@ -72,6 +72,7 @@ fn state(pool: PgPool) -> AppState {
             apple: None,
             device: DeviceVerifier,
         }),
+        live: server::ws::Live::default(),
     }
 }
 

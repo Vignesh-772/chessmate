@@ -51,6 +51,8 @@ pub struct AppState {
     pub cache: redis::Client,
     pub jwt: Jwt,
     pub verifiers: std::sync::Arc<Verifiers>,
+    /// Live games and connections.
+    pub live: crate::ws::Live,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -60,6 +62,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/auth/exchange", post(exchange))
         .route("/v1/auth/refresh", post(refresh))
         .route("/v1/me", get(me))
+        .route("/v1/ws", get(crate::ws::handler))
         .with_state(state)
 }
 

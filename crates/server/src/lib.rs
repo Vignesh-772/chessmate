@@ -6,4 +6,7 @@
 pub mod api;
 pub mod auth;
 pub mod config;
+pub mod game;
+pub mod rating;
 pub mod store;
+pub mod ws;

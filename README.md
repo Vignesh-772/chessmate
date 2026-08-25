@@ -4,7 +4,11 @@ Cross-platform chess for Android and iOS: online multiplayer with an
 authoritative server, in-game voice, platform account linking, and an offline
 computer opponent with eight difficulty levels.
 
-**Status: Phase 3 complete.** Eight difficulty levels with Stockfish 11 embedded
+**Status: Phase 5 server core.** Authoritative game rooms, Glicko-2 ratings,
+rating-window matchmaking and a WebSocket gateway, on top of accounts, sessions
+and the config layer from Phase 4. The client's online play is not wired up yet.
+
+**Phase 3 complete.** Eight difficulty levels with Stockfish 11 embedded
 natively on both platforms, hint arrows, a threat overlay, a post-game review
 that grades every move and says what went wrong in words, puzzles (a daily one
 plus every position you got wrong), sound, three board palettes including a

@@ -1948,6 +1948,7 @@ dependencies = [
  "base64",
  "chess-core",
  "chrono",
+ "futures-util",
  "http-body-util",
  "jsonwebtoken",
  "protocol",
