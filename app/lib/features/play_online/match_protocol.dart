@@ -1,0 +1,209 @@
+import 'package:dartchess/dartchess.dart';
+
+/// Messages the server sends. Mirrors `crates/server/src/ws.rs`.
+sealed class ServerEvent {
+  const ServerEvent();
+
+  /// Returns null for anything we do not recognise.
+  ///
+  /// Unknown messages are ignored rather than fatal: the server may be newer
+  /// than this build, and a client that disconnects on an unfamiliar message
+  /// turns every deploy into an outage.
+  static ServerEvent? parse(Map<String, dynamic> json) {
+    return switch (json['t']) {
+      'match_found' => MatchFound(
+          gameId: json['game_id'] as String,
+          yourColour: json['your_colour'] == 'white' ? Side.white : Side.black,
+          opponent: json['opponent'] as String,
+          timeControl: json['time_control'] as String,
+          whiteMs: json['white_ms'] as int,
+          blackMs: json['black_ms'] as int,
+        ),
+      'move_applied' => MoveApplied(
+          gameId: json['game_id'] as String,
+          uci: json['uci'] as String,
+          san: json['san'] as String,
+          fen: json['fen'] as String,
+          whiteMs: json['white_ms'] as int,
+          blackMs: json['black_ms'] as int,
+        ),
+      'move_rejected' => MoveRejected(
+          gameId: json['game_id'] as String,
+          seq: json['seq'] as int,
+          reason: json['reason'] as String,
+        ),
+      'game_over' => GameOver(
+          gameId: json['game_id'] as String,
+          result: json['result'] as String,
+          reason: json['reason'] as String,
+        ),
+      'state_resume' => StateResume(
+          gameId: json['game_id'] as String,
+          fen: json['fen'] as String,
+          history: [
+            for (final m in json['history'] as List<dynamic>) m as String,
+          ],
+          whiteMs: json['white_ms'] as int,
+          blackMs: json['black_ms'] as int,
+          yourColour: json['your_colour'] == 'white' ? Side.white : Side.black,
+        ),
+      'opponent_disconnected' => OpponentDisconnected(
+          gameId: json['game_id'] as String,
+          graceSeconds: json['grace_seconds'] as int,
+        ),
+      'opponent_reconnected' =>
+        OpponentReconnected(gameId: json['game_id'] as String),
+      'offer_bot_game' => const OfferBotGame(),
+      'pong' => const Pong(),
+      _ => null,
+    };
+  }
+}
+
+class MatchFound extends ServerEvent {
+  const MatchFound({
+    required this.gameId,
+    required this.yourColour,
+    required this.opponent,
+    required this.timeControl,
+    required this.whiteMs,
+    required this.blackMs,
+  });
+  final String gameId;
+  final Side yourColour;
+  final String opponent;
+  final String timeControl;
+  final int whiteMs;
+  final int blackMs;
+}
+
+class MoveApplied extends ServerEvent {
+  const MoveApplied({
+    required this.gameId,
+    required this.uci,
+    required this.san,
+    required this.fen,
+    required this.whiteMs,
+    required this.blackMs,
+  });
+  final String gameId;
+  final String uci;
+  final String san;
+  final String fen;
+  final int whiteMs;
+  final int blackMs;
+}
+
+class MoveRejected extends ServerEvent {
+  const MoveRejected({
+    required this.gameId,
+    required this.seq,
+    required this.reason,
+  });
+  final String gameId;
+  final int seq;
+  final String reason;
+}
+
+class GameOver extends ServerEvent {
+  const GameOver({
+    required this.gameId,
+    required this.result,
+    required this.reason,
+  });
+  final String gameId;
+  final String result;
+  final String reason;
+
+  /// A sentence a player would actually say.
+  String describe(Side you) {
+    final youWon = (result == 'white_wins' && you == Side.white) ||
+        (result == 'black_wins' && you == Side.black);
+    final drawn = result == 'draw';
+    final how = switch (reason) {
+      'checkmate' => 'by checkmate',
+      'resignation' => 'by resignation',
+      'timeout' => 'on time',
+      'stalemate' => 'by stalemate',
+      'insufficient_material' => 'for want of material',
+      'agreement' => 'by agreement',
+      'abandoned' => 'by abandonment',
+      'seventy_five_move_rule' => 'by the seventy-five-move rule',
+      'fivefold_repetition' => 'by repetition',
+      _ => '',
+    };
+    if (drawn) return 'Draw $how'.trim();
+    return youWon ? 'You won $how'.trim() : 'You lost $how'.trim();
+  }
+}
+
+class StateResume extends ServerEvent {
+  const StateResume({
+    required this.gameId,
+    required this.fen,
+    required this.history,
+    required this.whiteMs,
+    required this.blackMs,
+    required this.yourColour,
+  });
+  final String gameId;
+  final String fen;
+  final List<String> history;
+  final int whiteMs;
+  final int blackMs;
+  final Side yourColour;
+}
+
+class OpponentDisconnected extends ServerEvent {
+  const OpponentDisconnected({required this.gameId, required this.graceSeconds});
+  final String gameId;
+  final int graceSeconds;
+}
+
+class OpponentReconnected extends ServerEvent {
+  const OpponentReconnected({required this.gameId});
+  final String gameId;
+}
+
+class OfferBotGame extends ServerEvent {
+  const OfferBotGame();
+}
+
+class Pong extends ServerEvent {
+  const Pong();
+}
+
+/// Messages the client sends.
+abstract final class ClientMessage {
+  static Map<String, dynamic> queueJoin(String timeControl) =>
+      {'t': 'queue_join', 'time_control': timeControl};
+
+  static Map<String, dynamic> queueLeave() => {'t': 'queue_leave'};
+
+  static Map<String, dynamic> move(String gameId, String uci, int seq) =>
+      {'t': 'move_make', 'game_id': gameId, 'uci': uci, 'seq': seq};
+
+  static Map<String, dynamic> resign(String gameId) =>
+      {'t': 'resign', 'game_id': gameId};
+
+  static Map<String, dynamic> stateRequest() => {'t': 'state_request'};
+
+  static Map<String, dynamic> ping() => {'t': 'ping'};
+}
+
+/// Application close codes the server uses. A generic close cannot tell
+/// "update me" from "sign in again" from "the network died".
+abstract final class CloseCode {
+  static const protocolTooOld = 4001;
+  static const authExpired = 4002;
+  static const accountRestricted = 4003;
+  static const attestationFailed = 4004;
+
+  static String describe(int? code) => switch (code) {
+        protocolTooOld => 'This version can no longer play online.',
+        authExpired => 'Your session expired. Sign in again.',
+        accountRestricted => 'This account is restricted.',
+        attestationFailed => 'Rated play needs the official app.',
+        _ => 'Connection lost.',
+      };
+}

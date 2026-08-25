@@ -1,0 +1,351 @@
+import 'dart:async';
+
+import 'package:dartchess/dartchess.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../../core/settings.dart';
+import '../../core/sound.dart';
+import '../board/chess_board.dart';
+import 'match_client.dart';
+import 'match_protocol.dart';
+
+/// Playing a stranger.
+///
+/// The board here is a *view*. Moves are rendered optimistically so the game
+/// feels instant, then reconciled against the server's echo — and rolled back
+/// if the server disagrees. The server is the only thing that knows what
+/// happened.
+class OnlineGamePage extends StatefulWidget {
+  const OnlineGamePage({
+    super.key,
+    required this.client,
+    required this.timeControl,
+  });
+
+  final MatchClient client;
+  final String timeControl;
+
+  @override
+  State<OnlineGamePage> createState() => _OnlineGamePageState();
+}
+
+class _OnlineGamePageState extends State<OnlineGamePage> {
+  StreamSubscription<ServerEvent>? _events;
+  Timer? _tick;
+
+  String? _gameId;
+  Side _colour = Side.white;
+  Position _position = Chess.initial;
+  final List<String> _sanHistory = [];
+  NormalMove? _lastMove;
+
+  /// The move we have drawn but the server has not confirmed. Kept so a
+  /// rejection can put the board back exactly as it was.
+  ({Position before, NormalMove move, int seq})? _pending;
+
+  int _whiteMs = 0;
+  int _blackMs = 0;
+  DateTime _clocksAsOf = DateTime.now();
+
+  String? _finished;
+  String? _notice;
+
+  @override
+  void initState() {
+    super.initState();
+    _events = widget.client.events.listen(_onEvent);
+    widget.client.addListener(_onConnectionChanged);
+    widget.client.open();
+    widget.client.joinQueue(widget.timeControl);
+    _tick = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      if (mounted && _gameId != null && _finished == null) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    _events?.cancel();
+    widget.client.removeListener(_onConnectionChanged);
+    unawaited(widget.client.close());
+    super.dispose();
+  }
+
+  void _onConnectionChanged() {
+    if (!mounted) return;
+    setState(() {
+      _notice = widget.client.isConnected
+          ? null
+          : widget.client.lastDisconnect?.message;
+    });
+  }
+
+  void _onEvent(ServerEvent event) {
+    if (!mounted) return;
+    switch (event) {
+      case MatchFound():
+        setState(() {
+          _gameId = event.gameId;
+          _colour = event.yourColour;
+          _position = Chess.initial;
+          _sanHistory.clear();
+          _lastMove = null;
+          _pending = null;
+          _finished = null;
+          _notice = null;
+          _setClocks(event.whiteMs, event.blackMs);
+        });
+
+      case MoveApplied():
+        setState(() {
+          // Our own optimistic move is confirmed; anything else is the
+          // opponent's and has to be applied now.
+          final wasOurs = _pending?.move.uci == event.uci;
+          _pending = null;
+          if (!wasOurs) {
+            _position = _position.playUnchecked(NormalMove.fromUci(event.uci));
+          }
+          _lastMove = NormalMove.fromUci(event.uci);
+          _sanHistory.add(event.san);
+          _setClocks(event.whiteMs, event.blackMs);
+        });
+        _feedback(event.san);
+
+      case MoveRejected():
+        setState(() {
+          final pending = _pending;
+          if (pending != null && pending.seq == event.seq) {
+            // Put the board back exactly as it was before we drew the move.
+            _position = pending.before;
+            _pending = null;
+          }
+          _notice = event.reason;
+        });
+        Sounds.instance.play(Sfx.illegal);
+
+      case StateResume():
+        setState(() {
+          _gameId = event.gameId;
+          _colour = event.yourColour;
+          _position = Chess.fromSetup(Setup.parseFen(event.fen));
+          _sanHistory
+            ..clear()
+            ..addAll(event.history);
+          _lastMove = event.history.isEmpty
+              ? null
+              : NormalMove.fromUci(event.history.last);
+          _pending = null;
+          _setClocks(event.whiteMs, event.blackMs);
+          _notice = null;
+        });
+
+      case GameOver():
+        setState(() {
+          _finished = event.describe(_colour);
+          _pending = null;
+        });
+        Sounds.instance.play(Sfx.gameEnd);
+
+      case OpponentDisconnected():
+        setState(() => _notice =
+            'Your opponent disconnected. They have ${event.graceSeconds}s to return.');
+
+      case OpponentReconnected():
+        setState(() => _notice = null);
+
+      case OfferBotGame():
+        setState(() =>
+            _notice = 'Nobody is around right now. Try the computer instead?');
+
+      case Pong():
+        break;
+    }
+  }
+
+  void _setClocks(int whiteMs, int blackMs) {
+    _whiteMs = whiteMs;
+    _blackMs = blackMs;
+    _clocksAsOf = DateTime.now();
+  }
+
+  /// The clock as it should look right now.
+  ///
+  /// Counted down locally between server messages so the display is smooth, and
+  /// hard-corrected on every message that carries authoritative values. The
+  /// server decides flag-fall; this only draws it.
+  int _displayed(Side side) {
+    final base = side == Side.white ? _whiteMs : _blackMs;
+    if (_finished != null || _gameId == null) return base;
+    if (_position.turn != side) return base;
+    final elapsed = DateTime.now().difference(_clocksAsOf).inMilliseconds;
+    return (base - elapsed).clamp(0, base);
+  }
+
+  void _feedback(String san) {
+    if (san.contains('#')) {
+      HapticFeedback.heavyImpact();
+    } else if (san.contains('+')) {
+      HapticFeedback.heavyImpact();
+      Sounds.instance.play(Sfx.check);
+    } else if (san.contains('x')) {
+      HapticFeedback.mediumImpact();
+      Sounds.instance.play(Sfx.capture);
+    } else {
+      HapticFeedback.selectionClick();
+      Sounds.instance.play(Sfx.move);
+    }
+  }
+
+  void _onMove(NormalMove move) {
+    final gameId = _gameId;
+    if (gameId == null || _finished != null || _pending != null) return;
+    if (_position.turn != _colour) return;
+
+    final before = _position;
+    final seq = widget.client.sendMove(gameId, move.uci);
+    setState(() {
+      // Drawn immediately; the echo will either confirm it or take it back.
+      _position = _position.playUnchecked(move);
+      _lastMove = move;
+      _pending = (before: before, move: move, seq: seq);
+    });
+  }
+
+  String _formatClock(int ms) {
+    final total = (ms / 1000).ceil();
+    final minutes = total ~/ 60;
+    final seconds = total % 60;
+    return '$minutes:${seconds.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final waiting = _gameId == null;
+    final yourTurn = !waiting && _finished == null && _position.turn == _colour;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(waiting ? 'Finding a game' : widget.timeControl),
+        actions: [
+          if (!waiting && _finished == null)
+            TextButton(
+              onPressed: () => widget.client.resign(_gameId!),
+              child: const Text('Resign'),
+            ),
+        ],
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            if (_notice != null)
+              Container(
+                width: double.infinity,
+                color: theme.colorScheme.secondaryContainer,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                child: Text(_notice!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSecondaryContainer)),
+              ),
+            if (waiting)
+              const Expanded(
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CircularProgressIndicator(),
+                      SizedBox(height: 16),
+                      Text('Looking for an opponent…'),
+                    ],
+                  ),
+                ),
+              )
+            else ...[
+              _ClockRow(
+                label: 'Opponent',
+                time: _formatClock(
+                    _displayed(_colour == Side.white ? Side.black : Side.white)),
+                active: !yourTurn && _finished == null,
+              ),
+              Expanded(
+                flex: 5,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Center(
+                    child: AspectRatio(
+                      aspectRatio: 1,
+                      child: ChessBoard(
+                        position: _position,
+                        orientation: _colour,
+                        lastMove: _lastMove,
+                        palette: Settings.instance.palette,
+                        interactive: yourTurn && _pending == null,
+                        onMove: _onMove,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              _ClockRow(
+                label: 'You',
+                time: _formatClock(_displayed(_colour)),
+                active: yourTurn,
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+                child: Text(
+                  _finished ?? (yourTurn ? 'Your move' : 'Waiting…'),
+                  style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight:
+                          _finished != null ? FontWeight.w700 : FontWeight.w500),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ClockRow extends StatelessWidget {
+  const _ClockRow({
+    required this.label,
+    required this.time,
+    required this.active,
+  });
+
+  final String label;
+  final String time;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+      child: Row(
+        children: [
+          Expanded(child: Text(label, style: theme.textTheme.bodyMedium)),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            decoration: BoxDecoration(
+              color: active
+                  ? theme.colorScheme.primaryContainer
+                  : theme.colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              time,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontFeatures: const [FontFeature.tabularFigures()],
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

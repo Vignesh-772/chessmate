@@ -4,14 +4,21 @@ import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 
 import '../engine/difficulty.dart';
+import '../../core/auth/auth_client.dart';
 import '../play_offline/hot_seat_page.dart';
+import '../play_online/match_client.dart';
+import '../play_online/online_game_page.dart';
 import '../puzzles/puzzle.dart';
 import '../puzzles/puzzle_page.dart';
 import '../settings/settings_page.dart';
 import '../play_offline/play_computer_page.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  const HomePage({super.key, this.auth, this.apiBaseUrl});
+
+  /// Injected in tests; built from the configured API base otherwise.
+  final AuthClient? auth;
+  final String? apiBaseUrl;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -20,6 +27,15 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   /// Null means "let the computer decide", which is what most players want.
   Side? _preferredSide;
+
+  static const _defaultApi = String.fromEnvironment(
+    'CHESSMATE_API',
+    defaultValue: 'http://localhost:8080',
+  );
+
+  String get _api => widget.apiBaseUrl ?? _defaultApi;
+  late final AuthClient _auth = widget.auth ?? AuthClient(baseUrl: _api);
+  bool _connecting = false;
 
   Side _resolveSide() =>
       _preferredSide ?? (Random().nextBool() ? Side.white : Side.black);
@@ -43,6 +59,37 @@ class _HomePageState extends State<HomePage> {
       ),
     );
     if (mounted) setState(() {});
+  }
+
+  /// Signs in if needed, then opens an online game.
+  ///
+  /// Guest sign-in is deliberately one tap: making somebody create an account
+  /// before they have played a single game is how you lose them.
+  Future<void> _playOnline(String timeControl) async {
+    setState(() => _connecting = true);
+    var ok = _auth.isSignedIn || await _auth.restore();
+    ok = ok || await _auth.signInAsGuest(AgeBracket.adult);
+    if (!mounted) return;
+    setState(() => _connecting = false);
+
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_auth.lastError ?? 'Could not sign in.')),
+      );
+      return;
+    }
+
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => OnlineGamePage(
+          client: MatchClient(
+            baseUrl: _api.replaceFirst('http', 'ws'),
+            accessToken: _auth.accessToken!,
+          ),
+          timeControl: timeControl,
+        ),
+      ),
+    );
   }
 
   void _play(DifficultyLevel level) {
@@ -127,6 +174,30 @@ class _HomePageState extends State<HomePage> {
             for (final level in ladder.levels)
               _LevelTile(level: level, onTap: () => _play(level)),
 
+            const SizedBox(height: 28),
+            Text(
+              'ONLINE',
+              style: theme.textTheme.labelSmall?.copyWith(
+                letterSpacing: 1.4,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final control in const ['1+0', '3+2', '5+0', '10+0'])
+                  OutlinedButton(
+                    onPressed: _connecting ? null : () => _playOnline(control),
+                    child: Text(control),
+                  ),
+              ],
+            ),
+            if (_connecting)
+              const Padding(
+                padding: EdgeInsets.only(top: 10),
+                child: LinearProgressIndicator(),
+              ),
             const SizedBox(height: 28),
             Text(
               'PUZZLES',
