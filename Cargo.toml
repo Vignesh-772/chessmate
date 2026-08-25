@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/chess-core", "crates/protocol", "crates/server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/REPLACE_ME/chessmate"
+
+[workspace.dependencies]
+# Internal crates carry an explicit version alongside the path so they are not
+# wildcard dependencies — cargo-deny flags those, and rightly so.
+chess-core = { path = "crates/chess-core", version = "0.1.0" }
+protocol   = { path = "crates/protocol", version = "0.1.0" }
+
+shakmaty   = "0.30"
+serde      = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror  = "2"
+tokio      = { version = "1", features = ["full"] }
+tracing    = "0.1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

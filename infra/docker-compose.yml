@@ -1,0 +1,33 @@
+# Local development services. Not a production topology.
+name: chessmate
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: chessmate
+      POSTGRES_PASSWORD: chessmate
+      POSTGRES_DB: chessmate
+    ports: ["5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chessmate -d chessmate"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Valkey, not Redis: BSD-3-Clause and wire-compatible, so the Redis 8
+  # tri-licence (which includes AGPLv3) never becomes a question we have to
+  # answer. See docs/adr/0004-valkey-over-redis.md.
+  valkey:
+    image: valkey/valkey:8-alpine
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

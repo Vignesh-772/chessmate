@@ -1,0 +1,22 @@
+[package]
+name = "server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ChessMate authoritative game server."
+
+[dependencies]
+chess-core = { workspace = true }
+protocol = { workspace = true }
+
+axum = { version = "0.8", features = ["ws"] }
+tokio = { workspace = true }
+tower-http = { version = "0.6", features = ["trace"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "macros", "migrate"] }
+redis = { version = "1", features = ["tokio-comp"] }

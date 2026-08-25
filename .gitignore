@@ -1,0 +1,24 @@
+# Rust
+/target
+**/*.rs.bk
+
+# Flutter / Dart
+app/build/
+app/.dart_tool/
+app/.flutter-plugins*
+app/ios/Pods/
+app/ios/.symlinks/
+app/android/.gradle/
+app/android/local.properties
+*.iml
+
+# Local env — never commit real secrets
+.env
+.env.local
+infra/.env
+
+# macOS / editors
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/settings.json
