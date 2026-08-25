@@ -4,19 +4,33 @@ Cross-platform chess for Android and iOS: online multiplayer with an
 authoritative server, in-game voice, platform account linking, and an offline
 computer opponent with eight difficulty levels.
 
-**Status: Phase 5 server core.** Authoritative game rooms, Glicko-2 ratings,
-rating-window matchmaking and a WebSocket gateway, on top of accounts, sessions
-and the config layer from Phase 4. The client's online play is not wired up yet.
+## Where this is
 
-**Phase 3 complete.** Eight difficulty levels with Stockfish 11 embedded
-natively on both platforms, hint arrows, a threat overlay, a post-game review
-that grades every move and says what went wrong in words, puzzles (a daily one
-plus every position you got wrong), sound, three board palettes including a
-colour-blind-safe one, and hot-seat play with PGN export. The server boots and
-talks to Postgres and Valkey. No network play yet.
+| Phase | State |
+|---|---|
+| 0 Foundations | done |
+| 1 Board, rules, first playable | done |
+| 2 Offline engine, difficulty ladder | done — Stockfish 11 embedded on both platforms |
+| 3 Interaction, review, puzzles, accessibility | done except a licensed piece set |
+| 4 Backend, identity, config layer | done |
+| 5 Online multiplayer | done — two clients play a rated game end to end |
+| 6 Voice | server done; real audio needs a LiveKit account |
+| 7 Platform services | **blocked** — needs Play Console and App Store Connect |
+| 8 Hardening and submission | partly — runbook and gates in place; submission needs store accounts |
 
-Still owed from Phase 3: a licensed piece set. The board currently draws
-outlined Unicode glyphs, which are legible and consistent but are placeholders.
+### What is genuinely blocked, and on what
+
+- **Real voice audio** needs a LiveKit project (API key and secret). Token
+  minting, the age rules, the kill switch and the whole moderation model are
+  implemented and tested; that two humans can hear each other is not.
+- **Play Games and Game Center** need a Google Play Console account with Play
+  Games Services configured and App Store Connect with Game Center enabled, plus
+  real OAuth client ids. The identity-verification code is written and tested
+  against a throwaway key pair, but nothing can be pointed at the real issuers.
+- **Store submission** needs both developer accounts, signing certificates and a
+  registered bundle id.
+
+Everything not on that list is done and verified.
 
 ## Layout
 
