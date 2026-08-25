@@ -4,8 +4,9 @@ Cross-platform chess for Android and iOS: online multiplayer with an
 authoritative server, in-game voice, platform account linking, and an offline
 computer opponent with eight difficulty levels.
 
-**Status: Phase 0 — foundations.** The server boots, talks to Postgres and
-Valkey, and the chess rules engine is under test. There is no client yet.
+**Status: Phase 1 — first playable.** Two people can play a full legal game of
+chess on one device and copy the PGN out. The server boots and talks to Postgres
+and Valkey. No engine and no network play yet.
 
 ## Layout
 
@@ -14,7 +15,8 @@ Valkey, and the chess rules engine is under test. There is no client yet.
 | `crates/chess-core` | Authoritative rules, game state, clock arithmetic |
 | `crates/protocol` | WebSocket message types shared by server and dev-stub |
 | `crates/server` | Axum service: REST + (later) WebSocket gateway |
-| `app/` | Flutter client *(Phase 1)* |
+| `app/` | Flutter client: board, both input styles, hot-seat play |
+| `conformance/` | Shared corpus holding both rules engines to the same answers |
 | `infra/` | Local Postgres + Valkey |
 | `docs/adr/` | Why things are the way they are. Read these first. |
 
@@ -38,7 +40,25 @@ cargo test --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo deny check licenses bans sources
+
+cd app && flutter analyze && flutter test
 ```
+
+### The conformance corpus
+
+The client and server run different chess libraries — `dartchess` and
+`shakmaty` — for the reasons in [ADR 0003](docs/adr/0003-two-chess-implementations.md).
+`conformance/` is what stops them drifting: hand-picked positions (en passant
+that would expose the king, castling through check, double check, promotion,
+kiwipete) with expectations generated from the server's implementation, checked
+from both languages.
+
+```sh
+cargo run -p chess-core --example gen_corpus   # regenerate after a rules change
+```
+
+Add positions to `conformance/positions.json`, never expectations by hand — a
+test fails if the two files fall out of step.
 
 `cargo deny` is not optional tidiness. It is an **allow-list** that keeps AGPL
 out of the server's dependency tree; see

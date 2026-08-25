@@ -25,8 +25,18 @@ make something feel faster — render optimistically and reconcile instead.
   keeping it proprietary while it links GPL code. If anyone asks for a build —
   including contributors who want something to run the client against — the
   answer is the `dev-stub` crate, not this server.
-- **Two chess implementations exist on purpose** (ADR 0003). A conformance
-  corpus keeps them honest; if you touch rules behaviour, extend the corpus.
+- **Two chess implementations exist on purpose** (ADR 0003). `conformance/`
+  keeps them honest. Add positions to `positions.json` and regenerate with
+  `cargo run -p chess-core --example gen_corpus`; never hand-write expectations.
+- **`onPanStart` does not report where the finger went down.** It reports where
+  the gesture recogniser accepted the drag, after the touch slop is consumed —
+  often the neighbouring square. `ChessBoard` records the origin in `onPanDown`
+  and the drop point from `DragEndDetails.localPosition`. Both are load-bearing;
+  `widget_test.dart` guards them.
+- **dartchess exports `File`** (the a-h board file), which shadows `dart:io`'s
+  `File`. Import `dart:io` with a prefix in any file that uses both.
+- **dartchess reports castling as the rook square** (`e1h1`), Chess960-style.
+  shakmaty's Standard mode emits `e1g1`. Normalise before comparing them.
 
 ## Conventions
 

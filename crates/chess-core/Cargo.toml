@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 description = "Authoritative chess rules, game state and clock arithmetic for ChessMate."
 
+[dev-dependencies]
+serde_json = { workspace = true }
+
 [dependencies]
 shakmaty = { workspace = true }
 serde = { workspace = true }

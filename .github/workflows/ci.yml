@@ -22,6 +22,25 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --all-targets
 
+  flutter:
+    name: flutter
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.1'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+        working-directory: app
+      - run: flutter analyze
+        working-directory: app
+      # Includes the conformance suite, which reads ../conformance/corpus.json
+      # and holds dartchess to the same rules the server enforces.
+      - run: flutter test
+        working-directory: app
+
   licences:
     name: licences
     runs-on: ubuntu-latest

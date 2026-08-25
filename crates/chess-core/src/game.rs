@@ -27,10 +27,38 @@ pub enum Status {
 }
 
 impl Status {
+    /// A stable, language-neutral label used by the conformance corpus so the
+    /// Dart client can be checked against the same expectations. Changing these
+    /// strings breaks the corpus on purpose — regenerate it deliberately.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Ongoing => "ongoing",
+            Status::Checkmate {
+                winner: Color::White,
+            } => "checkmate_white",
+            Status::Checkmate {
+                winner: Color::Black,
+            } => "checkmate_black",
+            Status::Stalemate => "stalemate",
+            Status::InsufficientMaterial => "insufficient_material",
+            Status::SeventyFiveMoveRule => "seventy_five_move_rule",
+            Status::FivefoldRepetition => "fivefold_repetition",
+            Status::ThreefoldRepetitionAvailable => "threefold_repetition_available",
+        }
+    }
+
     #[must_use]
     pub fn is_over(self) -> bool {
         !matches!(self, Status::Ongoing | Status::ThreefoldRepetitionAvailable)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{fen}` is not a position we can play from: {reason}")]
+pub struct FenError {
+    pub fen: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -84,6 +112,35 @@ impl Game {
         };
         game.record_repetition();
         game
+    }
+
+    /// Load a position from FEN. Repetition history starts empty, so a game
+    /// resumed this way cannot claim a threefold that happened before the FEN
+    /// was taken — which is correct, since the FEN does not carry that history.
+    ///
+    /// # Errors
+    /// [`FenError`] if the FEN is malformed or describes an unplayable position
+    /// (no king, side not to move already in check, and so on).
+    pub fn from_fen(fen: &str) -> Result<Self, FenError> {
+        let parsed = Fen::from_ascii(fen.as_bytes()).map_err(|e| FenError {
+            fen: fen.to_owned(),
+            reason: e.to_string(),
+        })?;
+        let position: Chess =
+            parsed
+                .into_position(CastlingMode::Standard)
+                .map_err(|e| FenError {
+                    fen: fen.to_owned(),
+                    reason: e.to_string(),
+                })?;
+        let mut game = Self {
+            position,
+            history: Vec::new(),
+            san_history: Vec::new(),
+            seen: HashMap::new(),
+        };
+        game.record_repetition();
+        Ok(game)
     }
 
     /// Current position as a FEN string.

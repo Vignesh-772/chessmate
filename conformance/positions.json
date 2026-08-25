@@ -1,0 +1,65 @@
+[
+  { "name": "start_position",
+    "why": "Baseline. Twenty legal moves, nothing exotic.",
+    "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" },
+
+  { "name": "en_passant_available",
+    "why": "Black just played d7d5; White may capture exd6 e.p.",
+    "fen": "rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3" },
+
+  { "name": "en_passant_would_expose_king",
+    "why": "exd6 e.p. vacates TWO squares on rank 5 at once, exposing Ka5 to Rh5. Engines that check pins before the capture get this wrong.",
+    "fen": "8/8/8/K2pP2r/8/8/8/7k w - d6 0 1" },
+
+  { "name": "castling_both_sides",
+    "why": "Standard-mode UCI must render these as e1g1 and e1c1, not e1h1/e1a1.",
+    "fen": "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1" },
+
+  { "name": "castling_through_attacked_square",
+    "why": "Rf2 attacks f1, so O-O is illegal while O-O-O stays legal.",
+    "fen": "4k3/8/8/8/8/8/5r2/R3K2R w KQ - 0 1" },
+
+  { "name": "castling_while_in_check",
+    "why": "Re2 checks Ke1. Neither side may castle out of check.",
+    "fen": "4k3/8/8/8/8/8/4r3/R3K2R w KQ - 0 1" },
+
+  { "name": "promotion_push_and_capture",
+    "why": "a7 may push to a8 or capture on b8, each promoting to four pieces. Eight promotion moves, not two.",
+    "fen": "1n2k3/P7/8/8/8/8/8/4K3 w - - 0 1" },
+
+  { "name": "stalemate",
+    "why": "Black to move, not in check, no legal move.",
+    "fen": "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1" },
+
+  { "name": "checkmate_back_rank",
+    "why": "Ra8 mates; the g8 king is walled in by its own pawns.",
+    "fen": "R5k1/5ppp/8/8/8/8/8/6K1 b - - 0 1" },
+
+  { "name": "insufficient_king_vs_king",
+    "why": "Bare kings. Immediate draw.",
+    "fen": "8/8/8/4k3/8/8/8/4K3 w - - 0 1" },
+
+  { "name": "insufficient_king_bishop",
+    "why": "King and bishop cannot mate.",
+    "fen": "8/8/8/4k3/8/8/8/2B1K3 w - - 0 1" },
+
+  { "name": "insufficient_king_knight",
+    "why": "King and knight cannot mate.",
+    "fen": "8/8/8/4k3/8/8/8/2N1K3 w - - 0 1" },
+
+  { "name": "double_check_king_must_move",
+    "why": "Re2 and Ng2 both check, and the d3 pawn defends e2 so the king cannot simply take a checker. Only Kd1 and Kf1 remain — the defining property of double check.",
+    "fen": "4k3/8/8/8/8/3p4/4r1n1/4K3 w - - 0 1" },
+
+  { "name": "absolutely_pinned_knight",
+    "why": "Re8 pins Ne2 to Ke1 down the e-file. The knight has zero legal moves.",
+    "fen": "4r3/8/8/8/7k/8/4N3/4K3 w - - 0 1" },
+
+  { "name": "halfmove_clock_near_seventy_five",
+    "why": "99 halfmoves. Still ongoing — the automatic rule fires at 150.",
+    "fen": "8/8/4k3/8/8/4K3/8/8 w - - 99 100" },
+
+  { "name": "kiwipete",
+    "why": "The classic perft stress position: castling, pins, en passant and promotions all live at once.",
+    "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1" }
+]

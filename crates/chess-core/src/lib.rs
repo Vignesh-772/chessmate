@@ -9,4 +9,4 @@ pub mod clock;
 pub mod game;
 
 pub use clock::{Clock, ClockError, Side};
-pub use game::{Game, MoveError, PlayedMove, Status};
+pub use game::{FenError, Game, MoveError, PlayedMove, Status};
