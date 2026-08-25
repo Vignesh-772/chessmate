@@ -4,9 +4,13 @@ Cross-platform chess for Android and iOS: online multiplayer with an
 authoritative server, in-game voice, platform account linking, and an offline
 computer opponent with eight difficulty levels.
 
-**Status: Phase 1 — first playable.** Two people can play a full legal game of
-chess on one device and copy the PGN out. The server boots and talks to Postgres
-and Valkey. No engine and no network play yet.
+**Status: Phase 2 — playing the computer.** Eight difficulty levels, an offline
+engine running off the UI thread, hot-seat play, and PGN export. The server boots
+and talks to Postgres and Valkey. No network play yet.
+
+Levels 1-6 hit their target strengths. Levels 7-8 are capped by the current
+engine at roughly 1900-2000 until Stockfish lands — see
+[ADR 0006](docs/adr/0006-engine-adapter.md).
 
 ## Layout
 
@@ -15,7 +19,7 @@ and Valkey. No engine and no network play yet.
 | `crates/chess-core` | Authoritative rules, game state, clock arithmetic |
 | `crates/protocol` | WebSocket message types shared by server and dev-stub |
 | `crates/server` | Axum service: REST + (later) WebSocket gateway |
-| `app/` | Flutter client: board, both input styles, hot-seat play |
+| `app/` | Flutter client: board, offline engine, difficulty ladder, hot-seat |
 | `conformance/` | Shared corpus holding both rules engines to the same answers |
 | `infra/` | Local Postgres + Valkey |
 | `docs/adr/` | Why things are the way they are. Read these first. |

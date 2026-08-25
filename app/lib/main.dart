@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'core/theme.dart';
-import 'features/play_offline/hot_seat_page.dart';
+import 'features/home/home_page.dart';
 
 void main() => runApp(const ChessMateApp());
 
@@ -15,7 +15,7 @@ class ChessMateApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: chessmateTheme(Brightness.light),
       darkTheme: chessmateTheme(Brightness.dark),
-      home: const HotSeatPage(),
+      home: const HomePage(),
     );
   }
 }

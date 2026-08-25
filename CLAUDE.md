@@ -38,6 +38,20 @@ make something feel faster — render optimistically and reconcile instead.
 - **dartchess reports castling as the rook square** (`e1h1`), Chess960-style.
   shakmaty's Standard mode emits `e1g1`. Normalise before comparing them.
 
+- **The engine is swappable on purpose** (ADR 0006). Nothing above
+  `EngineAdapter` may reach past it — no `DartEngine` imports in UI code. Native
+  Stockfish arrives as another implementation.
+- **Strength comes from three levers, not one**: search limits, blunder rate,
+  and a damage cap on deliberate mistakes. Change them together or a level stops
+  making sense. A forced mate is never thrown away at any level.
+- **`flutter_test` runs `Future.delayed` on a fake clock.** Work in a real
+  isolate finishes on real time, but any delay created inside the test only
+  fires when a pump advances the fake clock — so `pump()` with no duration will
+  hang forever waiting for it. Wait inside `runAsync`, pump outside it, and pump
+  *with* a duration.
+- **`pumpAndSettle` never settles while an indeterminate progress indicator is
+  on screen.** It schedules frames forever. Poll for a condition instead.
+
 ## Conventions
 
 - Tests state the rule they protect in the test name, and carry a message
