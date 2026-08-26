@@ -16,6 +16,7 @@ class DifficultyLevel {
   const DifficultyLevel({
     required this.level,
     required this.name,
+    required this.description,
     required this.targetElo,
     required this.limits,
     required this.blunderRate,
@@ -27,6 +28,13 @@ class DifficultyLevel {
 
   final int level;
   final String name;
+
+  /// One line on what this opponent is actually like to play.
+  ///
+  /// A rating number tells an experienced player everything and a new one
+  /// nothing. "Hangs pieces and misses mate in one" is the same information in
+  /// a form somebody can choose from.
+  final String description;
 
   /// What this rung is aiming at. Levels above the current engine's ceiling are
   /// aspirational until the native engine lands — see [DifficultyLadder.defaults].
@@ -70,6 +78,7 @@ class DifficultyLevel {
     return DifficultyLevel(
       level: json['level'] as int,
       name: json['name'] as String,
+      description: json['description'] as String? ?? '',
       targetElo: json['target_elo'] as int,
       limits: SearchLimits(
         depth: json['search_depth'] as int?,
@@ -116,6 +125,7 @@ class DifficultyLadder {
     DifficultyLevel(
       level: 1,
       name: 'Beginner',
+      description: 'Hangs pieces and misses mate in one.',
       targetElo: 600,
       limits: SearchLimits(depth: 1, maxNodes: 3000),
       blunderRate: 0.25,
@@ -127,6 +137,7 @@ class DifficultyLadder {
     DifficultyLevel(
       level: 2,
       name: 'Casual',
+      description: 'Sees one move ahead. Grabs anything free.',
       targetElo: 900,
       limits: SearchLimits(depth: 2, maxNodes: 20000),
       blunderRate: 0.12,
@@ -138,6 +149,7 @@ class DifficultyLadder {
     DifficultyLevel(
       level: 3,
       name: 'Novice',
+      description: 'Spots simple tactics. Weak in the endgame.',
       targetElo: 1200,
       limits: SearchLimits(depth: 3, maxNodes: 80000),
       blunderRate: 0.05,
@@ -149,6 +161,7 @@ class DifficultyLadder {
     DifficultyLevel(
       level: 4,
       name: 'Club',
+      description: 'Punishes free material every time.',
       targetElo: 1500,
       limits: SearchLimits(depth: 4, maxNodes: 300000),
       blunderRate: 0.02,
@@ -160,6 +173,7 @@ class DifficultyLadder {
     DifficultyLevel(
       level: 5,
       name: 'Strong club',
+      description: 'Plays real plans, with the odd inaccuracy.',
       targetElo: 1800,
       limits: SearchLimits(depth: 5, moveTime: Duration(milliseconds: 900)),
       blunderRate: 0,
@@ -171,6 +185,7 @@ class DifficultyLadder {
     DifficultyLevel(
       level: 6,
       name: 'Expert',
+      description: 'Sharp tactics and solid technique.',
       targetElo: 2100,
       limits: SearchLimits(depth: 6, moveTime: Duration(milliseconds: 1500)),
       blunderRate: 0,
@@ -182,6 +197,7 @@ class DifficultyLadder {
     DifficultyLevel(
       level: 7,
       name: 'Master',
+      description: 'Very few mistakes.',
       targetElo: 2400,
       limits: SearchLimits(depth: 8, moveTime: Duration(milliseconds: 2200)),
       blunderRate: 0,
@@ -193,6 +209,7 @@ class DifficultyLadder {
     DifficultyLevel(
       level: 8,
       name: 'Maximum',
+      description: 'Full strength and the whole opening book.',
       targetElo: 2900,
       limits: SearchLimits(depth: 12, moveTime: Duration(milliseconds: 3500)),
       blunderRate: 0,

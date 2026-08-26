@@ -6,18 +6,7 @@ import 'package:flutter/services.dart';
 import '../../core/chess/moves.dart';
 import '../../core/sound.dart';
 import '../../core/theme.dart';
-
-/// Unicode solid glyphs. The outline set (U+2654..) renders inconsistently
-/// across platforms, so both colours use the solid glyphs and are distinguished
-/// by fill and stroke instead. Placeholder until a real piece set is licensed.
-const _glyphs = <Role, String>{
-  Role.king: '♚',
-  Role.queen: '♛',
-  Role.rook: '♜',
-  Role.bishop: '♝',
-  Role.knight: '♞',
-  Role.pawn: '♟',
-};
+import '../pieces/clay_piece.dart';
 
 /// An interactive chess board.
 ///
@@ -272,9 +261,11 @@ class _ChessBoardState extends State<ChessBoard> {
                 iconSize: 44,
                 tooltip: role.name,
                 onPressed: () => Navigator.of(ctx).pop(role),
-                icon: _PieceGlyph(
-                  piece: Piece(color: side, role: role),
+                icon: ClayPiece(
+                  role: role,
+                  side: side,
                   size: 44,
+                  shadow: false,
                 ),
               ),
           ],
@@ -335,7 +326,14 @@ class _ChessBoardState extends State<ChessBoard> {
                       width: side,
                       height: side,
                       child: IgnorePointer(
-                        child: _PieceGlyph(piece: entry.$2, size: side),
+                        child: ClayPiece(
+                          role: entry.$2.role,
+                          side: entry.$2.color,
+                          size: side,
+                          // Sixteen contact shadows would turn the squares
+                          // muddy; the board reads better flat.
+                          shadow: false,
+                        ),
                       ),
                     ),
                   if (widget.showThreats)
@@ -382,8 +380,11 @@ class _ChessBoardState extends State<ChessBoard> {
                       width: side * 1.2,
                       height: side * 1.2,
                       child: IgnorePointer(
-                        child: _PieceGlyph(
-                          piece: widget.position.board.pieceAt(dragFrom)!,
+                        // Lifted off the board, so here the contact shadow is
+                        // exactly right.
+                        child: ClayPiece(
+                          role: widget.position.board.roleAt(dragFrom)!,
+                          side: widget.position.board.pieceAt(dragFrom)!.color,
                           size: side * 1.2,
                         ),
                       ),
@@ -576,48 +577,6 @@ class _HintPainter extends CustomPainter {
   @override
   bool shouldRepaint(_HintPainter old) =>
       old.dests != dests || old.side != side;
-}
-
-/// A piece drawn as an outlined Unicode glyph.
-class _PieceGlyph extends StatelessWidget {
-  const _PieceGlyph({required this.piece, required this.size});
-
-  final Piece piece;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    final glyph = _glyphs[piece.role]!;
-    final isWhite = piece.color == Side.white;
-    final fill = isWhite ? const Color(0xFFFBFCFA) : const Color(0xFF1B2320);
-    final stroke = isWhite ? const Color(0xFF1B2320) : const Color(0xFFE9EDE7);
-    final style = TextStyle(fontSize: size * 0.78, height: 1.0);
-
-    // Excluded from semantics deliberately. Each piece is a Unicode glyph in a
-    // Text widget, drawn twice for the outline, so without this the board's
-    // semantics node reads "Chess board" followed by a hundred and twenty-eight
-    // piece characters. The board describes itself; the glyphs are decoration.
-    return ExcludeSemantics(
-      child: Center(
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            Text(
-              glyph,
-              style: style.copyWith(
-                foreground: Paint()
-                  ..style = PaintingStyle.stroke
-                  ..strokeWidth = size * 0.05
-                  ..strokeJoin = StrokeJoin.round
-                  ..color = stroke,
-              ),
-            ),
-            Text(glyph, style: style.copyWith(color: fill)),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 /// Shades every square the opponent attacks.
