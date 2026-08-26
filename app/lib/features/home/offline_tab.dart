@@ -1,0 +1,262 @@
+import 'dart:math';
+
+import 'package:dartchess/dartchess.dart';
+import 'package:flutter/material.dart';
+
+import '../engine/difficulty.dart';
+import '../pieces/clay_piece.dart';
+import '../play_offline/hot_seat_page.dart';
+import '../play_offline/play_computer_page.dart';
+import '../puzzles/puzzle.dart';
+import '../puzzles/puzzle_page.dart';
+import 'home_style.dart';
+import 'strength_ladder.dart';
+
+/// Everything that works with no server: the computer, puzzles, and two people
+/// on one phone.
+class OfflineTab extends StatefulWidget {
+  const OfflineTab({super.key});
+
+  @override
+  State<OfflineTab> createState() => _OfflineTabState();
+}
+
+class _OfflineTabState extends State<OfflineTab> {
+  final _ladder = DifficultyLadder.defaults();
+  int _level = 3;
+
+  /// Null means "let the computer decide", which is what most players want.
+  Side? _preferredSide;
+
+  DifficultyLevel get _opponent => _ladder.byLevel(_level);
+
+  Side _resolveSide() =>
+      _preferredSide ?? (Random().nextBool() ? Side.white : Side.black);
+
+  void _play() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            PlayComputerPage(level: _opponent, playerSide: _resolveSide()),
+      ),
+    );
+  }
+
+  Future<void> _openDaily() async {
+    final puzzle = await PuzzleStore.instance.daily(DateTime.now());
+    if (!mounted || puzzle == null) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PuzzlePage(puzzles: [puzzle], title: 'Daily puzzle'),
+      ),
+    );
+  }
+
+  Future<void> _openMistakes() async {
+    final saved = PuzzleStore.instance.saved;
+    if (saved.isEmpty) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PuzzlePage(puzzles: saved, title: 'Your mistakes'),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final saved = PuzzleStore.instance.saved.length;
+
+    return CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(child: _opponentHero(reduceMotion)),
+        SliverToBoxAdapter(child: _sideAndPlay()),
+        SliverToBoxAdapter(child: _elsewhere(saved)),
+      ],
+    );
+  }
+
+  /// The chosen opponent, standing on a board square.
+  ///
+  /// This is the tab's thesis: you are picking somebody to play, so show them.
+  /// The square alternates with level parity, so stepping the ladder walks you
+  /// along a rank.
+  Widget _opponentHero(bool reduceMotion) {
+    final opponent = _opponent;
+    return Column(
+      children: [
+        const SizedBox(height: 2),
+        SizedBox(
+          height: 176,
+          child: Center(
+            child: AnimatedSwitcher(
+              duration: reduceMotion
+                  ? Duration.zero
+                  : const Duration(milliseconds: 260),
+              switchInCurve: Curves.easeOutCubic,
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: SlideTransition(
+                  position: Tween(
+                    begin: const Offset(0, 0.06),
+                    end: Offset.zero,
+                  ).animate(animation),
+                  child: child,
+                ),
+              ),
+              child: PieceOnSquare(
+                key: ValueKey(_level),
+                role: pieceForLevel(_level),
+                // Always the opposite of the square it stands on. Which colour
+                // you actually play is chosen below and is not known yet, so
+                // this is free to be whatever reads best.
+                side: _level.isOdd ? Side.black : Side.white,
+                squareIsLight: _level.isOdd,
+                size: 166,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          opponent.name,
+          style: const TextStyle(
+            color: buff,
+            fontSize: 26,
+            height: 1.05,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.6,
+          ),
+        ),
+        const SizedBox(height: 5),
+        Text(
+          'Level ${opponent.level}  ·  around ${opponent.targetElo}',
+          style: const TextStyle(
+            color: muted,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.4,
+            fontFeatures: [FontFeature.tabularFigures()],
+          ),
+        ),
+        const SizedBox(height: 10),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 42),
+          child: Text(
+            opponent.description,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: muted, fontSize: 14, height: 1.35),
+          ),
+        ),
+        const SizedBox(height: 20),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: StrengthLadder(
+            count: _ladder.levels.length,
+            selected: _level,
+            onSelect: (level) => setState(() => _level = level),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _sideAndPlay() => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 18, 20, 26),
+        child: Column(
+          children: [
+            PrimaryButton(label: 'Play', onPressed: _play),
+            const SizedBox(height: 14),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Text(
+                  'You play  ',
+                  style: TextStyle(color: muted, fontSize: 13),
+                ),
+                for (final option in const [
+                  (Side.white, 'White'),
+                  (null, 'Random'),
+                  (Side.black, 'Black'),
+                ])
+                  _SideChoice(
+                    label: option.$2,
+                    selected: _preferredSide == option.$1,
+                    onTap: () => setState(() => _preferredSide = option.$1),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      );
+
+  Widget _elsewhere(int savedPuzzles) => Container(
+        decoration: const BoxDecoration(
+          color: raised,
+          border: Border(top: BorderSide(color: hairline)),
+        ),
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 30),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Eyebrow('Practise'),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ChipButton(label: 'Daily puzzle', onTap: _openDaily),
+                ChipButton(
+                  label: savedPuzzles == 0
+                      ? 'Your mistakes'
+                      : 'Your mistakes ($savedPuzzles)',
+                  onTap: savedPuzzles == 0 ? null : _openMistakes,
+                ),
+              ],
+            ),
+            const SizedBox(height: 24),
+            const Eyebrow('Same phone'),
+            const SizedBox(height: 10),
+            ChipButton(
+              label: 'Two players',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const HotSeatPage()),
+              ),
+            ),
+          ],
+        ),
+      );
+}
+
+class _SideChoice extends StatelessWidget {
+  const _SideChoice({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(6),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: selected ? buff : muted,
+              fontSize: 13,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              decoration: selected ? TextDecoration.underline : null,
+              decorationColor: brass,
+              decorationThickness: 2,
+            ),
+          ),
+        ),
+      );
+}

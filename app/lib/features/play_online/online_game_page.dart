@@ -27,6 +27,7 @@ class OnlineGamePage extends StatefulWidget {
     required this.apiBaseUrl,
     required this.accessToken,
     this.voiceTransport,
+    this.initialMatch,
   });
 
   final MatchClient client;
@@ -37,6 +38,11 @@ class OnlineGamePage extends StatefulWidget {
   /// Null until a LiveKit project exists. The voice bar then says so plainly
   /// rather than offering a button that does nothing.
   final VoiceTransport? voiceTransport;
+
+  /// Set when the game already exists: a private room, or an arena pairing.
+  /// The page starts from that match instead of joining the queue, because
+  /// queueing would put the player back in the pool for a second game.
+  final MatchFound? initialMatch;
 
   @override
   State<OnlineGamePage> createState() => _OnlineGamePageState();
@@ -63,6 +69,9 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
   String? _finished;
   String? _notice;
 
+  /// Arrives a moment after the result, and not at all for an unrated game.
+  RatingUpdate? _ratingChange;
+
   VoiceController? _voice;
   String? _opponentId;
   late final _moderation = ModerationClient(
@@ -76,9 +85,41 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
     _events = widget.client.events.listen(_onEvent);
     widget.client.addListener(_onConnectionChanged);
     widget.client.open();
-    widget.client.joinQueue(widget.timeControl);
+    final match = widget.initialMatch;
+    if (match == null) {
+      widget.client.joinQueue(widget.timeControl);
+    } else {
+      _startMatch(match);
+    }
     _tick = Timer.periodic(const Duration(milliseconds: 200), (_) {
       if (mounted && _gameId != null && _finished == null) setState(() {});
+    });
+  }
+
+  /// Sets the board up for a game that is already running.
+  ///
+  /// Shared by the queue path and the room/arena path so a private game gets
+  /// the same voice controller, clocks and reset as a matchmade one.
+  void _startMatch(MatchFound match) {
+    _voice?.dispose();
+    _voice = VoiceController(
+      baseUrl: widget.apiBaseUrl,
+      accessToken: widget.accessToken,
+      gameId: match.gameId,
+      transport: widget.voiceTransport,
+    );
+    _opponentId = match.opponent;
+    setState(() {
+      _gameId = match.gameId;
+      _colour = match.yourColour;
+      _position = Chess.initial;
+      _sanHistory.clear();
+      _lastMove = null;
+      _pending = null;
+      _finished = null;
+      _notice = null;
+      _ratingChange = null;
+      _setClocks(match.whiteMs, match.blackMs);
     });
   }
 
@@ -145,25 +186,7 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
     if (!mounted) return;
     switch (event) {
       case MatchFound():
-        _voice?.dispose();
-        _voice = VoiceController(
-          baseUrl: widget.apiBaseUrl,
-          accessToken: widget.accessToken,
-          gameId: event.gameId,
-          transport: widget.voiceTransport,
-        );
-        _opponentId = event.opponent;
-        setState(() {
-          _gameId = event.gameId;
-          _colour = event.yourColour;
-          _position = Chess.initial;
-          _sanHistory.clear();
-          _lastMove = null;
-          _pending = null;
-          _finished = null;
-          _notice = null;
-          _setClocks(event.whiteMs, event.blackMs);
-        });
+        _startMatch(event);
 
       case MoveApplied():
         setState(() {
@@ -214,6 +237,9 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
           _pending = null;
         });
         Sounds.instance.play(Sfx.gameEnd);
+
+      case RatingUpdate():
+        setState(() => _ratingChange = event);
 
       case OpponentDisconnected():
         setState(() => _notice =
@@ -368,11 +394,34 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
                 ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                child: Text(
-                  _finished ?? (yourTurn ? 'Your move' : 'Waiting…'),
-                  style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight:
-                          _finished != null ? FontWeight.w700 : FontWeight.w500),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _finished ?? (yourTurn ? 'Your move' : 'Waiting…'),
+                      style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: _finished != null
+                              ? FontWeight.w700
+                              : FontWeight.w500),
+                    ),
+                    // Absent for an unrated game, and for the moment between
+                    // the result and the write. Neither is worth a placeholder.
+                    if (_ratingChange case final change?) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        '${change.speed} ${change.label}',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: change.delta > 0
+                              ? const Color(0xFF1F8A5C)
+                              : (change.delta < 0
+                                  ? const Color(0xFFC0392B)
+                                  : theme.colorScheme.onSurfaceVariant),
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ],

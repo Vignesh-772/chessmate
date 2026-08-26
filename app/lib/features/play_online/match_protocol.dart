@@ -53,6 +53,13 @@ sealed class ServerEvent {
         ),
       'opponent_reconnected' =>
         OpponentReconnected(gameId: json['game_id'] as String),
+      'rating_update' => RatingUpdate(
+          gameId: json['game_id'] as String,
+          speed: json['speed'] as String? ?? 'blitz',
+          rating: json['rating'] as int,
+          delta: json['delta'] as int,
+          provisional: json['provisional'] as bool? ?? false,
+        ),
       'offer_bot_game' => const OfferBotGame(),
       'pong' => const Pong(),
       _ => null,
@@ -75,6 +82,32 @@ class MatchFound extends ServerEvent {
   final String timeControl;
   final int whiteMs;
   final int blackMs;
+}
+
+/// What your rating did, sent once the finished game has been written.
+///
+/// Separate from [GameOver] because the result is known immediately and the
+/// rating is not: it arrives a moment later, and may not arrive at all if the
+/// game was unrated or the write failed. The screen must show the result
+/// either way.
+class RatingUpdate extends ServerEvent {
+  const RatingUpdate({
+    required this.gameId,
+    required this.speed,
+    required this.rating,
+    required this.delta,
+    required this.provisional,
+  });
+  final String gameId;
+  final String speed;
+  final int rating;
+  final int delta;
+  final bool provisional;
+
+  String get label {
+    final sign = delta > 0 ? '+' : '';
+    return '$rating${provisional ? '?' : ''} ($sign$delta)';
+  }
 }
 
 class MoveApplied extends ServerEvent {
