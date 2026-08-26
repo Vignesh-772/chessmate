@@ -50,6 +50,8 @@ async fn start() -> TestServer {
             device: DeviceVerifier,
         }),
         live: server::ws::Live::default(),
+        livekit: Arc::new(None),
+        livekit_url: String::new(),
     };
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

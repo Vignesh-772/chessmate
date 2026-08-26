@@ -73,6 +73,8 @@ fn state(pool: PgPool) -> AppState {
             device: DeviceVerifier,
         }),
         live: server::ws::Live::default(),
+        livekit: Arc::new(None),
+        livekit_url: String::new(),
     }
 }
 
@@ -759,4 +761,65 @@ async fn moderation_requires_a_signed_in_caller() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     db.drop_it().await;
+}
+
+// ---- voice --------------------------------------------------------------
+
+#[tokio::test]
+async fn voice_is_honestly_unavailable_when_it_is_not_configured() {
+    // A development instance has no LiveKit credentials. Saying so plainly is
+    // better than minting a token LiveKit would reject, which would surface to
+    // a player as voice mysteriously not working.
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+    let (_, token) = guest(&app, "alice-device-0123456789").await;
+
+    let (status, body) = call(
+        &app,
+        post_json_as(
+            "/v1/voice/token",
+            &token,
+            serde_json::json!({ "game_id": Uuid::new_v4() }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"], "voice_not_configured");
+
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn a_voice_token_needs_a_signed_in_caller() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+    let (status, _) = call(
+        &app,
+        post_json(
+            "/v1/voice/token",
+            serde_json::json!({ "game_id": Uuid::new_v4() }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn an_under_13_account_is_refused_voice_by_the_server() {
+    // The client is open source: whatever it decides about this is a
+    // suggestion. The refusal has to happen here.
+    use server::auth::jwt::AgeBracket;
+    use server::voice::{LiveKit, VoiceError};
+
+    let livekit = LiveKit::new("key", "secret-long-enough-for-a-test");
+    assert_eq!(
+        livekit.token("g", "u", "Kid", AgeBracket::Under13, true),
+        Err(VoiceError::NotPermitted)
+    );
+    // And the kill switch withholds tokens rather than hiding a button.
+    assert_eq!(
+        livekit.token("g", "u", "Adult", AgeBracket::Adult, false),
+        Err(VoiceError::Disabled)
+    );
 }

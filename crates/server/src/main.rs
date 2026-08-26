@@ -48,6 +48,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "chessmate-development-secret-do-not-ship".to_owned()
     });
 
+    // Voice stays off unless a real secret is configured. A placeholder would
+    // mint tokens LiveKit rejects, which is a worse failure than an honest
+    // "voice is not set up on this server".
+    let livekit_url = std::env::var("LIVEKIT_URL").unwrap_or_default();
+    let livekit = match (
+        std::env::var("LIVEKIT_API_KEY")
+            .ok()
+            .filter(|k| !k.is_empty()),
+        std::env::var("LIVEKIT_API_SECRET")
+            .ok()
+            .filter(|s| !s.is_empty() && s != "PLACEHOLDER_NOT_SET"),
+    ) {
+        (Some(key), Some(secret)) => {
+            tracing::info!("voice enabled");
+            Some(server::voice::LiveKit::new(key, secret))
+        }
+        _ => {
+            tracing::warn!("LIVEKIT_API_SECRET not set — voice is disabled");
+            None
+        }
+    };
+
     let state = AppState {
         db,
         cache: redis::Client::open(valkey_url)?,
@@ -60,6 +82,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             device: DeviceVerifier,
         }),
         live: server::ws::Live::default(),
+        livekit: Arc::new(livekit),
+        livekit_url,
     };
 
     let app = router(state).layer(TraceLayer::new_for_http());

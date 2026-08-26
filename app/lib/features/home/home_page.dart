@@ -4,6 +4,7 @@ import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/auth/auth_client.dart';
+import '../account/sign_in.dart';
 import '../engine/difficulty.dart';
 import '../pieces/clay_piece.dart';
 import '../play_offline/hot_seat_page.dart';
@@ -93,17 +94,13 @@ class _HomePageState extends State<HomePage> {
   /// before they have played a single game is how you lose them.
   Future<void> _playOnline(String timeControl) async {
     setState(() => _connecting = true);
-    var ok = _auth.isSignedIn || await _auth.restore();
-    ok = ok || await _auth.signInAsGuest(AgeBracket.adult);
+    final outcome = await ensureSignedIn(context, _auth);
     if (!mounted) return;
     setState(() => _connecting = false);
 
-    if (!ok) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(_auth.lastError ?? 'Could not sign in.')),
-      );
-      return;
-    }
+    // Cancelled means they backed out of the age gate or chose to play
+    // offline. Neither is an error and neither deserves a message.
+    if (outcome != SignInOutcome.signedIn) return;
 
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -113,6 +110,8 @@ class _HomePageState extends State<HomePage> {
             accessToken: _auth.accessToken!,
           ),
           timeControl: timeControl,
+          apiBaseUrl: _api,
+          accessToken: _auth.accessToken!,
         ),
       ),
     );

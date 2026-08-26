@@ -53,6 +53,10 @@ pub struct AppState {
     pub verifiers: std::sync::Arc<Verifiers>,
     /// Live games and connections.
     pub live: crate::ws::Live,
+    /// Absent when no LiveKit credentials are configured, which is the normal
+    /// state for a development instance.
+    pub livekit: std::sync::Arc<Option<crate::voice::LiveKit>>,
+    pub livekit_url: String,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -65,6 +69,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/ws", get(crate::ws::handler))
         .route("/v1/moderation/block", post(block))
         .route("/v1/moderation/report", post(report))
+        .route("/v1/voice/token", post(voice_token))
         .with_state(state)
 }
 
@@ -455,6 +460,80 @@ async fn report(
         store::block(&state.db, me, request.player).await?;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VoiceTokenRequest {
+    pub game_id: Uuid,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VoiceTokenResponse {
+    pub url: String,
+    pub token: String,
+    pub room: String,
+    /// Whether the microphone should start live. Under-18 accounts may talk but
+    /// do not start switched on, and that decision is made here so an old build
+    /// cannot make it differently.
+    pub starts_enabled: bool,
+}
+
+/// Mints a join token for the voice room of one game.
+///
+/// Every rule that matters is applied here rather than in the client: the
+/// client is open source, so anything it decides for itself is a suggestion.
+async fn voice_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<VoiceTokenRequest>,
+) -> Result<Json<VoiceTokenResponse>, ApiError> {
+    let me = authenticate(&state, &headers)?;
+    let user = store::user(&state.db, me).await?.ok_or_else(|| {
+        ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "unknown account")
+    })?;
+
+    let Some(livekit) = state.livekit.as_ref() else {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "voice_not_configured",
+            "voice is not set up on this server",
+        ));
+    };
+
+    let config = store::load_config(&state.db).await.unwrap_or_default();
+
+    let token = livekit
+        .token(
+            &request.game_id.to_string(),
+            &user.id.to_string(),
+            &user.display_name,
+            user.age_bracket,
+            config.flag("voice"),
+        )
+        .map_err(|e| match e {
+            crate::voice::VoiceError::Disabled => ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "voice_disabled",
+                "voice is switched off right now",
+            ),
+            crate::voice::VoiceError::NotPermitted => ApiError::new(
+                StatusCode::FORBIDDEN,
+                "voice_not_permitted",
+                "this account cannot use voice chat",
+            ),
+            crate::voice::VoiceError::Minting => ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "could not mint a voice token",
+            ),
+        })?;
+
+    Ok(Json(VoiceTokenResponse {
+        url: state.livekit_url.clone(),
+        token,
+        room: crate::voice::room_name(&request.game_id.to_string()),
+        starts_enabled: crate::voice::defaults_on(user.age_bracket),
+    }))
 }
 
 /// Pulls the caller's user id out of the bearer token.

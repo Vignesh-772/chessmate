@@ -7,6 +7,9 @@ import 'package:flutter/services.dart';
 import '../../core/settings.dart';
 import '../../core/sound.dart';
 import '../board/chess_board.dart';
+import '../voice/moderation_client.dart';
+import '../voice/voice_bar.dart';
+import '../voice/voice_controller.dart';
 import 'match_client.dart';
 import 'match_protocol.dart';
 
@@ -21,10 +24,19 @@ class OnlineGamePage extends StatefulWidget {
     super.key,
     required this.client,
     required this.timeControl,
+    required this.apiBaseUrl,
+    required this.accessToken,
+    this.voiceTransport,
   });
 
   final MatchClient client;
   final String timeControl;
+  final String apiBaseUrl;
+  final String accessToken;
+
+  /// Null until a LiveKit project exists. The voice bar then says so plainly
+  /// rather than offering a button that does nothing.
+  final VoiceTransport? voiceTransport;
 
   @override
   State<OnlineGamePage> createState() => _OnlineGamePageState();
@@ -51,6 +63,13 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
   String? _finished;
   String? _notice;
 
+  VoiceController? _voice;
+  String? _opponentId;
+  late final _moderation = ModerationClient(
+    baseUrl: widget.apiBaseUrl,
+    accessToken: widget.accessToken,
+  );
+
   @override
   void initState() {
     super.initState();
@@ -63,8 +82,49 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
     });
   }
 
+  Future<void> _block() async {
+    final id = _opponentId;
+    if (id == null) return;
+    await _moderation.block(id);
+    if (!mounted) return;
+    setState(() => _notice =
+        'Blocked. You will not be matched with this player again.');
+  }
+
+  Future<void> _report() async {
+    final id = _opponentId;
+    if (id == null) return;
+    final reason = await showModalBottomSheet<ReportReason>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ListTile(
+              title: Text('What happened?'),
+              subtitle: Text('Reporting also blocks this player.'),
+            ),
+            for (final reason in ReportReason.values)
+              ListTile(
+                title: Text(reason.label),
+                onTap: () => Navigator.of(context).pop(reason),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (reason == null || !mounted) return;
+    await _moderation.report(id, reason, gameId: _gameId);
+    if (!mounted) return;
+    setState(() => _notice =
+        'Thanks — reported and blocked. We look at repeat reports.');
+  }
+
   @override
   void dispose() {
+    _voice?.dispose();
     _tick?.cancel();
     _events?.cancel();
     widget.client.removeListener(_onConnectionChanged);
@@ -85,6 +145,14 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
     if (!mounted) return;
     switch (event) {
       case MatchFound():
+        _voice?.dispose();
+        _voice = VoiceController(
+          baseUrl: widget.apiBaseUrl,
+          accessToken: widget.accessToken,
+          gameId: event.gameId,
+          transport: widget.voiceTransport,
+        );
+        _opponentId = event.opponent;
         setState(() {
           _gameId = event.gameId;
           _colour = event.yourColour;
@@ -292,8 +360,14 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
                 time: _formatClock(_displayed(_colour)),
                 active: yourTurn,
               ),
+              if (_voice != null)
+                VoiceBar(
+                  controller: _voice!,
+                  onBlock: _block,
+                  onReport: _report,
+                ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                 child: Text(
                   _finished ?? (yourTurn ? 'Your move' : 'Waiting…'),
                   style: theme.textTheme.titleMedium?.copyWith(

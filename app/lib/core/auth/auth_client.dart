@@ -19,6 +19,23 @@ enum AgeBracket {
   final String wire;
 }
 
+/// Why a sign-in did not work.
+///
+/// The distinction matters to the interface, not just the log: "we cannot reach
+/// the server" deserves a Retry button and "the server said no" does not, and
+/// showing the same message for both teaches people to retry things that will
+/// never succeed.
+enum AuthFailure {
+  /// No answer: no network, server down, DNS not resolving yet.
+  unreachable,
+
+  /// We reached it and it refused. Retrying changes nothing.
+  rejected,
+
+  /// The server needs an age bracket before it will create the account.
+  ageBracketRequired,
+}
+
 class Account {
   const Account({
     required this.id,
@@ -57,10 +74,15 @@ class AuthClient extends ChangeNotifier {
   String? _accessToken;
   Account? _account;
   String? _lastError;
+  AuthFailure? _lastFailure;
 
   String? get accessToken => _accessToken;
   Account? get account => _account;
   String? get lastError => _lastError;
+  AuthFailure? get lastFailure => _lastFailure;
+
+  /// Whether trying again could plausibly work.
+  bool get canRetry => _lastFailure == AuthFailure.unreachable;
   bool get isSignedIn => _accessToken != null;
 
   /// A stable per-install identifier for guest accounts.
@@ -109,13 +131,19 @@ class AuthClient extends ChangeNotifier {
 
       if (response.statusCode != 200) {
         _lastError = _messageFrom(response.body) ?? 'Could not sign in.';
+        _lastFailure = _codeFrom(response.body) == 'age_bracket_required'
+            ? AuthFailure.ageBracketRequired
+            : AuthFailure.rejected;
         notifyListeners();
         return false;
       }
       await _adopt(response.body);
       return true;
     } on Object {
-      _lastError = 'Could not reach the server.';
+      // Timeout, DNS failure, connection refused, TLS failure — from here they
+      // are the same thing: nobody answered.
+      _lastError = 'Could not reach ChessMate.';
+      _lastFailure = AuthFailure.unreachable;
       notifyListeners();
       return false;
     }
@@ -155,6 +183,7 @@ class AuthClient extends ChangeNotifier {
     _accessToken = json['access_token'] as String;
     _account = Account.fromJson(json['user'] as Map<String, dynamic>);
     _lastError = null;
+    _lastFailure = null;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_refreshKey, json['refresh_token'] as String);
@@ -162,6 +191,14 @@ class AuthClient extends ChangeNotifier {
       // The session still works for this run.
     }
     notifyListeners();
+  }
+
+  static String? _codeFrom(String body) {
+    try {
+      return (jsonDecode(body) as Map<String, dynamic>)['error'] as String?;
+    } on Object {
+      return null;
+    }
   }
 
   static String? _messageFrom(String body) {

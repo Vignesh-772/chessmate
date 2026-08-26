@@ -90,7 +90,29 @@ void main() {
       httpClient: MockClient((_) async => throw Exception('offline')),
     );
     expect(await client.signInAsGuest(AgeBracket.adult), isFalse);
-    expect(client.lastError, contains('reach the server'));
+    expect(client.lastFailure, AuthFailure.unreachable);
+    expect(client.canRetry, isTrue,
+        reason: 'nobody answered, so trying again could plausibly work');
+  });
+
+  test('a rejection is not offered a retry', () async {
+    // Retrying something the server has already refused teaches people to
+    // press buttons that will never work.
+    final client = clientReturning(401, '{"error":"bad_identity"}');
+    expect(await client.signInAsGuest(AgeBracket.adult), isFalse);
+    expect(client.lastFailure, AuthFailure.rejected);
+    expect(client.canRetry, isFalse);
+  });
+
+  test('a missing age bracket is its own kind of failure', () async {
+    // The interface has to tell "ask them their age" apart from "something
+    // went wrong", because only one of those has a next step.
+    final client = clientReturning(
+      400,
+      '{"error":"age_bracket_required","message":"a new account must state its age bracket"}',
+    );
+    expect(await client.signInAsGuest(AgeBracket.adult), isFalse);
+    expect(client.lastFailure, AuthFailure.ageBracketRequired);
   });
 
   test('a stored refresh token restores the session', () async {
