@@ -79,6 +79,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/tournaments/{id}", get(tournament_detail))
         .route("/v1/tournaments/{id}/join", post(join_tournament))
         .route("/v1/tournaments/{id}/leave", post(leave_tournament))
+        .route("/v1/leaderboard", get(leaderboard))
+        .route(
+            "/v1/local-games",
+            get(list_local_games).post(sync_local_games),
+        )
         .route("/v1/ws", get(crate::ws::handler))
         .route("/v1/moderation/block", post(block))
         .route("/v1/moderation/report", post(report))
@@ -274,6 +279,8 @@ pub struct Session {
 #[derive(Debug, Serialize)]
 pub struct UserView {
     pub id: Uuid,
+    /// The short id a player can read out, share, or be looked up by.
+    pub public_id: String,
     pub display_name: String,
     pub age_bracket: String,
     pub is_guest: bool,
@@ -286,6 +293,7 @@ impl From<store::User> for UserView {
     fn from(user: store::User) -> Self {
         Self {
             id: user.id,
+            public_id: user.public_id,
             display_name: user.display_name,
             age_bracket: user.age_bracket.as_str().to_owned(),
             is_guest: user.is_guest,
@@ -1039,4 +1047,171 @@ async fn leave_tournament(
     let user = caller(&state, &headers)?;
     store::leave_tournament(&state.db, id, user).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ---- leaderboard ---------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct LeaderboardRowView {
+    pub rank: i64,
+    pub user_id: Uuid,
+    pub public_id: String,
+    pub display_name: String,
+    pub rating: i32,
+    pub games_played: i32,
+    /// True for the caller's own row, so the client can mark it without
+    /// comparing ids in three different widgets.
+    pub is_you: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LeaderboardView {
+    pub speed: String,
+    pub entries: Vec<LeaderboardRowView>,
+    /// The caller's own rank, even when they are too far down to be listed.
+    /// Null while their rating is still provisional.
+    pub your_rank: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LeaderboardQuery {
+    #[serde(default)]
+    pub speed: Option<String>,
+}
+
+async fn leaderboard(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<LeaderboardQuery>,
+) -> Result<Json<LeaderboardView>, ApiError> {
+    let caller_id = caller(&state, &headers)?;
+    // An unknown pool is a client typo, not a reason to fail: blitz is the one
+    // most games are played at.
+    let speed = query
+        .speed
+        .as_deref()
+        .filter(|s| matches!(*s, "bullet" | "blitz" | "rapid" | "classical"))
+        .unwrap_or("blitz");
+
+    let entries = store::leaderboard(&state.db, speed, 100).await?;
+    let your_rank = store::rank_of(&state.db, caller_id, speed).await?;
+
+    Ok(Json(LeaderboardView {
+        speed: speed.to_owned(),
+        entries: entries
+            .into_iter()
+            .map(|e| LeaderboardRowView {
+                rank: e.rank,
+                is_you: e.user_id == caller_id,
+                user_id: e.user_id,
+                public_id: e.public_id,
+                display_name: e.display_name,
+                rating: e.rating,
+                games_played: e.games_played,
+            })
+            .collect(),
+        your_rank,
+    }))
+}
+
+// ---- games played offline ------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct LocalGameInput {
+    pub id: Uuid,
+    pub opponent: String,
+    pub level: Option<i32>,
+    pub outcome: String,
+    #[serde(default)]
+    pub termination: String,
+    #[serde(default)]
+    pub moves: String,
+    #[serde(default)]
+    pub ply_count: i32,
+    #[serde(default)]
+    pub played_white: bool,
+    pub played_at: chrono::DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SyncLocalGames {
+    pub games: Vec<LocalGameInput>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SyncResult {
+    pub stored: u64,
+}
+
+async fn sync_local_games(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SyncLocalGames>,
+) -> Result<Json<SyncResult>, ApiError> {
+    let user = caller(&state, &headers)?;
+    // A bound on the batch: this endpoint takes client-authored rows, so an
+    // unbounded body is an invitation to fill the table from one request.
+    if body.games.len() > 200 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "too_many",
+            "send at most 200 games at a time",
+        ));
+    }
+    let games: Vec<store::LocalGame> = body
+        .games
+        .into_iter()
+        .filter(|g| matches!(g.outcome.as_str(), "win" | "loss" | "draw"))
+        .map(|g| store::LocalGame {
+            id: g.id,
+            opponent: g.opponent,
+            level: g.level,
+            outcome: g.outcome,
+            termination: g.termination,
+            moves: g.moves,
+            ply_count: g.ply_count,
+            played_white: g.played_white,
+            played_at: g.played_at,
+        })
+        .collect();
+
+    let stored = store::sync_local_games(&state.db, user, &games).await?;
+    Ok(Json(SyncResult { stored }))
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocalGameView {
+    pub id: Uuid,
+    pub opponent: String,
+    pub level: Option<i32>,
+    pub outcome: String,
+    pub termination: String,
+    pub moves: String,
+    pub ply_count: i32,
+    pub played_white: bool,
+    pub played_at: String,
+}
+
+async fn list_local_games(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<LocalGameView>>, ApiError> {
+    let user = caller(&state, &headers)?;
+    let games = store::local_games(&state.db, user, 100).await?;
+    Ok(Json(
+        games
+            .into_iter()
+            .map(|g| LocalGameView {
+                id: g.id,
+                opponent: g.opponent,
+                level: g.level,
+                outcome: g.outcome,
+                termination: g.termination,
+                moves: g.moves,
+                ply_count: g.ply_count,
+                played_white: g.played_white,
+                played_at: g.played_at.to_rfc3339(),
+            })
+            .collect(),
+    ))
 }

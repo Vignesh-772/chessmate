@@ -6,7 +6,9 @@ import 'package:flutter/services.dart';
 
 import '../../core/settings.dart';
 import '../../core/sound.dart';
+import '../../core/chess/moves.dart';
 import '../board/chess_board.dart';
+import '../board/game_stage.dart';
 import '../voice/moderation_client.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_controller.dart';
@@ -56,6 +58,11 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
   Side _colour = Side.white;
   Position _position = Chess.initial;
   final List<String> _sanHistory = [];
+
+  /// The position before each ply, and the move played from it, so a move in
+  /// the rail can be looked at without replaying the game on every tap.
+  final List<Position> _positions = [];
+  final List<NormalMove> _movesPlayed = [];
   NormalMove? _lastMove;
 
   /// The move we have drawn but the server has not confirmed. Kept so a
@@ -71,6 +78,11 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
 
   /// Arrives a moment after the result, and not at all for an unrated game.
   RatingUpdate? _ratingChange;
+
+  /// Null while following the game; otherwise the ply being looked back at.
+  /// Looking back never pauses anything: the clock is the server's and the
+  /// opponent did not agree to wait.
+  int? _previewPly;
 
   VoiceController? _voice;
   String? _opponentId;
@@ -121,6 +133,19 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
       _ratingChange = null;
       _setClocks(match.whiteMs, match.blackMs);
     });
+  }
+
+  /// What the board shows: the live position, or the one being looked back at.
+  Position get _shownPosition {
+    final ply = _previewPly;
+    if (ply == null || ply >= _positions.length) return _position;
+    return ply + 1 < _positions.length ? _positions[ply + 1] : _position;
+  }
+
+  NormalMove? get _shownLastMove {
+    final ply = _previewPly;
+    if (ply == null) return _lastMove;
+    return ply < _movesPlayed.length ? _movesPlayed[ply] : _lastMove;
   }
 
   Future<void> _block() async {
@@ -193,6 +218,11 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
           // Our own optimistic move is confirmed; anything else is the
           // opponent's and has to be applied now.
           final wasOurs = _pending?.move.uci == event.uci;
+          // The position before this move: for our own move the board has
+          // already advanced optimistically, so the pending record is the only
+          // place the earlier position still exists.
+          _positions.add(wasOurs ? _pending!.before : _position);
+          _movesPlayed.add(NormalMove.fromUci(event.uci));
           _pending = null;
           if (!wasOurs) {
             _position = _position.playUnchecked(NormalMove.fromUci(event.uci));
@@ -220,9 +250,18 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
           _gameId = event.gameId;
           _colour = event.yourColour;
           _position = Chess.fromSetup(Setup.parseFen(event.fen));
+          // A resume hands back UCI, so SAN and the per-ply positions are
+          // rebuilt from it rather than guessed at.
+          final replayed = replayUci(event.history);
           _sanHistory
             ..clear()
-            ..addAll(event.history);
+            ..addAll(replayed.sans.isEmpty ? event.history : replayed.sans);
+          _positions
+            ..clear()
+            ..addAll(replayed.positions.take(replayed.moves.length));
+          _movesPlayed
+            ..clear()
+            ..addAll(replayed.moves);
           _lastMove = event.history.isEmpty
               ? null
               : NormalMove.fromUci(event.history.last);
@@ -363,21 +402,18 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
                 active: !yourTurn && _finished == null,
               ),
               Expanded(
-                flex: 5,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: Center(
-                    child: AspectRatio(
-                      aspectRatio: 1,
-                      child: ChessBoard(
-                        position: _position,
-                        orientation: _colour,
-                        lastMove: _lastMove,
-                        palette: Settings.instance.palette,
-                        interactive: yourTurn && _pending == null,
-                        onMove: _onMove,
-                      ),
-                    ),
+                child: GameStage(
+                  sans: _sanHistory,
+                  previewPly: _previewPly,
+                  onSeek: (ply) => setState(() => _previewPly = ply),
+                  board: ChessBoard(
+                    position: _shownPosition,
+                    orientation: _colour,
+                    lastMove: _shownLastMove,
+                    palette: Settings.instance.palette,
+                    interactive:
+                        yourTurn && _pending == null && _previewPly == null,
+                    onMove: _onMove,
                   ),
                 ),
               ),

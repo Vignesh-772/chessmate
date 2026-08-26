@@ -23,6 +23,8 @@ pub enum StoreError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct User {
     pub id: Uuid,
+    /// The short identifier a player can read out. See migration 0004.
+    pub public_id: String,
     pub display_name: String,
     pub age_bracket: AgeBracket,
     pub is_guest: bool,
@@ -89,8 +91,8 @@ pub async fn user_for_identity(
     provider: &str,
     subject: &str,
 ) -> Result<Option<User>, StoreError> {
-    let row: Option<(Uuid, String, String, bool)> = sqlx::query_as(
-        "select u.id, u.display_name, u.age_bracket, u.is_guest
+    let row: Option<(Uuid, String, String, String, bool)> = sqlx::query_as(
+        "select u.id, u.public_id, u.display_name, u.age_bracket, u.is_guest
            from users u
            join identities i on i.user_id = u.id
           where i.provider = $1 and i.subject = $2",
@@ -118,11 +120,34 @@ pub async fn create_user_with_identity(
     let id = Uuid::new_v4();
     let is_guest = provider == "device";
 
+    // Retried rather than trusted to luck: 31^6 is a large space, but the
+    // failure mode of a collision is a unique-violation on somebody's very
+    // first sign-in, which is the worst possible moment for one.
+    let mut public_id = String::new();
+    for attempt in 0..8 {
+        let candidate = new_public_id(&mut rand::rng());
+        let taken: Option<(i32,)> = sqlx::query_as("select 1 from users where public_id = $1")
+            .bind(&candidate)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if taken.is_none() {
+            public_id = candidate;
+            break;
+        }
+        if attempt == 7 {
+            tx.rollback().await?;
+            return Err(StoreError::Corrupt(
+                "could not allocate a free public id".to_owned(),
+            ));
+        }
+    }
+
     sqlx::query(
-        "insert into users (id, display_name, age_bracket, is_guest)
-         values ($1, $2, $3, $4)",
+        "insert into users (id, public_id, display_name, age_bracket, is_guest)
+         values ($1, $2, $3, $4, $5)",
     )
     .bind(id)
+    .bind(&public_id)
     .bind(display_name)
     .bind(age_bracket.as_str())
     .bind(is_guest)
@@ -153,10 +178,19 @@ pub async fn create_user_with_identity(
     tx.commit().await?;
     Ok(User {
         id,
+        public_id,
         display_name: display_name.to_owned(),
         age_bracket,
         is_guest,
     })
+}
+
+/// Six characters a player can read out over a call without being asked to
+/// spell it. Same alphabet as the room codes, and for the same reason.
+fn new_public_id(rng: &mut impl rand::Rng) -> String {
+    (0..6)
+        .map(|_| CODE_ALPHABET[rng.random_range(0..CODE_ALPHABET.len())] as char)
+        .collect()
 }
 
 /// Links an additional platform identity to an existing account.
@@ -196,18 +230,32 @@ pub async fn link_identity(
 }
 
 pub async fn user(pool: &PgPool, id: Uuid) -> Result<Option<User>, StoreError> {
-    let row: Option<(Uuid, String, String, bool)> =
-        sqlx::query_as("select id, display_name, age_bracket, is_guest from users where id = $1")
-            .bind(id)
-            .fetch_optional(pool)
-            .await?;
+    let row: Option<(Uuid, String, String, String, bool)> = sqlx::query_as(
+        "select id, public_id, display_name, age_bracket, is_guest from users where id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
     row.map(to_user).transpose()
 }
 
-fn to_user(row: (Uuid, String, String, bool)) -> Result<User, StoreError> {
-    let (id, display_name, bracket, is_guest) = row;
+/// Looks an account up by the short id a player would read out.
+pub async fn user_by_public_id(pool: &PgPool, public_id: &str) -> Result<Option<User>, StoreError> {
+    let row: Option<(Uuid, String, String, String, bool)> = sqlx::query_as(
+        "select id, public_id, display_name, age_bracket, is_guest from users \
+         where public_id = upper($1)",
+    )
+    .bind(public_id)
+    .fetch_optional(pool)
+    .await?;
+    row.map(to_user).transpose()
+}
+
+fn to_user(row: (Uuid, String, String, String, bool)) -> Result<User, StoreError> {
+    let (id, public_id, display_name, bracket, is_guest) = row;
     Ok(User {
         id,
+        public_id,
         display_name,
         age_bracket: AgeBracket::parse(&bracket)
             .ok_or_else(|| StoreError::Corrupt(format!("users.age_bracket = {bracket}")))?,
@@ -1276,4 +1324,191 @@ mod arena_tests {
             assert!(code.bytes().all(|b| CODE_ALPHABET.contains(&b)), "{code}");
         }
     }
+}
+
+// ---- games played offline ------------------------------------------------
+
+/// A game played away from the server, as the client reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalGame {
+    pub id: Uuid,
+    pub opponent: String,
+    pub level: Option<i32>,
+    pub outcome: String,
+    pub termination: String,
+    pub moves: String,
+    pub ply_count: i32,
+    pub played_white: bool,
+    pub played_at: DateTime<Utc>,
+}
+
+/// Stores offline games, ignoring any the client has already sent.
+///
+/// The id comes from the client precisely so that a retry after a dropped
+/// response is free: uploading the same game twice must be a no-op, not a
+/// duplicate row in somebody's history.
+pub async fn sync_local_games(
+    pool: &PgPool,
+    user_id: Uuid,
+    games: &[LocalGame],
+) -> Result<u64, StoreError> {
+    let mut stored = 0;
+    for game in games {
+        let done = sqlx::query(
+            "insert into local_games (id, user_id, opponent, level, outcome, \
+                                      termination, moves, ply_count, played_white, played_at) \
+             values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) \
+             on conflict (id) do nothing",
+        )
+        .bind(game.id)
+        .bind(user_id)
+        .bind(&game.opponent)
+        .bind(game.level)
+        .bind(&game.outcome)
+        .bind(&game.termination)
+        .bind(&game.moves)
+        .bind(game.ply_count)
+        .bind(game.played_white)
+        .bind(game.played_at)
+        .execute(pool)
+        .await?;
+        stored += done.rows_affected();
+    }
+    Ok(stored)
+}
+
+pub async fn local_games(
+    pool: &PgPool,
+    user_id: Uuid,
+    limit: i64,
+) -> Result<Vec<LocalGame>, StoreError> {
+    let rows: Vec<LocalGameRow> = sqlx::query_as(
+        "select id, opponent, level, outcome, termination, moves, ply_count, \
+                played_white, played_at \
+         from local_games where user_id = $1 order by played_at desc limit $2",
+    )
+    .bind(user_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| LocalGame {
+            id: r.id,
+            opponent: r.opponent,
+            level: r.level,
+            outcome: r.outcome,
+            termination: r.termination,
+            moves: r.moves,
+            ply_count: r.ply_count,
+            played_white: r.played_white,
+            played_at: r.played_at,
+        })
+        .collect())
+}
+
+#[derive(sqlx::FromRow)]
+struct LocalGameRow {
+    id: Uuid,
+    opponent: String,
+    level: Option<i32>,
+    outcome: String,
+    termination: String,
+    moves: String,
+    ply_count: i32,
+    played_white: bool,
+    played_at: DateTime<Utc>,
+}
+
+// ---- leaderboard ---------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeaderboardEntry {
+    pub rank: i64,
+    pub user_id: Uuid,
+    pub public_id: String,
+    pub display_name: String,
+    pub rating: i32,
+    pub games_played: i32,
+}
+
+/// How many games before a rating is allowed onto the leaderboard.
+///
+/// A provisional rating can be four hundred points out after one lucky win, and
+/// a leaderboard topped by somebody who has played once is not a leaderboard.
+/// Glicko's deviation says the same thing more precisely, which is why the
+/// filter uses it as well.
+const RANKED_MINIMUM_GAMES: i32 = 5;
+
+pub async fn leaderboard(
+    pool: &PgPool,
+    speed: &str,
+    limit: i64,
+) -> Result<Vec<LeaderboardEntry>, StoreError> {
+    let rows: Vec<LeaderboardRow> = sqlx::query_as(
+        "select row_number() over (order by r.rating desc, r.games_played desc) as rank, \
+                u.id as user_id, u.public_id, u.display_name, \
+                r.rating::int as rating, r.games_played \
+         from ratings r join users u on u.id = r.user_id \
+         where r.time_control = $1 and r.games_played >= $2 and r.deviation <= 110 \
+         order by r.rating desc, r.games_played desc \
+         limit $3",
+    )
+    .bind(speed)
+    .bind(RANKED_MINIMUM_GAMES)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| LeaderboardEntry {
+            rank: r.rank,
+            user_id: r.user_id,
+            public_id: r.public_id,
+            display_name: r.display_name,
+            rating: r.rating,
+            games_played: r.games_played,
+        })
+        .collect())
+}
+
+/// Where one player stands in a pool, or None while they are still provisional.
+pub async fn rank_of(pool: &PgPool, user_id: Uuid, speed: &str) -> Result<Option<i64>, StoreError> {
+    let rank: Option<(i64,)> = sqlx::query_as(
+        "select 1 + count(*) from ratings other \
+         where other.time_control = $1 \
+           and other.games_played >= $2 and other.deviation <= 110 \
+           and other.rating > (select rating from ratings \
+                               where user_id = $3 and time_control = $1 \
+                                 and games_played >= $2 and deviation <= 110)",
+    )
+    .bind(speed)
+    .bind(RANKED_MINIMUM_GAMES)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    // The subquery yields no row for a provisional player, which makes the
+    // comparison null and the count zero -- indistinguishable from "first".
+    // So the player's own eligibility is checked separately.
+    let eligible: Option<(i32,)> = sqlx::query_as(
+        "select games_played from ratings \
+         where user_id = $1 and time_control = $2 \
+           and games_played >= $3 and deviation <= 110",
+    )
+    .bind(user_id)
+    .bind(speed)
+    .bind(RANKED_MINIMUM_GAMES)
+    .fetch_optional(pool)
+    .await?;
+    Ok(eligible.and(rank).map(|(r,)| r))
+}
+
+#[derive(sqlx::FromRow)]
+struct LeaderboardRow {
+    rank: i64,
+    user_id: Uuid,
+    public_id: String,
+    display_name: String,
+    rating: i32,
+    games_played: i32,
 }

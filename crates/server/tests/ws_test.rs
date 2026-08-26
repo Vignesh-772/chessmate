@@ -132,12 +132,17 @@ impl TestServer {
 /// game is written against `users`, so a rated test needs accounts that exist.
 async fn account(server: &TestServer, name: &str) -> Uuid {
     let id = Uuid::new_v4();
-    sqlx::query("insert into users (id, display_name, age_bracket) values ($1, $2, 'adult')")
-        .bind(id)
-        .bind(name)
-        .execute(&server.pool)
-        .await
-        .expect("create account");
+    // public_id is NOT NULL and unique; the first six of a fresh UUID is
+    // unique enough for a test and keeps the helper a one-liner.
+    sqlx::query(
+        "insert into users (id, public_id, display_name, age_bracket) \
+         values ($1, upper(left(replace($1::text, '-', ''), 6)), $2, 'adult')",
+    )
+    .bind(id)
+    .bind(name)
+    .execute(&server.pool)
+    .await
+    .expect("create account");
     id
 }
 
@@ -738,6 +743,78 @@ async fn an_arena_pairs_the_players_who_joined_it() {
     assert_eq!(standings[0]["wins"], 1);
     assert_eq!(standings[1]["score"], 0);
     assert_eq!(standings[1]["losses"], 1);
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn the_leaderboard_ignores_ratings_that_are_still_a_guess() {
+    // One game moves a provisional rating by over 150 points. A leaderboard
+    // topped by somebody who won once is not a leaderboard, so a rating has to
+    // settle before it counts.
+    let server = start().await;
+    let a = account(&server, "Winner").await;
+    let b = account(&server, "Loser").await;
+    let mut a_socket = connect(&server, a).await;
+    let mut b_socket = connect(&server, b).await;
+
+    for socket in [&mut a_socket, &mut b_socket] {
+        send(
+            socket,
+            serde_json::json!({"t": "queue_join", "time_control": "3+2"}),
+        )
+        .await;
+    }
+    let found = expect_message(&mut a_socket, "match_found").await;
+    expect_message(&mut b_socket, "match_found").await;
+    send(
+        &mut a_socket,
+        serde_json::json!({"t": "resign", "game_id": found["game_id"].as_str().unwrap()}),
+    )
+    .await;
+    expect_message(&mut a_socket, "rating_update").await;
+
+    let (status, board) = server
+        .request(
+            "GET",
+            "/v1/leaderboard?speed=blitz",
+            &server.token_for(b),
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        board["entries"].as_array().unwrap().len(),
+        0,
+        "one game is not enough to be ranked: {board}"
+    );
+    assert!(
+        board["your_rank"].is_null(),
+        "a provisional player has no rank yet: {board}"
+    );
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn every_account_gets_a_short_id_it_can_be_found_by() {
+    let server = start().await;
+    let (status, me) = server
+        .request(
+            "GET",
+            "/v1/me",
+            &server.token_for(account(&server, "Readable").await),
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(status, 200, "{me}");
+    let public_id = me["public_id"].as_str().expect("a public id: {me}");
+    assert_eq!(public_id.len(), 6);
+    // The characters people misread are not in the alphabet, so a code read
+    // aloud can be typed back in.
+    for bad in ['0', 'O', '1', 'I', 'L'] {
+        assert!(!public_id.contains(bad), "{public_id} contains {bad}");
+    }
 
     server.cleanup().await;
 }

@@ -54,6 +54,9 @@ Future<void> waitUntil(
 }
 
 void main() {
+  moveRailTests();
+  pauseTests();
+
   testWidgets('the computer replies to the player\'s move', (tester) async {
     await tester.pumpWidget(page(Side.white));
     await tester.pumpAndSettle();
@@ -144,5 +147,92 @@ void main() {
     // computer's — otherwise it would simply move again.
     expect(find.text('0 ply'), findsOneWidget);
     expect(find.text('Your move'), findsOneWidget);
+  });
+}
+
+/// Plays 1.e4 and lets the computer answer, so there is a history to look at.
+Future<void> playOneMoveEach(WidgetTester tester) async {
+  await tester.tapAt(centreOf(tester, 'e2', Side.white));
+  await tester.pumpAndSettle();
+  await tester.tapAt(centreOf(tester, 'e4', Side.white));
+  await tester.pumpAndSettle();
+}
+
+void moveRailTests() {
+  testWidgets('a move in the rail can be looked back at, then left',
+      (tester) async {
+    await tester.pumpWidget(page(Side.white));
+    await tester.pumpAndSettle();
+    await playOneMoveEach(tester);
+
+    expect(find.text('2 ply'), findsOneWidget);
+    expect(find.text('e4'), findsOneWidget, reason: 'the rail shows SAN');
+
+    // Looking back at White's first move.
+    await tester.tap(find.text('e4'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Looking back'), findsOneWidget);
+
+    await tester.tap(find.text('Back to live'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Looking back'), findsNothing);
+  });
+
+  testWidgets('looking back does not undo anything', (tester) async {
+    // The distinction that matters: this is a view, not a takeback. The game
+    // must be exactly where it was when you return to it.
+    await tester.pumpWidget(page(Side.white));
+    await tester.pumpAndSettle();
+    await playOneMoveEach(tester);
+
+    await tester.tap(find.text('e4'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 ply'), findsOneWidget,
+        reason: 'the game still has both moves while being looked at');
+
+    await tester.tap(find.text('Back to live'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 ply'), findsOneWidget);
+  });
+
+  testWidgets('the whole move list opens from the rail', (tester) async {
+    await tester.pumpWidget(page(Side.white));
+    await tester.pumpAndSettle();
+    await playOneMoveEach(tester);
+
+    await tester.tap(find.text('MOVES'));
+    await tester.pumpAndSettle();
+    expect(find.text('Moves'), findsOneWidget, reason: 'the full list screen');
+    expect(find.text('1.'), findsOneWidget);
+  });
+}
+
+void pauseTests() {
+  testWidgets('pausing locks the board and says so', (tester) async {
+    await tester.pumpWidget(page(Side.white));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Pause'));
+    await tester.pumpAndSettle();
+    expect(find.text('Paused'), findsOneWidget);
+
+    final board = tester.widget<ChessBoard>(find.byType(ChessBoard));
+    expect(board.interactive, isFalse,
+        reason: 'a paused game must not accept moves');
+  });
+
+  testWidgets('resuming gives the board back', (tester) async {
+    await tester.pumpWidget(page(Side.white));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Pause'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Resume'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Paused'), findsNothing);
+    expect(find.text('Your move'), findsOneWidget);
+    final board = tester.widget<ChessBoard>(find.byType(ChessBoard));
+    expect(board.interactive, isTrue);
   });
 }

@@ -6,6 +6,7 @@ import '../../core/settings.dart';
 import '../../core/sound.dart';
 import '../analysis/analysis_page.dart';
 import '../board/chess_board.dart';
+import '../board/game_stage.dart';
 import '../engine/difficulty.dart';
 import '../engine/engine_adapter.dart';
 import '../engine/engine_provider.dart';
@@ -66,6 +67,18 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
 
   bool _showThreats = Settings.instance.threatsByDefault;
 
+  /// Null while following the game; otherwise the ply being looked back at.
+  ///
+  /// Only ever a view: the game underneath is untouched, so returning to live
+  /// needs no undo.
+  int? _previewPly;
+
+  /// A paused game accepts no moves and the computer stops thinking.
+  ///
+  /// Offline only. There is no equivalent online, where the clock is the
+  /// server's and the opponent is a person who did not agree to wait.
+  bool _paused = false;
+
   /// Bumped whenever the game is reset or abandoned, so a move arriving from a
   /// search we no longer care about is dropped instead of played onto a board
   /// that has moved on.
@@ -73,6 +86,38 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
 
   bool get _playerToMove => _position.turn == widget.playerSide;
   bool get _isOver => _resigned || _terminationLabel(_position) != null;
+  bool get _previewing => _previewPly != null;
+
+  /// What the board shows: the live position, or the one being looked back at.
+  Position get _shownPosition {
+    final ply = _previewPly;
+    if (ply == null) return _position;
+    return ply + 1 < _history.length ? _history[ply + 1].before : _position;
+  }
+
+  NormalMove? get _shownLastMove {
+    final ply = _previewPly;
+    if (ply == null) return _history.isEmpty ? null : _history.last.move;
+    return _history[ply].move;
+  }
+
+  void _seek(int? ply) => setState(() => _previewPly = ply);
+
+  void _togglePause() {
+    final resuming = _paused;
+    setState(() {
+      _paused = !_paused;
+      if (!resuming) {
+        // Bumping the generation abandons the search in flight, so a move that
+        // was already being computed cannot land on a paused board.
+        _generation++;
+        _thinking = false;
+      }
+    });
+    // Coming back therefore has to start a fresh search rather than wait for
+    // one that will never be delivered.
+    if (resuming && !_playerToMove && !_isOver) _letComputerMove();
+  }
 
   @override
   void initState() {
@@ -259,6 +304,12 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
             onPressed: () => setState(() => _showThreats = !_showThreats),
           ),
           IconButton(
+            tooltip: _paused ? 'Resume' : 'Pause',
+            isSelected: _paused,
+            icon: Icon(_paused ? Icons.play_arrow : Icons.pause),
+            onPressed: _isOver ? null : _togglePause,
+          ),
+          IconButton(
             tooltip: 'Copy PGN',
             icon: const Icon(Icons.content_copy),
             onPressed: _history.isEmpty ? null : _copyPgn,
@@ -280,7 +331,7 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
                 children: [
                   Expanded(
                     child: Text(
-                      _statusLine,
+                      _paused ? 'Paused' : _statusLine,
                       style: theme.textTheme.titleMedium?.copyWith(
                         fontWeight: _isOver ? FontWeight.w700 : FontWeight.w500,
                       ),
@@ -296,28 +347,28 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
               ),
             ),
             Expanded(
-              flex: 5,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Center(
-                  child: AspectRatio(
-                    aspectRatio: 1,
-                    child: ChessBoard(
-                      position: _position,
-                      orientation: widget.playerSide,
-                      lastMove: _history.isEmpty ? null : _history.last.move,
-                      interactive: _playerToMove && !_thinking && !_isOver,
-                      hint: _hint,
-                      showThreats: _showThreats,
-                      palette: Settings.instance.palette,
-                      onMove: _onPlayerMove,
-                    ),
-                  ),
+              child: GameStage(
+                sans: [for (final ply in _history) ply.san],
+                previewPly: _previewPly,
+                onSeek: _seek,
+                board: ChessBoard(
+                  position: _shownPosition,
+                  orientation: widget.playerSide,
+                  lastMove: _shownLastMove,
+                  // A board being read back through, or a paused one, is a
+                  // picture rather than a game.
+                  interactive: _playerToMove &&
+                      !_thinking &&
+                      !_isOver &&
+                      !_previewing &&
+                      !_paused,
+                  hint: _previewing ? null : _hint,
+                  showThreats: _showThreats && !_previewing,
+                  palette: Settings.instance.palette,
+                  onMove: _onPlayerMove,
                 ),
               ),
             ),
-            const SizedBox(height: 10),
-            Expanded(flex: 2, child: _MoveStrip(history: _history)),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
               child: _isOver
@@ -383,54 +434,3 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
   }
 }
 
-class _MoveStrip extends StatelessWidget {
-  const _MoveStrip({required this.history});
-
-  final List<({Position before, NormalMove move, String san})> history;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    if (history.isEmpty) {
-      return Center(
-        child: Text(
-          'Drag a piece, or tap it and tap where it goes.',
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-      );
-    }
-    final rows = <Widget>[];
-    for (var i = 0; i < history.length; i += 2) {
-      rows.add(
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 34,
-                child: Text(
-                  '${(i ~/ 2) + 1}.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
-              SizedBox(width: 64, child: Text(history[i].san)),
-              SizedBox(
-                width: 64,
-                child: Text(i + 1 < history.length ? history[i + 1].san : ''),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-    return ListView(
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      children: rows,
-    );
-  }
-}

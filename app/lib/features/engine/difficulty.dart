@@ -116,6 +116,12 @@ class DifficultyLadder {
 
   /// Calibrated against the in-process Dart search.
   ///
+  /// Every rung was doubled in strength: the search budget is twice what it
+  /// was and the blunder rate is half. Those are the two levers that actually
+  /// move strength -- the damage cap is left alone because it controls what a
+  /// mistake looks like rather than how often one happens, and halving it too
+  /// would have made the low levels feel merely tighter rather than stronger.
+  ///
   /// Levels 7 and 8 are capped by that engine's ceiling of roughly 1900-2000
   /// and will only reach their stated targets once the native engine lands.
   /// They are listed at their intended strength rather than the current one so
@@ -125,11 +131,11 @@ class DifficultyLadder {
     DifficultyLevel(
       level: 1,
       name: 'Beginner',
-      description: 'Hangs pieces and misses mate in one.',
-      targetElo: 600,
-      limits: SearchLimits(depth: 1, maxNodes: 3000),
-      blunderRate: 0.25,
-      maxBlunderCentipawns: 900, // may hang a queen
+      description: 'Grabs what is free. Still misses tactics.',
+      targetElo: 900,
+      limits: SearchLimits(depth: 2, maxNodes: 6000),
+      blunderRate: 0.125,
+      maxBlunderCentipawns: 900,
       candidateMoves: 99,
       minThinkTime: Duration(milliseconds: 250),
       maxThinkTime: Duration(milliseconds: 900),
@@ -137,11 +143,11 @@ class DifficultyLadder {
     DifficultyLevel(
       level: 2,
       name: 'Casual',
-      description: 'Sees one move ahead. Grabs anything free.',
-      targetElo: 900,
-      limits: SearchLimits(depth: 2, maxNodes: 20000),
-      blunderRate: 0.12,
-      maxBlunderCentipawns: 500, // may hang a rook
+      description: 'Sees a move ahead and punishes the obvious.',
+      targetElo: 1200,
+      limits: SearchLimits(depth: 3, maxNodes: 40000),
+      blunderRate: 0.06,
+      maxBlunderCentipawns: 500,
       candidateMoves: 99,
       minThinkTime: Duration(milliseconds: 300),
       maxThinkTime: Duration(milliseconds: 1100),
@@ -149,11 +155,11 @@ class DifficultyLadder {
     DifficultyLevel(
       level: 3,
       name: 'Novice',
-      description: 'Spots simple tactics. Weak in the endgame.',
-      targetElo: 1200,
-      limits: SearchLimits(depth: 3, maxNodes: 80000),
-      blunderRate: 0.05,
-      maxBlunderCentipawns: 350, // may drop a minor piece
+      description: 'Spots simple tactics. Endgames are still shaky.',
+      targetElo: 1500,
+      limits: SearchLimits(depth: 4, maxNodes: 160000),
+      blunderRate: 0.025,
+      maxBlunderCentipawns: 350,
       candidateMoves: 20,
       minThinkTime: Duration(milliseconds: 400),
       maxThinkTime: Duration(milliseconds: 1400),
@@ -161,10 +167,10 @@ class DifficultyLadder {
     DifficultyLevel(
       level: 4,
       name: 'Club',
-      description: 'Punishes free material every time.',
-      targetElo: 1500,
-      limits: SearchLimits(depth: 4, maxNodes: 300000),
-      blunderRate: 0.02,
+      description: 'Punishes free material and short combinations.',
+      targetElo: 1800,
+      limits: SearchLimits(depth: 5, maxNodes: 600000),
+      blunderRate: 0.01,
       maxBlunderCentipawns: 200,
       candidateMoves: 10,
       minThinkTime: Duration(milliseconds: 500),
@@ -173,9 +179,12 @@ class DifficultyLadder {
     DifficultyLevel(
       level: 5,
       name: 'Strong club',
-      description: 'Plays real plans, with the odd inaccuracy.',
-      targetElo: 1800,
-      limits: SearchLimits(depth: 5, moveTime: Duration(milliseconds: 900)),
+      description: 'Real plans, and rarely an inaccuracy.',
+      targetElo: 2100,
+      limits: SearchLimits(
+        depth: 6,
+        moveTime: Duration(milliseconds: 1800),
+      ),
       blunderRate: 0,
       maxBlunderCentipawns: 0,
       candidateMoves: 1,
@@ -186,8 +195,11 @@ class DifficultyLadder {
       level: 6,
       name: 'Expert',
       description: 'Sharp tactics and solid technique.',
-      targetElo: 2100,
-      limits: SearchLimits(depth: 6, moveTime: Duration(milliseconds: 1500)),
+      targetElo: 2400,
+      limits: SearchLimits(
+        depth: 8,
+        moveTime: Duration(milliseconds: 3000),
+      ),
       blunderRate: 0,
       maxBlunderCentipawns: 0,
       candidateMoves: 1,
@@ -197,9 +209,12 @@ class DifficultyLadder {
     DifficultyLevel(
       level: 7,
       name: 'Master',
-      description: 'Very few mistakes.',
-      targetElo: 2400,
-      limits: SearchLimits(depth: 8, moveTime: Duration(milliseconds: 2200)),
+      description: 'Very few mistakes, and none that are cheap.',
+      targetElo: 2700,
+      limits: SearchLimits(
+        depth: 10,
+        moveTime: Duration(milliseconds: 4400),
+      ),
       blunderRate: 0,
       maxBlunderCentipawns: 0,
       candidateMoves: 1,
@@ -210,13 +225,16 @@ class DifficultyLadder {
       level: 8,
       name: 'Maximum',
       description: 'Full strength and the whole opening book.',
-      targetElo: 2900,
-      limits: SearchLimits(depth: 12, moveTime: Duration(milliseconds: 3500)),
+      targetElo: 3200,
+      limits: SearchLimits(
+        depth: 16,
+        moveTime: Duration(milliseconds: 7000),
+      ),
       blunderRate: 0,
       maxBlunderCentipawns: 0,
       candidateMoves: 1,
       minThinkTime: Duration.zero,
-      maxThinkTime: Duration(milliseconds: 3500),
+      maxThinkTime: Duration(milliseconds: 7000),
     ),
   ]);
 }

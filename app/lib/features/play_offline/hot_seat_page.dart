@@ -6,6 +6,7 @@ import '../../core/settings.dart';
 import '../../core/sound.dart';
 import '../analysis/analysis_page.dart';
 import '../board/chess_board.dart';
+import '../board/game_stage.dart';
 import 'pgn_export.dart';
 
 /// One ply of history, kept so a takeback can restore the exact prior position
@@ -30,6 +31,22 @@ class HotSeatPage extends StatefulWidget {
 class _HotSeatPageState extends State<HotSeatPage> {
   Position _position = Chess.initial;
   final List<_Ply> _history = [];
+
+  /// Null while following the game; otherwise the ply being looked back at.
+  int? _previewPly;
+
+  /// What the board shows: the live position, or the one being looked back at.
+  Position get _shownPosition {
+    final ply = _previewPly;
+    if (ply == null) return _position;
+    return ply + 1 < _history.length ? _history[ply + 1].before : _position;
+  }
+
+  NormalMove? get _shownLastMove {
+    final ply = _previewPly;
+    if (ply == null) return _history.isEmpty ? null : _history.last.move;
+    return _history[ply].move;
+  }
   Side _orientation = Side.white;
   bool _autoFlip = false;
   bool _showThreats = Settings.instance.threatsByDefault;
@@ -201,31 +218,24 @@ class _HotSeatPageState extends State<HotSeatPage> {
                 ],
               ),
             ),
-            // Expanded + AspectRatio rather than letting the board take the
-            // full width: on a short or landscape window an unbounded square
-            // board overflows the column.
+            // The stage keeps the board square and central; on a short or
+            // landscape window an unbounded square board overflows the column.
             Expanded(
-              flex: 5,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Center(
-                  child: AspectRatio(
-                    aspectRatio: 1,
-                    child: ChessBoard(
-                      position: _position,
-                      orientation: _orientation,
-                      lastMove: _history.isEmpty ? null : _history.last.move,
-                      interactive: !over,
-                      showThreats: _showThreats,
-                      palette: Settings.instance.palette,
-                      onMove: _onMove,
-                    ),
-                  ),
+              child: GameStage(
+                sans: [for (final ply in _history) ply.san],
+                previewPly: _previewPly,
+                onSeek: (ply) => setState(() => _previewPly = ply),
+                board: ChessBoard(
+                  position: _shownPosition,
+                  orientation: _orientation,
+                  lastMove: _shownLastMove,
+                  interactive: !over && _previewPly == null,
+                  showThreats: _showThreats && _previewPly == null,
+                  palette: Settings.instance.palette,
+                  onMove: _onMove,
                 ),
               ),
             ),
-            const SizedBox(height: 12),
-            Expanded(flex: 2, child: _MoveList(history: _history)),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
               child: Row(
@@ -261,57 +271,3 @@ class _HotSeatPageState extends State<HotSeatPage> {
   }
 }
 
-class _MoveList extends StatelessWidget {
-  const _MoveList({required this.history});
-
-  final List<_Ply> history;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    if (history.isEmpty) {
-      return Center(
-        child: Text(
-          'Drag a piece, or tap it and tap where it goes.',
-          style: theme.textTheme.bodyMedium?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-      );
-    }
-
-    final rows = <Widget>[];
-    for (var i = 0; i < history.length; i += 2) {
-      final number = (i ~/ 2) + 1;
-      final white = history[i].san;
-      final black = i + 1 < history.length ? history[i + 1].san : '';
-      rows.add(
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 34,
-                child: Text(
-                  '$number.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
-              SizedBox(width: 64, child: Text(white)),
-              SizedBox(width: 64, child: Text(black)),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return ListView(
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      reverse: false,
-      children: rows,
-    );
-  }
-}
