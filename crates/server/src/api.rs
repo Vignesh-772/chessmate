@@ -84,6 +84,8 @@ pub fn router(state: AppState) -> Router {
             "/v1/local-games",
             get(list_local_games).post(sync_local_games),
         )
+        .route("/v1/push/register", post(register_push))
+        .route("/v1/push/forget", post(forget_push))
         .route("/v1/ws", get(crate::ws::handler))
         .route("/v1/moderation/block", post(block))
         .route("/v1/moderation/report", post(report))
@@ -1214,4 +1216,54 @@ async fn list_local_games(
             })
             .collect(),
     ))
+}
+
+// ---- push ----------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct RegisterPush {
+    pub token: String,
+    pub platform: String,
+}
+
+async fn register_push(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<RegisterPush>,
+) -> Result<StatusCode, ApiError> {
+    let user = caller(&state, &headers)?;
+    let platform = match body.platform.as_str() {
+        p @ ("android" | "ios") => p,
+        _ => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "bad_platform",
+                "platform must be android or ios",
+            ));
+        }
+    };
+    if body.token.is_empty() || body.token.len() > 512 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_token",
+            "that is not a push token",
+        ));
+    }
+    store::register_push_token(&state.db, user, &body.token, platform).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ForgetPush {
+    pub token: String,
+}
+
+async fn forget_push(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ForgetPush>,
+) -> Result<StatusCode, ApiError> {
+    caller(&state, &headers)?;
+    store::forget_push_token(&state.db, &body.token).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

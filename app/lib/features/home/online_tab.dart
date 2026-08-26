@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/auth/auth_client.dart';
+import '../../core/firebase/push_registration.dart';
 import '../../core/storage/game_sync.dart';
 import '../account/sign_in.dart';
 import '../play_online/match_client.dart';
@@ -214,6 +215,15 @@ class _OnlineTabState extends State<OnlineTab> {
   Future<void> _openArena(Tournament arena) async {
     final token = widget.auth.accessToken;
     if (token == null) return;
+    // Asked for here rather than at first launch: somebody opening an arena
+    // that has not started is the one moment where being told later is
+    // obviously useful, and a notification prompt before anything has happened
+    // is how you get it refused for good.
+    if (!arena.isRunning) {
+      unawaited(
+        PushRegistration(baseUrl: _api, accessToken: token).enable(),
+      );
+    }
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => TournamentPage(

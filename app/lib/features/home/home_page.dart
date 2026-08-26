@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/auth/auth_client.dart';
 import '../settings/settings_page.dart';
+import '../voice/livekit_transport.dart';
 import '../voice/voice_controller.dart';
 import 'home_style.dart';
 import 'offline_tab.dart';
@@ -43,6 +44,12 @@ class _HomePageState extends State<HomePage>
 
   String get _api => widget.apiBaseUrl ?? _defaultApi;
   late final AuthClient _auth = widget.auth ?? AuthClient(baseUrl: _api);
+
+  /// One transport for the life of the screen. Built lazily and kept, rather
+  /// than made in `build`: a new one per rebuild would hand the game page a
+  /// different object mid-call and strand the connected room in the old one.
+  late final VoiceTransport _transport =
+      widget.voiceTransport ?? LiveKitTransport();
   late final TabController _tabs = TabController(
     length: 2,
     vsync: this,
@@ -71,7 +78,7 @@ class _HomePageState extends State<HomePage>
                     OnlineTab(
                       auth: _auth,
                       apiBaseUrl: _api,
-                      voiceTransport: widget.voiceTransport,
+                      voiceTransport: _transport,
                     ),
                   ],
                 ),

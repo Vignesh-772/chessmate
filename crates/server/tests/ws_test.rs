@@ -798,12 +798,29 @@ async fn the_leaderboard_ignores_ratings_that_are_still_a_guess() {
 
 #[tokio::test]
 async fn every_account_gets_a_short_id_it_can_be_found_by() {
+    // Signed up through the real path rather than the test helper: the point of
+    // this test is the id GENERATOR, and the helper writes its own.
     let server = start().await;
+    let (status, session) = server
+        .request(
+            "POST",
+            "/v1/auth/exchange",
+            "",
+            serde_json::json!({
+                "provider": "device",
+                "token": "readable-device-0123456789abcdef",
+                "age_bracket": "adult",
+                "display_name": "Readable"
+            }),
+        )
+        .await;
+    assert_eq!(status, 200, "{session}");
+
     let (status, me) = server
         .request(
             "GET",
             "/v1/me",
-            &server.token_for(account(&server, "Readable").await),
+            session["access_token"].as_str().unwrap(),
             serde_json::Value::Null,
         )
         .await;

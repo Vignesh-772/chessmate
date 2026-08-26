@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'core/config/config_client.dart';
+import 'core/firebase/firebase_services.dart';
 import 'core/settings.dart';
 import 'features/puzzles/puzzle.dart';
 import 'features/update/update_gate.dart';
@@ -15,6 +16,12 @@ Future<void> main() async {
   // default palette on the way to the chosen one.
   await Settings.instance.load();
   await PuzzleStore.instance.loadSaved();
+
+  // Crash reporting and flags, if a Firebase project is configured. With none
+  // this returns having done nothing, which is a supported state: an offline
+  // chess game whose board depends on an analytics SDK having initialised is a
+  // badly built chess game.
+  await FirebaseServices.instance.start();
 
   // Read the cached config before the first frame, then refresh in the
   // background. The app must never wait on the network to start: config is a

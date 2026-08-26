@@ -1512,3 +1512,50 @@ struct LeaderboardRow {
     rating: i32,
     games_played: i32,
 }
+
+// ---- push ----------------------------------------------------------------
+
+/// Registers a device for push, or refreshes one already known.
+///
+/// FCM reissues tokens, and the same token can move between accounts when a
+/// device is handed on. The primary key is the token for exactly that reason:
+/// re-registering it simply moves it, rather than leaving the previous owner
+/// receiving somebody else's notifications.
+pub async fn register_push_token(
+    pool: &PgPool,
+    user_id: Uuid,
+    token: &str,
+    platform: &str,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "insert into push_tokens (token, user_id, platform) values ($1,$2,$3) \
+         on conflict (token) do update set \
+             user_id = excluded.user_id, \
+             platform = excluded.platform, \
+             last_seen_at = now()",
+    )
+    .bind(token)
+    .bind(user_id)
+    .bind(platform)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Forgets a device. Called on sign-out, so a shared phone stops receiving
+/// notifications for an account that is no longer on it.
+pub async fn forget_push_token(pool: &PgPool, token: &str) -> Result<(), StoreError> {
+    sqlx::query("delete from push_tokens where token = $1")
+        .bind(token)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn push_tokens_for(pool: &PgPool, user_id: Uuid) -> Result<Vec<String>, StoreError> {
+    let rows: Vec<(String,)> = sqlx::query_as("select token from push_tokens where user_id = $1")
+        .bind(user_id)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().map(|(t,)| t).collect())
+}

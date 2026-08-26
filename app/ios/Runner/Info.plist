@@ -66,5 +66,10 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<!-- Required. iOS terminates the app outright the first time it asks for
+	     the microphone without one of these, which reads as a crash rather
+	     than a permissions problem. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>ChessMate uses your microphone only for voice chat with your opponent during an online game.</string>
 </dict>
 </plist>
