@@ -1,0 +1,10 @@
+target/
+app/
+packages/
+docs/
+tools/
+.git/
+.github/
+infra/.env
+**/build/
+**/.dart_tool/

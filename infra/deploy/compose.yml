@@ -1,0 +1,70 @@
+# What runs on the API host.
+#
+# One instance runs everything, and that is a deliberate choice rather than a
+# shortcut: the server keeps live games in memory, so it cannot run as more than
+# one replica today. Paying for a load balancer and a managed database to sit in
+# front of a single writable process would be buying scalability the application
+# cannot yet use. Everything here is a container, so the day the hub moves its
+# state into Valkey, this becomes an ECS task definition and an RDS endpoint
+# without the server changing at all.
+
+name: chessmate
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: chessmate
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: chessmate
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chessmate -d chessmate"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    command: ["valkey-server", "--save", "60", "1", "--appendonly", "no"]
+    volumes: ["valkeydata:/data"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  server:
+    image: ${IMAGE}
+    restart: unless-stopped
+    depends_on:
+      postgres: {condition: service_healthy}
+      valkey: {condition: service_healthy}
+    environment:
+      DATABASE_URL: postgres://chessmate:${POSTGRES_PASSWORD}@postgres:5432/chessmate
+      VALKEY_URL: redis://valkey:6379
+      JWT_SECRET: ${JWT_SECRET}
+      LIVEKIT_URL: ${LIVEKIT_URL}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      RUST_LOG: server=info,tower_http=warn
+    # Never published to the host: Caddy is the only way in.
+    expose: ["8080"]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [server]
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+
+volumes:
+  pgdata:
+  valkeydata:
+  caddydata:
+  caddyconfig:
