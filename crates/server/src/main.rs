@@ -86,6 +86,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         livekit_url,
     };
 
+    // Flagging, abandonment and queue fallbacks are driven from here: none of
+    // them can be triggered by an incoming request, because the whole point of
+    // each is that nothing is arriving.
+    server::ws::spawn_caretaker(state.clone());
+
     let app = router(state).layer(TraceLayer::new_for_http());
     let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let listener = tokio::net::TcpListener::bind(&bind).await?;

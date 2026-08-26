@@ -1,6 +1,6 @@
 //! The HTTP surface.
 
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -66,6 +66,9 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/auth/exchange", post(exchange))
         .route("/v1/auth/refresh", post(refresh))
         .route("/v1/me", get(me))
+        .route("/v1/profile/me", get(my_profile))
+        .route("/v1/profile/{id}", get(profile))
+        .route("/v1/games/{id}", get(game_detail))
         .route("/v1/ws", get(crate::ws::handler))
         .route("/v1/moderation/block", post(block))
         .route("/v1/moderation/report", post(report))
@@ -552,7 +555,11 @@ fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError>
         .map_err(|e| ApiError::new(StatusCode::UNAUTHORIZED, "invalid_token", e.to_string()))
 }
 
-async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<UserView>, ApiError> {
+/// The caller's user id, or the reason we will not serve them.
+///
+/// One implementation, used by every authenticated endpoint: a second inline
+/// copy of this is a second chance to accept a token nobody checked.
+fn caller(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError> {
     let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -560,14 +567,145 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Us
         .ok_or_else(|| {
             ApiError::new(StatusCode::UNAUTHORIZED, "missing_token", "no bearer token")
         })?;
-
     let claims = state
         .jwt
         .verify_access(token)
         .map_err(|e| ApiError::new(StatusCode::UNAUTHORIZED, "invalid_token", e.to_string()))?;
+    Ok(claims.sub)
+}
 
-    let user = store::user(&state.db, claims.sub).await?.ok_or_else(|| {
+async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<UserView>, ApiError> {
+    let caller_id = caller(&state, &headers)?;
+    let user = store::user(&state.db, caller_id).await?.ok_or_else(|| {
         ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "unknown account")
     })?;
     Ok(Json(user.into()))
+}
+
+// ---- profiles -----------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct RatingView {
+    pub speed: String,
+    pub rating: i32,
+    /// Shown with a `?` so the number does not imply precision it has not
+    /// earned yet.
+    pub provisional: bool,
+    pub games_played: i32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GameSummaryView {
+    pub id: Uuid,
+    pub opponent_id: Uuid,
+    pub opponent_name: String,
+    pub played_white: bool,
+    pub time_control: String,
+    pub outcome: String,
+    pub termination: String,
+    pub rating_delta: Option<i32>,
+    pub ply_count: i32,
+    pub finished_at: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProfileView {
+    pub user: UserView,
+    pub ratings: Vec<RatingView>,
+    pub wins: i64,
+    pub draws: i64,
+    pub losses: i64,
+    /// Reserved: points and coins are not awarded yet, and the client draws
+    /// them from here so that turning them on is a server change rather than a
+    /// release.
+    pub points: i64,
+    pub coins: i64,
+    pub recent_games: Vec<GameSummaryView>,
+}
+
+async fn my_profile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<ProfileView>, ApiError> {
+    let caller_id = caller(&state, &headers)?;
+    build_profile(&state, caller_id).await.map(Json)
+}
+
+async fn profile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ProfileView>, ApiError> {
+    // Authentication is required even to view somebody else's profile: an open
+    // endpoint here is a way to enumerate every account on the server.
+    caller(&state, &headers)?;
+    build_profile(&state, id).await.map(Json)
+}
+
+async fn build_profile(state: &AppState, id: Uuid) -> Result<ProfileView, ApiError> {
+    let user = store::user(&state.db, id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no_such_user", "unknown account"))?;
+    let ratings = store::ratings_of(&state.db, id).await?;
+    let (wins, draws, losses) = store::record_of(&state.db, id).await?;
+    let recent = store::recent_games(&state.db, id, 20).await?;
+
+    Ok(ProfileView {
+        user: user.into(),
+        ratings: ratings
+            .into_iter()
+            .map(|r| RatingView {
+                speed: r.speed,
+                rating: r.rating,
+                provisional: r.provisional,
+                games_played: r.games_played,
+            })
+            .collect(),
+        wins,
+        draws,
+        losses,
+        points: 0,
+        coins: 0,
+        recent_games: recent
+            .into_iter()
+            .map(|g| GameSummaryView {
+                id: g.id,
+                opponent_id: g.opponent_id,
+                opponent_name: g.opponent_name,
+                played_white: g.played_white,
+                time_control: g.time_control,
+                outcome: g.outcome,
+                termination: g.termination,
+                rating_delta: g.rating_delta,
+                ply_count: g.ply_count,
+                finished_at: g.finished_at.to_rfc3339(),
+            })
+            .collect(),
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct GameDetailView {
+    pub id: Uuid,
+    /// UCI, in order. The client replays these to rebuild the game for review.
+    pub moves: Vec<String>,
+    pub result: String,
+    pub termination: String,
+}
+
+async fn game_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<GameDetailView>, ApiError> {
+    caller(&state, &headers)?;
+    let (moves, result, termination) = store::game_moves(&state.db, id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no_such_game", "unknown game"))?;
+    Ok(Json(GameDetailView {
+        id,
+        moves,
+        result,
+        termination,
+    }))
 }

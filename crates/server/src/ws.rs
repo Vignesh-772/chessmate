@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::api::AppState;
 use crate::config::{self, Gate, Platform};
 use crate::game::hub::{Event, Hub, Outbound, now_ms};
-use crate::game::room::Colour;
+use crate::game::room::{Colour, describe};
 use crate::store;
 
 /// Application close codes, so the client can tell "update me" from "sign in
@@ -105,6 +105,20 @@ enum Wire {
     OpponentReconnected {
         game_id: Uuid,
     },
+    /// Sent to each player after a rated game has been settled.
+    ///
+    /// Separate from `GameOver` on purpose: the result is known the instant the
+    /// game ends, but the rating is not known until it has been written. Making
+    /// game-over wait on a database round trip would put a write on the path of
+    /// every checkmate, and a failed write would mean nobody is ever told they
+    /// lost.
+    RatingUpdate {
+        game_id: Uuid,
+        speed: &'static str,
+        rating: i32,
+        delta: i32,
+        provisional: bool,
+    },
     Pong,
 }
 
@@ -190,26 +204,6 @@ fn to_wire(event: Event) -> Wire {
             grace_seconds,
         },
         Event::OpponentReconnected { game_id } => Wire::OpponentReconnected { game_id },
-    }
-}
-
-fn describe(result: crate::game::room::GameResult) -> (&'static str, &'static str) {
-    use crate::game::room::{GameResult, Termination};
-    let reason = |t: Termination| match t {
-        Termination::Checkmate => "checkmate",
-        Termination::Resignation => "resignation",
-        Termination::Timeout => "timeout",
-        Termination::Stalemate => "stalemate",
-        Termination::InsufficientMaterial => "insufficient_material",
-        Termination::Agreement => "agreement",
-        Termination::Abandoned => "abandoned",
-        Termination::SeventyFiveMoveRule => "seventy_five_move_rule",
-        Termination::FivefoldRepetition => "fivefold_repetition",
-    };
-    match result {
-        GameResult::WhiteWins(t) => ("white_wins", reason(t)),
-        GameResult::BlackWins(t) => ("black_wins", reason(t)),
-        GameResult::Draw(t) => ("draw", reason(t)),
     }
 }
 
@@ -340,6 +334,7 @@ async fn serve(socket: WebSocket, state: AppState, player: Uuid) {
             }
             let outbound = handle(&state, player, inbound).await;
             state.live.connections.deliver(outbound).await;
+            settle_finished(&state).await;
         }
     }
 
@@ -347,6 +342,76 @@ async fn serve(socket: WebSocket, state: AppState, player: Uuid) {
     state.live.connections.remove(player).await;
     let notices = state.live.hub.lock().await.disconnected(player, now_ms());
     state.live.connections.deliver(notices).await;
+    settle_finished(&state).await;
+}
+
+/// Runs the hub's timed duties: flagging, abandonment and queue fallbacks.
+///
+/// Every one of these was implemented and unit-tested but never called, which
+/// is a quiet and nasty failure mode: the server looks healthy, games are
+/// played, and nobody ever loses on time or gets released from a game their
+/// opponent walked away from. Nothing in a request path can do this job --
+/// a clock running out is precisely the case where no message arrives.
+///
+/// One second is the coarsest tick that still flags fairly; a player whose
+/// clock hits zero should not get an extra move because the sweep was slow.
+pub fn spawn_caretaker(state: AppState) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            let now = now_ms();
+            let due = {
+                let mut hub = state.live.hub.lock().await;
+                let mut due = hub.sweep_clocks(now);
+                due.extend(hub.sweep_abandoned(now));
+                due.extend(hub.stale_queues(now));
+                due
+            };
+            if !due.is_empty() {
+                state.live.connections.deliver(due).await;
+            }
+            settle_finished(&state).await;
+        }
+    });
+}
+
+/// Archives and rates every game that has ended since the last call.
+///
+/// Runs after the outbound messages have gone out, never while the hub lock is
+/// held: rating one game must not be able to stall every other game on the
+/// server. A failed write is logged and dropped rather than retried -- the
+/// players have their result, and a rating that is one game stale is a smaller
+/// problem than a queue of retries backing up behind a broken database.
+async fn settle_finished(state: &AppState) {
+    let finished = state.live.hub.lock().await.take_finished();
+    for game in finished {
+        let speed = crate::rating::speed(&game.time_control);
+        match store::settle_game(&state.db, &game, true).await {
+            Ok(settlement) => {
+                for change in [settlement.white, settlement.black] {
+                    state
+                        .live
+                        .connections
+                        .send(
+                            change.user_id,
+                            Wire::RatingUpdate {
+                                game_id: game.game_id,
+                                speed,
+                                rating: change.after.round() as i32,
+                                delta: change.delta().round() as i32,
+                                provisional: change.provisional,
+                            },
+                        )
+                        .await;
+                }
+            }
+            Err(error) => {
+                tracing::error!(%error, game_id = %game.game_id, "could not settle game");
+            }
+        }
+    }
 }
 
 async fn handle(state: &AppState, player: Uuid, inbound: Inbound) -> Vec<Outbound> {
@@ -354,25 +419,32 @@ async fn handle(state: &AppState, player: Uuid, inbound: Inbound) -> Vec<Outboun
 
     // Looked up before taking the hub lock: a database round trip is not
     // something to hold a global mutex across.
-    let avoid = if matches!(inbound, Inbound::QueueJoin { .. }) {
-        store::unmatchable(&state.db, player)
-            .await
-            .unwrap_or_default()
+    let (avoid, rating) = if let Inbound::QueueJoin { ref time_control } = inbound {
+        let speed = crate::rating::speed(time_control);
+        (
+            store::unmatchable(&state.db, player)
+                .await
+                .unwrap_or_default(),
+            // A lookup failure must not stop somebody playing; the provisional
+            // default just means this one game is matched a little more loosely.
+            store::rating_in(&state.db, player, speed)
+                .await
+                .map(|r| r.rating)
+                .unwrap_or(1500.0),
+        )
     } else {
-        Vec::new()
+        (Vec::new(), 1500.0)
     };
 
     let mut hub = state.live.hub.lock().await;
     match inbound {
         Inbound::QueueJoin { time_control } => {
-            // Rating lookup belongs here once ratings are persisted per player;
-            // until then everybody queues at the provisional default.
             // Colour is a coin flip, not a function of the clock: deriving it
             // from the timestamp would make it predictable, and predictable
             // colours are worth a few rating points to anyone who notices.
             hub.queue_avoiding(
                 player,
-                1500.0,
+                rating,
                 &time_control,
                 now,
                 rand::random::<bool>(),

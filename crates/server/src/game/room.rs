@@ -67,6 +67,31 @@ pub struct Applied {
     pub result: Option<GameResult>,
 }
 
+/// The wire and database spelling of a result: ("white_wins", "checkmate").
+///
+/// Lives beside `GameResult` rather than in the socket layer because the
+/// archive stores the same strings, and two independent stringifiers would
+/// drift the moment a termination is added.
+#[must_use]
+pub fn describe(result: GameResult) -> (&'static str, &'static str) {
+    let reason = |t: Termination| match t {
+        Termination::Checkmate => "checkmate",
+        Termination::Resignation => "resignation",
+        Termination::Timeout => "timeout",
+        Termination::Stalemate => "stalemate",
+        Termination::InsufficientMaterial => "insufficient_material",
+        Termination::Agreement => "agreement",
+        Termination::Abandoned => "abandoned",
+        Termination::SeventyFiveMoveRule => "seventy_five_move_rule",
+        Termination::FivefoldRepetition => "fivefold_repetition",
+    };
+    match result {
+        GameResult::WhiteWins(t) => ("white_wins", reason(t)),
+        GameResult::BlackWins(t) => ("black_wins", reason(t)),
+        GameResult::Draw(t) => ("draw", reason(t)),
+    }
+}
+
 /// Parses `"3+2"` into milliseconds of initial time and increment.
 ///
 /// # Errors
@@ -91,6 +116,7 @@ pub struct GameRoom {
     game: Game,
     clock: Clock,
     result: Option<GameResult>,
+    started_at_ms: u64,
 }
 
 impl GameRoom {
@@ -113,12 +139,19 @@ impl GameRoom {
             game: Game::new(),
             clock: Clock::new(initial, increment, started_at_ms),
             result: None,
+            started_at_ms,
         })
     }
 
     #[must_use]
     pub fn result(&self) -> Option<GameResult> {
         self.result
+    }
+
+    /// When the clock started, for the archived game record.
+    #[must_use]
+    pub fn started_at_ms(&self) -> u64 {
+        self.started_at_ms
     }
 
     #[must_use]

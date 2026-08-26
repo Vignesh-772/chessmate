@@ -12,6 +12,28 @@ use uuid::Uuid;
 use super::matchmaker::Matchmaker;
 use super::room::{Applied, Colour, GameResult, GameRoom, Rejection};
 
+/// Everything needed to archive and rate a game that has just ended.
+///
+/// The hub produces these and the caller writes them. Keeping the database out
+/// of here is what lets the whole matchmaking-to-checkmate flow be tested
+/// without a connection, and it means a slow write can never stall the game
+/// loop: the players have already been told the result by the time this is
+/// drained.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FinishedGame {
+    pub game_id: Uuid,
+    pub white: Uuid,
+    pub black: Uuid,
+    pub time_control: String,
+    pub result: GameResult,
+    /// Moves in UCI, which is what a client needs to replay the game for review.
+    pub moves: Vec<String>,
+    pub final_fen: String,
+    /// When the clock started. The end time is stamped by whoever persists
+    /// this, so the hub keeps its rule of never reading the wall clock.
+    pub started_at_ms: u64,
+}
+
 /// Something to send to one player.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outbound {
@@ -82,6 +104,8 @@ pub struct Hub {
     playing: HashMap<Uuid, Uuid>,
     disconnected_at_ms: HashMap<Uuid, u64>,
     matchmaker: Matchmaker,
+    /// Games that ended since the last drain, waiting to be archived and rated.
+    finished: Vec<FinishedGame>,
 }
 
 impl Hub {
@@ -98,6 +122,14 @@ impl Hub {
     #[must_use]
     pub fn room(&self, game_id: Uuid) -> Option<&GameRoom> {
         self.rooms.get(&game_id)
+    }
+
+    /// Takes the games that have ended since the last call, for the caller to
+    /// archive and rate. Draining rather than peeking is deliberate: a game
+    /// must be settled exactly once, and leaving it here until someone has
+    /// taken responsibility for it is how that is guaranteed.
+    pub fn take_finished(&mut self) -> Vec<FinishedGame> {
+        std::mem::take(&mut self.finished)
     }
 
     /// Queue for a game, pairing immediately if somebody suitable is waiting.
@@ -398,9 +430,23 @@ impl Hub {
         ]
     }
 
-    /// Tears a finished game down and tells both sides.
+    /// Tears a finished game down, records it for rating, and tells both sides.
     fn finish(&mut self, game_id: Uuid, result: GameResult, a: Uuid, b: Uuid) -> Vec<Outbound> {
-        self.rooms.remove(&game_id);
+        // White and black come from the room rather than from the caller's
+        // (player, opponent) pair, which is in whichever order the losing side
+        // happened to be. Getting this backwards would invert every rating.
+        if let Some(room) = self.rooms.remove(&game_id) {
+            self.finished.push(FinishedGame {
+                game_id,
+                white: room.white,
+                black: room.black,
+                time_control: room.time_control.clone(),
+                result,
+                moves: room.history().to_vec(),
+                final_fen: room.fen(),
+                started_at_ms: room.started_at_ms(),
+            });
+        }
         self.playing.remove(&a);
         self.playing.remove(&b);
         self.disconnected_at_ms.remove(&a);
@@ -662,6 +708,56 @@ mod tests {
         hub.queue(player(1), 1500.0, "3+2", 0, true);
         assert!(hub.stale_queues(30_000).is_empty());
         assert_eq!(hub.stale_queues(60_000).len(), 1);
+    }
+
+    #[test]
+    fn a_finished_game_records_white_and_black_the_right_way_round() {
+        // The bug this guards against inverts every rating on the server: the
+        // loser resigns, so `finish` is called with (loser, winner), and taking
+        // white from the first argument would credit the win to whoever lost.
+        let (mut hub, game_id) = paired();
+        let room = hub.room(game_id).unwrap();
+        let (white, black) = (room.white, room.black);
+
+        hub.resign(black, game_id);
+
+        let finished = hub.take_finished();
+        assert_eq!(finished.len(), 1);
+        assert_eq!(finished[0].white, white);
+        assert_eq!(finished[0].black, black);
+        assert_eq!(
+            finished[0].result,
+            GameResult::WhiteWins(Termination::Resignation)
+        );
+        assert_eq!(
+            rating_outcomes(finished[0].result).0,
+            crate::rating::Outcome::Win
+        );
+    }
+
+    #[test]
+    fn finished_games_are_drained_not_replayed() {
+        // A game settled twice would apply its rating change twice.
+        let (mut hub, game_id) = paired();
+        let white = hub.room(game_id).unwrap().white;
+        hub.resign(white, game_id);
+
+        assert_eq!(hub.take_finished().len(), 1);
+        assert!(hub.take_finished().is_empty());
+    }
+
+    #[test]
+    fn a_finished_game_carries_the_moves_that_were_played() {
+        let (mut hub, game_id) = paired();
+        let room = hub.room(game_id).unwrap();
+        let (white, black) = (room.white, room.black);
+        hub.play(white, game_id, "e2e4", 1, 1_000);
+        hub.play(black, game_id, "e7e5", 2, 2_000);
+        hub.resign(black, game_id);
+
+        let finished = hub.take_finished();
+        assert_eq!(finished[0].moves, vec!["e2e4", "e7e5"]);
+        assert!(finished[0].final_fen.contains("KQkq"));
     }
 
     #[test]

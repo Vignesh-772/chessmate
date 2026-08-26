@@ -56,6 +56,10 @@ async fn start() -> TestServer {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("{}", listener.local_addr().unwrap());
+    // The caretaker is part of the server, not an optional extra. Starting it
+    // here is what makes flagging and abandonment testable at all -- and a
+    // harness that skipped it is how they came to be unwired in production.
+    server::ws::spawn_caretaker(state.clone());
     tokio::spawn(async move {
         let _ = axum::serve(listener, router(state)).await;
     });
@@ -84,6 +88,19 @@ impl TestServer {
             let _ = admin.execute(statement).await;
         }
     }
+}
+
+/// A real user row. Anonymous UUIDs are fine for the socket, but a finished
+/// game is written against `users`, so a rated test needs accounts that exist.
+async fn account(server: &TestServer, name: &str) -> Uuid {
+    let id = Uuid::new_v4();
+    sqlx::query("insert into users (id, display_name, age_bracket) values ($1, $2, 'adult')")
+        .bind(id)
+        .bind(name)
+        .execute(&server.pool)
+        .await
+        .expect("create account");
+    id
 }
 
 type Socket =
@@ -325,6 +342,100 @@ async fn a_build_below_the_floor_cannot_reach_the_game_loop() {
         }
         other => panic!("expected a close frame, got {other:?}"),
     }
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_finished_game_is_archived_and_both_ratings_move() {
+    // The end-to-end proof that a result reaches the database. Glicko-2 was
+    // implemented and unit-tested long before anything called it, so a passing
+    // rating suite says nothing on its own about whether games get rated.
+    let server = start().await;
+    let white_or_black = account(&server, "Ada").await;
+    let other = account(&server, "Linus").await;
+
+    let mut a = connect(&server, white_or_black).await;
+    let mut b = connect(&server, other).await;
+    send(
+        &mut a,
+        serde_json::json!({"t": "queue_join", "time_control": "3+2"}),
+    )
+    .await;
+    send(
+        &mut b,
+        serde_json::json!({"t": "queue_join", "time_control": "3+2"}),
+    )
+    .await;
+
+    let a_match = expect_message(&mut a, "match_found").await;
+    expect_message(&mut b, "match_found").await;
+    let game_id = a_match["game_id"].as_str().unwrap().to_owned();
+
+    send(
+        &mut a,
+        serde_json::json!({"t": "resign", "game_id": game_id}),
+    )
+    .await;
+    expect_message(&mut a, "game_over").await;
+
+    // Both sides are told what their rating did, and the two must disagree:
+    // the resigner loses points and the opponent gains them.
+    let a_rating = expect_message(&mut a, "rating_update").await;
+    let b_rating = expect_message(&mut b, "rating_update").await;
+    assert_eq!(a_rating["speed"], "blitz", "3+2 is a blitz game");
+    assert!(
+        a_rating["delta"].as_i64().unwrap() < 0,
+        "the player who resigned must lose rating, got {a_rating}"
+    );
+    assert!(
+        b_rating["delta"].as_i64().unwrap() > 0,
+        "the player who was resigned to must gain rating, got {b_rating}"
+    );
+    assert_eq!(a_rating["provisional"], true, "one game is not a rating");
+
+    let (archived, result, ply): (i64, String, i32) =
+        sqlx::query_as("select count(*), max(result), max(ply_count) from games")
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+    assert_eq!(archived, 1, "the game must be in the archive");
+    assert_eq!(ply, 0, "nobody moved");
+    assert!(result == "white_wins" || result == "black_wins");
+
+    let rated: i64 =
+        sqlx::query_scalar("select count(*) from ratings where time_control = 'blitz'")
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+    assert_eq!(rated, 2, "both players must have a blitz rating");
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn running_out_of_time_ends_the_game_without_anybody_sending_anything() {
+    // Flagging cannot be driven by a request: the whole situation is that no
+    // request is coming. This test fails outright if the caretaker is not
+    // running, which is exactly how it stayed broken in production.
+    let server = start().await;
+    let mut a = connect(&server, account(&server, "Slowpoke").await).await;
+    let mut b = connect(&server, account(&server, "Waiting").await).await;
+
+    // The shortest control the parser accepts that still expires promptly.
+    for socket in [&mut a, &mut b] {
+        send(
+            socket,
+            serde_json::json!({"t": "queue_join", "time_control": "0+1"}),
+        )
+        .await;
+    }
+    expect_message(&mut a, "match_found").await;
+    expect_message(&mut b, "match_found").await;
+
+    // Neither player sends another byte.
+    let over = expect_message(&mut a, "game_over").await;
+    assert_eq!(over["reason"], "timeout");
 
     server.cleanup().await;
 }

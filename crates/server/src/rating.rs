@@ -347,3 +347,56 @@ mod tests {
         assert_eq!(Outcome::Loss.flip(), Outcome::Win);
     }
 }
+
+/// Which rating pool a time control belongs to.
+///
+/// Rating by exact time control ("5+0" separately from "5+3") looks tempting
+/// and is a trap: it shatters a player's games across a dozen pools, so every
+/// one of them stays provisional forever and none of the numbers mean anything.
+/// Four buckets, chosen on estimated game length rather than the base time, so
+/// that a heavily-incremented short game lands with the slower games it
+/// actually resembles.
+#[must_use]
+pub fn speed(time_control: &str) -> &'static str {
+    let Some((initial_ms, increment_ms)) = crate::game::room::parse_time_control(time_control)
+    else {
+        return "blitz";
+    };
+    // The conventional estimate: base plus the increment over a 40-move game.
+    let estimate_s = (initial_ms + 40 * increment_ms) / 1000;
+    match estimate_s {
+        0..=179 => "bullet",
+        180..=479 => "blitz",
+        480..=1499 => "rapid",
+        _ => "classical",
+    }
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::speed;
+
+    #[test]
+    fn buckets_by_estimated_length_not_base_time() {
+        assert_eq!(speed("1+0"), "bullet");
+        assert_eq!(speed("3+0"), "blitz");
+        assert_eq!(speed("5+0"), "blitz");
+        assert_eq!(speed("10+0"), "rapid");
+        assert_eq!(speed("30+0"), "classical");
+        // 2+10 is nominally a two-minute game and plays like a ten-minute one.
+        assert_eq!(speed("2+10"), "rapid");
+    }
+
+    #[test]
+    fn related_controls_share_a_pool() {
+        // The whole point: these must not be separate ratings.
+        assert_eq!(speed("5+0"), speed("5+3"));
+        assert_eq!(speed("3+0"), speed("3+2"));
+    }
+
+    #[test]
+    fn nonsense_falls_back_rather_than_panicking() {
+        assert_eq!(speed("not a time control"), "blitz");
+        assert_eq!(speed(""), "blitz");
+    }
+}

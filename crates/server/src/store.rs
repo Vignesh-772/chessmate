@@ -432,3 +432,320 @@ pub async fn distinct_reporters(
     .await?;
     Ok(count)
 }
+
+// ---- games and ratings --------------------------------------------------
+
+/// What one player's rating did as a result of a game.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RatingChange {
+    pub user_id: Uuid,
+    pub before: f64,
+    pub after: f64,
+    pub provisional: bool,
+}
+
+impl RatingChange {
+    #[must_use]
+    pub fn delta(self) -> f64 {
+        self.after - self.before
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Settlement {
+    pub white: RatingChange,
+    pub black: RatingChange,
+}
+
+/// Reads a player's rating in one pool, or the provisional default.
+///
+/// An absent row is not an error: everybody's first game is played against a
+/// rating that does not exist yet.
+pub async fn rating_in(
+    pool: &PgPool,
+    user_id: Uuid,
+    speed: &str,
+) -> Result<crate::rating::Rating, StoreError> {
+    let row: Option<(f64, f64, f64)> = sqlx::query_as(
+        "select rating, deviation, volatility from ratings \
+         where user_id = $1 and time_control = $2",
+    )
+    .bind(user_id)
+    .bind(speed)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map_or_else(
+        crate::rating::Rating::default,
+        |(rating, deviation, volatility)| crate::rating::Rating {
+            rating,
+            deviation,
+            volatility,
+        },
+    ))
+}
+
+/// Archives a finished game and applies the Glicko-2 update to both players.
+///
+/// The whole thing is one transaction: a game that is recorded but not rated,
+/// or rated but not recorded, is worse than one that failed outright, because
+/// nothing downstream can tell it happened.
+///
+/// # Errors
+/// If the database is unreachable or the write fails.
+pub async fn settle_game(
+    pool: &PgPool,
+    game: &crate::game::hub::FinishedGame,
+    rated: bool,
+) -> Result<Settlement, StoreError> {
+    use crate::game::hub::rating_outcomes;
+    use crate::game::room::describe;
+
+    let speed = crate::rating::speed(&game.time_control);
+    let (result, termination) = describe(game.result);
+
+    // Both ratings are read before either is written, and each update is fed
+    // the opponent's PRE-game rating. Updating white first and then rating
+    // black against white's new number would make the pair's rating change
+    // depend on the order they were processed in, which is not what Glicko-2
+    // says and would quietly leak points into or out of the pool.
+    let white_before = rating_in(pool, game.white, speed).await?;
+    let black_before = rating_in(pool, game.black, speed).await?;
+
+    let (white_outcome, black_outcome) = rating_outcomes(game.result);
+    let (white_after, black_after) = if rated {
+        (
+            crate::rating::update(white_before, &[(black_before, white_outcome)]),
+            crate::rating::update(black_before, &[(white_before, black_outcome)]),
+        )
+    } else {
+        (white_before, black_before)
+    };
+
+    let started_at =
+        DateTime::from_timestamp_millis(i64::try_from(game.started_at_ms).unwrap_or(i64::MAX))
+            .unwrap_or_else(Utc::now);
+
+    let mut tx = pool.begin().await?;
+
+    sqlx::query(
+        "insert into games (id, white_id, black_id, time_control, result, termination, \
+                            moves, ply_count, final_fen, rated, \
+                            white_rating_before, black_rating_before, \
+                            white_rating_after, black_rating_after, started_at) \
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) \
+         on conflict (id) do nothing",
+    )
+    .bind(game.game_id)
+    .bind(game.white)
+    .bind(game.black)
+    .bind(&game.time_control)
+    .bind(result)
+    .bind(termination)
+    .bind(game.moves.join(" "))
+    .bind(i32::try_from(game.moves.len()).unwrap_or(i32::MAX))
+    .bind(&game.final_fen)
+    .bind(rated)
+    .bind(white_before.rating.round() as i32)
+    .bind(black_before.rating.round() as i32)
+    .bind(white_after.rating.round() as i32)
+    .bind(black_after.rating.round() as i32)
+    .bind(started_at)
+    .execute(&mut *tx)
+    .await?;
+
+    if rated {
+        for (user_id, after) in [(game.white, white_after), (game.black, black_after)] {
+            sqlx::query(
+                "insert into ratings (user_id, time_control, rating, deviation, volatility, \
+                                      games_played, updated_at) \
+                 values ($1,$2,$3,$4,$5,1,now()) \
+                 on conflict (user_id, time_control) do update set \
+                     rating = excluded.rating, \
+                     deviation = excluded.deviation, \
+                     volatility = excluded.volatility, \
+                     games_played = ratings.games_played + 1, \
+                     updated_at = now()",
+            )
+            .bind(user_id)
+            .bind(speed)
+            .bind(after.rating)
+            .bind(after.deviation)
+            .bind(after.volatility)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
+    tx.commit().await?;
+
+    Ok(Settlement {
+        white: RatingChange {
+            user_id: game.white,
+            before: white_before.rating,
+            after: white_after.rating,
+            provisional: white_after.is_provisional(),
+        },
+        black: RatingChange {
+            user_id: game.black,
+            before: black_before.rating,
+            after: black_after.rating,
+            provisional: black_after.is_provisional(),
+        },
+    })
+}
+
+/// One pool's rating, as shown on a profile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RatingEntry {
+    pub speed: String,
+    pub rating: i32,
+    pub provisional: bool,
+    pub games_played: i32,
+}
+
+/// A row in the recent-games list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GameSummary {
+    pub id: Uuid,
+    pub opponent_id: Uuid,
+    pub opponent_name: String,
+    pub played_white: bool,
+    pub time_control: String,
+    /// From this player's point of view: "win" | "loss" | "draw".
+    pub outcome: String,
+    pub termination: String,
+    pub rating_delta: Option<i32>,
+    pub ply_count: i32,
+    pub finished_at: DateTime<Utc>,
+}
+
+pub async fn ratings_of(pool: &PgPool, user_id: Uuid) -> Result<Vec<RatingEntry>, StoreError> {
+    let rows: Vec<(String, f64, f64, i32)> = sqlx::query_as(
+        "select time_control, rating, deviation, games_played from ratings \
+         where user_id = $1 order by games_played desc",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(speed, rating, deviation, games_played)| RatingEntry {
+            speed,
+            rating: rating.round() as i32,
+            provisional: deviation > 110.0,
+            games_played,
+        })
+        .collect())
+}
+
+/// One row of the recent-games query, named so the eleven columns cannot be
+/// silently transposed the way a tuple of that width can be.
+#[derive(sqlx::FromRow)]
+struct GameSummaryRow {
+    id: Uuid,
+    opponent_id: Uuid,
+    opponent_name: String,
+    played_white: bool,
+    time_control: String,
+    result: String,
+    termination: String,
+    rating_before: Option<i32>,
+    rating_after: Option<i32>,
+    ply_count: i32,
+    finished_at: DateTime<Utc>,
+}
+
+/// This player's games, newest first.
+///
+/// Everything is flipped into the player's own point of view here rather than
+/// on the client: "you lost on time" is one fact, and working it out from
+/// `result = black_wins` plus `you were white` in three different clients is
+/// three chances to get it backwards.
+pub async fn recent_games(
+    pool: &PgPool,
+    user_id: Uuid,
+    limit: i64,
+) -> Result<Vec<GameSummary>, StoreError> {
+    let rows: Vec<GameSummaryRow> = sqlx::query_as(
+        "select g.id, \
+                case when g.white_id = $1 then g.black_id else g.white_id end as opponent_id, \
+                u.display_name as opponent_name, \
+                (g.white_id = $1) as played_white, \
+                g.time_control, g.result, g.termination, \
+                case when g.white_id = $1 then g.white_rating_before \
+                     else g.black_rating_before end as rating_before, \
+                case when g.white_id = $1 then g.white_rating_after \
+                     else g.black_rating_after end as rating_after, \
+                g.ply_count, g.finished_at \
+         from games g \
+         join users u on u.id = case when g.white_id = $1 then g.black_id else g.white_id end \
+         where g.white_id = $1 or g.black_id = $1 \
+         order by g.finished_at desc limit $2",
+    )
+    .bind(user_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let outcome = match (r.result.as_str(), r.played_white) {
+                ("draw", _) => "draw",
+                ("white_wins", true) | ("black_wins", false) => "win",
+                _ => "loss",
+            };
+            GameSummary {
+                id: r.id,
+                opponent_id: r.opponent_id,
+                opponent_name: r.opponent_name,
+                played_white: r.played_white,
+                time_control: r.time_control,
+                outcome: outcome.to_owned(),
+                termination: r.termination,
+                rating_delta: r.rating_before.zip(r.rating_after).map(|(b, a)| a - b),
+                ply_count: r.ply_count,
+                finished_at: r.finished_at,
+            }
+        })
+        .collect())
+}
+
+/// Win/draw/loss totals across every pool.
+pub async fn record_of(pool: &PgPool, user_id: Uuid) -> Result<(i64, i64, i64), StoreError> {
+    let row: (i64, i64, i64) = sqlx::query_as(
+        "select \
+           count(*) filter (where (white_id = $1 and result = 'white_wins') \
+                               or (black_id = $1 and result = 'black_wins')), \
+           count(*) filter (where result = 'draw'), \
+           count(*) filter (where (white_id = $1 and result = 'black_wins') \
+                               or (black_id = $1 and result = 'white_wins')) \
+         from games where white_id = $1 or black_id = $1",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(row)
+}
+
+/// The moves of one game, for replay and review.
+pub async fn game_moves(
+    pool: &PgPool,
+    game_id: Uuid,
+) -> Result<Option<(Vec<String>, String, String)>, StoreError> {
+    let row: Option<(String, String, String)> =
+        sqlx::query_as("select moves, result, termination from games where id = $1")
+            .bind(game_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(|(moves, result, termination)| {
+        (
+            moves
+                .split_whitespace()
+                .map(std::borrow::ToOwned::to_owned)
+                .collect(),
+            result,
+            termination,
+        )
+    }))
+}
