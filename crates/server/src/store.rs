@@ -749,3 +749,531 @@ pub async fn game_moves(
         )
     }))
 }
+
+// ---- private rooms ------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Room {
+    pub id: Uuid,
+    pub code: String,
+    pub host_id: Uuid,
+    pub host_name: String,
+    pub guest_id: Option<Uuid>,
+    pub time_control: String,
+    pub rated: bool,
+    pub status: String,
+}
+
+/// How long an unclaimed invitation stays valid.
+///
+/// Long enough to send someone a code and have them open the app; short enough
+/// that the pool of live codes stays small, which is what keeps them short.
+const ROOM_TTL_MINUTES: i64 = 30;
+
+/// Characters a room code is built from.
+///
+/// No `0`, `O`, `1`, `I` or `L`: these codes get read aloud and typed in by
+/// hand, and those five are where that goes wrong.
+const CODE_ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+
+fn new_code(rng: &mut impl rand::Rng) -> String {
+    (0..5)
+        .map(|_| CODE_ALPHABET[rng.random_range(0..CODE_ALPHABET.len())] as char)
+        .collect()
+}
+
+/// Opens a private room and returns its code.
+///
+/// Retries on collision rather than trusting to luck: with a five-character
+/// alphabet of 31 there is plenty of room, but "plenty" is not "none" and the
+/// failure mode is somebody joining a stranger's game.
+pub async fn create_room(
+    pool: &PgPool,
+    host: Uuid,
+    time_control: &str,
+    rated: bool,
+) -> Result<Room, StoreError> {
+    // A player may only host one open room; a second would strand the first.
+    sqlx::query("update rooms set status = 'cancelled' where host_id = $1 and status = 'open'")
+        .bind(host)
+        .execute(pool)
+        .await?;
+
+    let expires = Utc::now() + chrono::Duration::minutes(ROOM_TTL_MINUTES);
+    for _ in 0..8 {
+        let code = new_code(&mut rand::rng());
+        let id = Uuid::new_v4();
+        let result = sqlx::query(
+            "insert into rooms (id, code, host_id, time_control, rated, expires_at) \
+             values ($1,$2,$3,$4,$5,$6)",
+        )
+        .bind(id)
+        .bind(&code)
+        .bind(host)
+        .bind(time_control)
+        .bind(rated)
+        .bind(expires)
+        .execute(pool)
+        .await;
+
+        match result {
+            Ok(_) => {
+                let host_name = display_name(pool, host).await?;
+                return Ok(Room {
+                    id,
+                    code,
+                    host_id: host,
+                    host_name,
+                    guest_id: None,
+                    time_control: time_control.to_owned(),
+                    rated,
+                    status: "open".to_owned(),
+                });
+            }
+            // A unique violation means the code was taken; anything else is real.
+            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(StoreError::Corrupt(
+        "could not allocate a free room code".to_owned(),
+    ))
+}
+
+async fn display_name(pool: &PgPool, id: Uuid) -> Result<String, StoreError> {
+    let name: Option<(String,)> = sqlx::query_as("select display_name from users where id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(name.map_or_else(|| "Player".to_owned(), |(n,)| n))
+}
+
+/// Claims an open room for [guest], returning it if the code was good.
+///
+/// The update is the check: doing this as a select then an update lets two
+/// people claim the same room in the gap between them.
+pub async fn claim_room(
+    pool: &PgPool,
+    code: &str,
+    guest: Uuid,
+) -> Result<Option<Room>, StoreError> {
+    let row: Option<(Uuid, String, Uuid, String, bool)> = sqlx::query_as(
+        "update rooms set guest_id = $2, status = 'started' \
+         where upper(code) = upper($1) and status = 'open' and expires_at > now() \
+           and host_id <> $2 \
+         returning id, code, host_id, time_control, rated",
+    )
+    .bind(code)
+    .bind(guest)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some((id, code, host_id, time_control, rated)) = row else {
+        return Ok(None);
+    };
+    let host_name = display_name(pool, host_id).await?;
+    Ok(Some(Room {
+        id,
+        code,
+        host_id,
+        host_name,
+        guest_id: Some(guest),
+        time_control,
+        rated,
+        status: "started".to_owned(),
+    }))
+}
+
+pub async fn cancel_room(pool: &PgPool, id: Uuid, host: Uuid) -> Result<bool, StoreError> {
+    let done = sqlx::query(
+        "update rooms set status = 'cancelled' \
+         where id = $1 and host_id = $2 and status = 'open'",
+    )
+    .bind(id)
+    .bind(host)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Attaches the game that a claimed room produced.
+pub async fn room_started(pool: &PgPool, room: Uuid, game: Uuid) -> Result<(), StoreError> {
+    sqlx::query("update rooms set game_id = $2 where id = $1")
+        .bind(room)
+        .bind(game)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Marks rooms nobody claimed in time. Called from the caretaker.
+pub async fn expire_rooms(pool: &PgPool) -> Result<u64, StoreError> {
+    let done = sqlx::query(
+        "update rooms set status = 'expired' where status = 'open' and expires_at <= now()",
+    )
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected())
+}
+
+// ---- arena tournaments --------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tournament {
+    pub id: Uuid,
+    pub name: String,
+    pub time_control: String,
+    pub status: String,
+    pub starts_at: DateTime<Utc>,
+    pub duration_minutes: i32,
+    pub rated: bool,
+    pub players: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Standing {
+    pub user_id: Uuid,
+    pub display_name: String,
+    pub score: i32,
+    pub games_played: i32,
+    pub wins: i32,
+    pub draws: i32,
+    pub losses: i32,
+    pub streak: i32,
+}
+
+/// Arena scoring. Two for a win, one for a draw.
+///
+/// The streak bonus doubles a win once a player has three in a row, which is
+/// what stops an arena being decided purely by who played the most games: it
+/// rewards a run of good results over a grind.
+const WIN_POINTS: i32 = 2;
+const DRAW_POINTS: i32 = 1;
+const STREAK_THRESHOLD: i32 = 3;
+
+#[must_use]
+pub fn arena_points(outcome: crate::rating::Outcome, streak_before: i32) -> i32 {
+    let doubled = streak_before >= STREAK_THRESHOLD;
+    match outcome {
+        crate::rating::Outcome::Win => {
+            if doubled {
+                WIN_POINTS * 2
+            } else {
+                WIN_POINTS
+            }
+        }
+        crate::rating::Outcome::Draw => DRAW_POINTS,
+        crate::rating::Outcome::Loss => 0,
+    }
+}
+
+pub async fn create_tournament(
+    pool: &PgPool,
+    name: &str,
+    time_control: &str,
+    created_by: Uuid,
+    starts_at: DateTime<Utc>,
+    duration_minutes: i32,
+    rated: bool,
+) -> Result<Uuid, StoreError> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "insert into tournaments (id, name, time_control, created_by, starts_at, \
+                                  duration_minutes, rated) \
+         values ($1,$2,$3,$4,$5,$6,$7)",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(time_control)
+    .bind(created_by)
+    .bind(starts_at)
+    .bind(duration_minutes)
+    .bind(rated)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// One arena as the list query returns it.
+#[derive(sqlx::FromRow)]
+struct TournamentRow {
+    id: Uuid,
+    name: String,
+    time_control: String,
+    status: String,
+    starts_at: DateTime<Utc>,
+    duration_minutes: i32,
+    rated: bool,
+    players: i64,
+}
+
+/// Arenas worth showing: running now, or starting soon, or just finished.
+pub async fn tournaments(pool: &PgPool) -> Result<Vec<Tournament>, StoreError> {
+    let rows: Vec<TournamentRow> = sqlx::query_as(
+        "select t.id, t.name, t.time_control, t.status, t.starts_at, t.duration_minutes, \
+                t.rated, count(p.user_id) as players \
+         from tournaments t \
+         left join tournament_players p on p.tournament_id = t.id \
+         where t.status in ('scheduled', 'running') \
+            or (t.status = 'finished' and t.starts_at > now() - interval '1 day') \
+         group by t.id \
+         order by case t.status when 'running' then 0 when 'scheduled' then 1 else 2 end, \
+                  t.starts_at",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| Tournament {
+            id: r.id,
+            name: r.name,
+            time_control: r.time_control,
+            status: r.status,
+            starts_at: r.starts_at,
+            duration_minutes: r.duration_minutes,
+            rated: r.rated,
+            players: r.players,
+        })
+        .collect())
+}
+
+pub async fn tournament(pool: &PgPool, id: Uuid) -> Result<Option<Tournament>, StoreError> {
+    Ok(tournaments(pool).await?.into_iter().find(|t| t.id == id))
+}
+
+/// Adds a player to an arena. Joining twice is not an error.
+pub async fn join_tournament(pool: &PgPool, id: Uuid, user: Uuid) -> Result<bool, StoreError> {
+    let open: Option<(String,)> = sqlx::query_as("select status from tournaments where id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    // Joining a running arena late is allowed and is the point of the format.
+    match open.as_ref().map(|(s,)| s.as_str()) {
+        Some("scheduled" | "running") => {}
+        _ => return Ok(false),
+    }
+    sqlx::query(
+        "insert into tournament_players (tournament_id, user_id) values ($1,$2) \
+         on conflict do nothing",
+    )
+    .bind(id)
+    .bind(user)
+    .execute(pool)
+    .await?;
+    Ok(true)
+}
+
+pub async fn leave_tournament(pool: &PgPool, id: Uuid, user: Uuid) -> Result<(), StoreError> {
+    sqlx::query(
+        "delete from tournament_players where tournament_id = $1 and user_id = $2 \
+         and games_played = 0",
+    )
+    .bind(id)
+    .bind(user)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// One row of the standings query.
+#[derive(sqlx::FromRow)]
+struct StandingRow {
+    user_id: Uuid,
+    display_name: String,
+    score: i32,
+    games_played: i32,
+    wins: i32,
+    draws: i32,
+    losses: i32,
+    streak: i32,
+}
+
+pub async fn standings(pool: &PgPool, id: Uuid) -> Result<Vec<Standing>, StoreError> {
+    let rows: Vec<StandingRow> = sqlx::query_as(
+        "select p.user_id, u.display_name, p.score, p.games_played, \
+                p.wins, p.draws, p.losses, p.streak \
+         from tournament_players p join users u on u.id = p.user_id \
+         where p.tournament_id = $1 \
+         order by p.score desc, p.games_played asc, u.display_name asc",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| Standing {
+            user_id: r.user_id,
+            display_name: r.display_name,
+            score: r.score,
+            games_played: r.games_played,
+            wins: r.wins,
+            draws: r.draws,
+            losses: r.losses,
+            streak: r.streak,
+        })
+        .collect())
+}
+
+/// Players in a running arena who are free to be paired right now.
+///
+/// Ordered by score so the pairing loop puts leaders against leaders, which is
+/// what makes an arena's top board mean something.
+pub async fn arena_candidates(pool: &PgPool, id: Uuid) -> Result<Vec<Uuid>, StoreError> {
+    let rows: Vec<(Uuid,)> = sqlx::query_as(
+        "select user_id from tournament_players \
+         where tournament_id = $1 and not playing order by score desc, games_played asc",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
+pub async fn set_playing(
+    pool: &PgPool,
+    id: Uuid,
+    players: &[Uuid],
+    playing: bool,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "update tournament_players set playing = $3 \
+         where tournament_id = $1 and user_id = any($2)",
+    )
+    .bind(id)
+    .bind(players)
+    .bind(playing)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Applies one finished arena game to the standings.
+pub async fn score_arena_game(
+    pool: &PgPool,
+    tournament_id: Uuid,
+    game: &crate::game::hub::FinishedGame,
+) -> Result<(), StoreError> {
+    use crate::rating::Outcome;
+    let (white_outcome, black_outcome) = crate::game::hub::rating_outcomes(game.result);
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("insert into tournament_games (tournament_id, game_id) values ($1,$2) on conflict do nothing")
+        .bind(tournament_id)
+        .bind(game.game_id)
+        .execute(&mut *tx)
+        .await?;
+
+    for (user, outcome) in [(game.white, white_outcome), (game.black, black_outcome)] {
+        // The streak as it stood BEFORE this game decides whether the win is
+        // doubled, so the bonus rewards the run that led here rather than the
+        // game that started it.
+        let streak_before: i32 = sqlx::query_scalar(
+            "select streak from tournament_players where tournament_id = $1 and user_id = $2",
+        )
+        .bind(tournament_id)
+        .bind(user)
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or(0);
+
+        let points = arena_points(outcome, streak_before);
+        let streak_after = if outcome == Outcome::Win {
+            streak_before + 1
+        } else {
+            0
+        };
+
+        sqlx::query(
+            "update tournament_players set \
+                 score = score + $3, games_played = games_played + 1, \
+                 wins = wins + $4, draws = draws + $5, losses = losses + $6, \
+                 streak = $7, playing = false \
+             where tournament_id = $1 and user_id = $2",
+        )
+        .bind(tournament_id)
+        .bind(user)
+        .bind(points)
+        .bind(i32::from(outcome == Outcome::Win))
+        .bind(i32::from(outcome == Outcome::Draw))
+        .bind(i32::from(outcome == Outcome::Loss))
+        .bind(streak_after)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Moves arenas between scheduled, running and finished. Called from the
+/// caretaker; returns the arenas that are running now.
+pub async fn advance_tournaments(pool: &PgPool) -> Result<Vec<Uuid>, StoreError> {
+    sqlx::query("update tournaments set status = 'running' where status = 'scheduled' and starts_at <= now()")
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "update tournaments set status = 'finished' where status = 'running' \
+         and starts_at + (duration_minutes || ' minutes')::interval <= now()",
+    )
+    .execute(pool)
+    .await?;
+    let rows: Vec<(Uuid,)> = sqlx::query_as("select id from tournaments where status = 'running'")
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
+#[cfg(test)]
+mod arena_tests {
+    use super::{CODE_ALPHABET, arena_points, new_code};
+    use crate::rating::Outcome;
+
+    #[test]
+    fn a_win_is_two_points_and_a_draw_is_one() {
+        assert_eq!(arena_points(Outcome::Win, 0), 2);
+        assert_eq!(arena_points(Outcome::Draw, 0), 1);
+        assert_eq!(arena_points(Outcome::Loss, 0), 0);
+    }
+
+    #[test]
+    fn a_streak_doubles_the_next_win_only() {
+        // Three wins already banked: the fourth is worth double.
+        assert_eq!(arena_points(Outcome::Win, 3), 4);
+        assert_eq!(
+            arena_points(Outcome::Win, 9),
+            4,
+            "the bonus does not compound"
+        );
+        // A draw on a streak is still one point. Doubling it would make
+        // stalling on a streak the best move available.
+        assert_eq!(arena_points(Outcome::Draw, 5), 1);
+        assert_eq!(arena_points(Outcome::Loss, 5), 0);
+    }
+
+    #[test]
+    fn two_wins_is_not_yet_a_streak() {
+        assert_eq!(arena_points(Outcome::Win, 2), 2);
+    }
+
+    #[test]
+    fn room_codes_avoid_characters_people_misread() {
+        // These get read aloud and typed by hand. O/0 and I/1/L are where that
+        // goes wrong, so they are not in the alphabet at all.
+        for bad in b"01OIL" {
+            assert!(
+                !CODE_ALPHABET.contains(bad),
+                "{} must not be in a room code",
+                *bad as char
+            );
+        }
+    }
+
+    #[test]
+    fn room_codes_are_five_characters_from_the_alphabet() {
+        let mut rng = rand::rng();
+        for _ in 0..200 {
+            let code = new_code(&mut rng);
+            assert_eq!(code.chars().count(), 5);
+            assert!(code.bytes().all(|b| CODE_ALPHABET.contains(&b)), "{code}");
+        }
+    }
+}

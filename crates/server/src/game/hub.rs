@@ -32,6 +32,8 @@ pub struct FinishedGame {
     /// When the clock started. The end time is stamped by whoever persists
     /// this, so the hub keeps its rule of never reading the wall clock.
     pub started_at_ms: u64,
+    /// How this game should be recorded: rated or not, arena or not.
+    pub meta: GameMeta,
 }
 
 /// Something to send to one player.
@@ -106,6 +108,46 @@ pub struct Hub {
     matchmaker: Matchmaker,
     /// Games that ended since the last drain, waiting to be archived and rated.
     finished: Vec<FinishedGame>,
+    /// Anything about a game that the rules do not care about but the archive
+    /// does. Absent means the ordinary case: a rated ladder game.
+    meta: HashMap<Uuid, GameMeta>,
+}
+
+/// How a game should be recorded, as distinct from how it is played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GameMeta {
+    /// Set when the game was an arena pairing, so the result can be scored.
+    pub tournament: Option<Uuid>,
+    /// Private games between friends are unrated by default: a code you hand
+    /// to someone is exactly the shape of a rating farm.
+    pub rated: bool,
+}
+
+impl GameMeta {
+    /// The ordinary ladder game: rated, not part of anything.
+    #[must_use]
+    pub fn ranked() -> Self {
+        Self {
+            tournament: None,
+            rated: true,
+        }
+    }
+
+    #[must_use]
+    pub fn arena(tournament: Uuid) -> Self {
+        Self {
+            tournament: Some(tournament),
+            rated: true,
+        }
+    }
+
+    #[must_use]
+    pub fn friendly(rated: bool) -> Self {
+        Self {
+            tournament: None,
+            rated,
+        }
+    }
 }
 
 impl Hub {
@@ -166,49 +208,84 @@ impl Hub {
             return Vec::new();
         };
 
-        let game_id = Uuid::new_v4();
-        let Ok(room) = GameRoom::new(
-            game_id,
+        self.start_game(
             pairing.white,
             pairing.black,
             &pairing.time_control,
             now_ms,
-        ) else {
+            GameMeta::ranked(),
+        )
+    }
+
+    /// Starts a game between two specific players, bypassing the queue.
+    ///
+    /// This is how a private room and an arena pairing both begin. It is the
+    /// same code path as matchmaking on purpose: a game started any other way
+    /// would be one the resume, flag and abandonment logic has never seen.
+    ///
+    /// Returns nothing if either player is already in a game, so a stale
+    /// invitation cannot pull somebody out of a game they are playing.
+    pub fn start_game(
+        &mut self,
+        white: Uuid,
+        black: Uuid,
+        time_control: &str,
+        now_ms: u64,
+        meta: GameMeta,
+    ) -> Vec<Outbound> {
+        if white == black || self.playing.contains_key(&white) || self.playing.contains_key(&black)
+        {
+            return Vec::new();
+        }
+
+        let game_id = Uuid::new_v4();
+        let Ok(room) = GameRoom::new(game_id, white, black, time_control, now_ms) else {
             // An unrecognised time control should never reach here; if it does,
             // dropping the pairing is better than panicking a live server.
             return Vec::new();
         };
 
+        // Neither player can still be queued for something else.
+        self.matchmaker.leave(white);
+        self.matchmaker.leave(black);
+
         let white_ms = room.remaining_ms(Colour::White, now_ms);
         let black_ms = room.remaining_ms(Colour::Black, now_ms);
-        self.playing.insert(pairing.white, game_id);
-        self.playing.insert(pairing.black, game_id);
+        self.playing.insert(white, game_id);
+        self.playing.insert(black, game_id);
         self.rooms.insert(game_id, room);
+        self.meta.insert(game_id, meta);
 
         vec![
             Outbound {
-                to: pairing.white,
+                to: white,
                 message: Event::MatchFound {
                     game_id,
                     your_colour: Colour::White,
-                    opponent: pairing.black,
-                    time_control: pairing.time_control.clone(),
+                    opponent: black,
+                    time_control: time_control.to_owned(),
                     white_ms,
                     black_ms,
                 },
             },
             Outbound {
-                to: pairing.black,
+                to: black,
                 message: Event::MatchFound {
                     game_id,
                     your_colour: Colour::Black,
-                    opponent: pairing.white,
-                    time_control: pairing.time_control,
+                    opponent: white,
+                    time_control: time_control.to_owned(),
                     white_ms,
                     black_ms,
                 },
             },
         ]
+    }
+
+    /// True when this player is in a game right now.
+    #[must_use]
+    pub fn is_playing(&self, player: Uuid) -> bool {
+        self.playing.contains_key(&player)
     }
 
     pub fn leave_queue(&mut self, player: Uuid) {
@@ -445,6 +522,7 @@ impl Hub {
                 moves: room.history().to_vec(),
                 final_fen: room.fen(),
                 started_at_ms: room.started_at_ms(),
+                meta: self.meta.remove(&game_id).unwrap_or_else(GameMeta::ranked),
             });
         }
         self.playing.remove(&a);

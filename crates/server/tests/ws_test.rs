@@ -24,6 +24,10 @@ struct TestServer {
     jwt: Jwt,
     db_name: String,
     pool: PgPool,
+    /// Kept so REST calls can be made against the same live state the sockets
+    /// are attached to. A private room is created over HTTP and joined over
+    /// HTTP, but the game it starts arrives on a socket.
+    state: AppState,
 }
 
 async fn start() -> TestServer {
@@ -56,6 +60,7 @@ async fn start() -> TestServer {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("{}", listener.local_addr().unwrap());
+    let rest_state = state.clone();
     // The caretaker is part of the server, not an optional extra. Starting it
     // here is what makes flagging and abandonment testable at all -- and a
     // harness that skipped it is how they came to be unwired in production.
@@ -69,6 +74,7 @@ async fn start() -> TestServer {
         jwt,
         db_name,
         pool,
+        state: rest_state,
     }
 }
 
@@ -77,6 +83,38 @@ impl TestServer {
         self.jwt
             .issue_access(user, AgeBracket::Adult, false, Utc::now())
             .unwrap()
+    }
+
+    /// A JSON request against the same state the sockets are using.
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        token: &str,
+        body: serde_json::Value,
+    ) -> (axum::http::StatusCode, serde_json::Value) {
+        use http_body_util::BodyExt as _;
+        use tower::ServiceExt as _;
+
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let response = router(self.state.clone())
+            .oneshot(request)
+            .await
+            .expect("request");
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let json = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+        };
+        (status, json)
     }
 
     async fn cleanup(self) {
@@ -127,7 +165,11 @@ async fn send(socket: &mut Socket, message: serde_json::Value) {
 
 /// Reads until a message with the given `t`, or gives up.
 async fn expect_message(socket: &mut Socket, kind: &str) -> serde_json::Value {
-    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(5);
+    expect_message_within(socket, kind, 5).await
+}
+
+async fn expect_message_within(socket: &mut Socket, kind: &str, seconds: u64) -> serde_json::Value {
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(seconds);
     loop {
         let next = tokio::time::timeout_at(deadline, socket.next())
             .await
@@ -436,6 +478,266 @@ async fn running_out_of_time_ends_the_game_without_anybody_sending_anything() {
     // Neither player sends another byte.
     let over = expect_message(&mut a, "game_over").await;
     assert_eq!(over["reason"], "timeout");
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_private_room_pairs_the_two_people_who_share_the_code() {
+    let server = start().await;
+    let host = account(&server, "Host").await;
+    let guest = account(&server, "Guest").await;
+
+    // Both are online before the code is handed over; a room is a rendezvous,
+    // not an offline invitation.
+    let mut host_socket = connect(&server, host).await;
+    let mut guest_socket = connect(&server, guest).await;
+
+    let (status, room) = server
+        .request(
+            "POST",
+            "/v1/rooms",
+            &server.token_for(host),
+            serde_json::json!({"time_control": "5+0", "rated": false}),
+        )
+        .await;
+    assert_eq!(status, 200, "{room}");
+    let code = room["code"].as_str().unwrap().to_owned();
+    assert_eq!(code.len(), 5);
+
+    let (status, joined) = server
+        .request(
+            "POST",
+            "/v1/rooms/join",
+            &server.token_for(guest),
+            serde_json::json!({"code": code.to_lowercase()}),
+        )
+        .await;
+    assert_eq!(status, 200, "a code must be accepted in any case: {joined}");
+
+    // The game arrives on both sockets, exactly as a matchmade one would.
+    let host_match = expect_message(&mut host_socket, "match_found").await;
+    let guest_match = expect_message(&mut guest_socket, "match_found").await;
+    assert_eq!(host_match["game_id"], guest_match["game_id"]);
+    assert_eq!(host_match["time_control"], "5+0");
+    assert_ne!(
+        host_match["your_colour"], guest_match["your_colour"],
+        "one of each colour"
+    );
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_room_will_not_start_a_game_against_a_host_who_left() {
+    let server = start().await;
+    let host = account(&server, "Ghost").await;
+    let guest = account(&server, "Hopeful").await;
+
+    let host_socket = connect(&server, host).await;
+    let (_, room) = server
+        .request(
+            "POST",
+            "/v1/rooms",
+            &server.token_for(host),
+            serde_json::json!({"time_control": "5+0"}),
+        )
+        .await;
+    let code = room["code"].as_str().unwrap().to_owned();
+
+    // The host closes the app.
+    drop(host_socket);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    let (status, body) = server
+        .request(
+            "POST",
+            "/v1/rooms/join",
+            &server.token_for(guest),
+            serde_json::json!({"code": code}),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], "host_away");
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_used_code_cannot_be_claimed_twice() {
+    let server = start().await;
+    let host = account(&server, "Host").await;
+    let first = account(&server, "First").await;
+    let second = account(&server, "Second").await;
+
+    let _host_socket = connect(&server, host).await;
+    let mut _first_socket = connect(&server, first).await;
+
+    let (_, room) = server
+        .request(
+            "POST",
+            "/v1/rooms",
+            &server.token_for(host),
+            serde_json::json!({"time_control": "5+0"}),
+        )
+        .await;
+    let code = room["code"].as_str().unwrap().to_owned();
+
+    let (first_status, _) = server
+        .request(
+            "POST",
+            "/v1/rooms/join",
+            &server.token_for(first),
+            serde_json::json!({"code": code.clone()}),
+        )
+        .await;
+    assert_eq!(first_status, 200);
+
+    let (second_status, body) = server
+        .request(
+            "POST",
+            "/v1/rooms/join",
+            &server.token_for(second),
+            serde_json::json!({"code": code}),
+        )
+        .await;
+    assert_eq!(
+        second_status, 404,
+        "a claimed room must not admit a third person: {body}"
+    );
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn an_unrated_room_game_is_archived_but_moves_no_ratings() {
+    let server = start().await;
+    let host = account(&server, "Host").await;
+    let guest = account(&server, "Guest").await;
+    let mut host_socket = connect(&server, host).await;
+    let mut guest_socket = connect(&server, guest).await;
+
+    let (_, room) = server
+        .request(
+            "POST",
+            "/v1/rooms",
+            &server.token_for(host),
+            serde_json::json!({"time_control": "5+0", "rated": false}),
+        )
+        .await;
+    let (status, _) = server
+        .request(
+            "POST",
+            "/v1/rooms/join",
+            &server.token_for(guest),
+            serde_json::json!({"code": room["code"].as_str().unwrap()}),
+        )
+        .await;
+    assert_eq!(status, 200);
+
+    let found = expect_message(&mut host_socket, "match_found").await;
+    expect_message(&mut guest_socket, "match_found").await;
+    let game_id = found["game_id"].as_str().unwrap().to_owned();
+
+    send(
+        &mut host_socket,
+        serde_json::json!({"t": "resign", "game_id": game_id}),
+    )
+    .await;
+    expect_message(&mut host_socket, "game_over").await;
+
+    // Give the settle a moment; it runs after the outbound messages.
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+
+    let (archived, rated): (i64, bool) =
+        sqlx::query_as("select count(*), bool_or(rated) from games")
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+    assert_eq!(archived, 1, "a friendly game is still worth recording");
+    assert!(!rated, "it must not be marked rated");
+
+    let ratings: i64 = sqlx::query_scalar("select count(*) from ratings")
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+    assert_eq!(ratings, 0, "an unrated game must not create a rating");
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn an_arena_pairs_the_players_who_joined_it() {
+    // Nobody queues in an arena: joining is the whole action, and the server
+    // pairs you as soon as you are free. That loop is driven by the caretaker,
+    // so this also fails if the caretaker is not running.
+    let server = start().await;
+    let one = account(&server, "Arena One").await;
+    let two = account(&server, "Arena Two").await;
+    let mut one_socket = connect(&server, one).await;
+    let mut two_socket = connect(&server, two).await;
+
+    let (status, arena) = server
+        .request(
+            "POST",
+            "/v1/tournaments",
+            &server.token_for(one),
+            serde_json::json!({
+                "name": "Test Arena",
+                "time_control": "3+2",
+                "starts_in_minutes": 0,
+                "duration_minutes": 30
+            }),
+        )
+        .await;
+    assert_eq!(status, 200, "{arena}");
+    let id = arena["id"].as_str().unwrap().to_owned();
+    assert_eq!(arena["status"], "scheduled");
+
+    // The creator is entered automatically; the second player joins.
+    let (status, _) = server
+        .request(
+            "POST",
+            &format!("/v1/tournaments/{id}/join"),
+            &server.token_for(two),
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(status, 204);
+
+    // The caretaker starts the arena and pairs them without anyone asking.
+    let first = expect_message_within(&mut one_socket, "match_found", 15).await;
+    let second = expect_message_within(&mut two_socket, "match_found", 15).await;
+    assert_eq!(first["game_id"], second["game_id"]);
+    assert_eq!(first["time_control"], "3+2");
+
+    // Playing it through updates the standings.
+    let game_id = first["game_id"].as_str().unwrap().to_owned();
+    send(
+        &mut one_socket,
+        serde_json::json!({"t": "resign", "game_id": game_id}),
+    )
+    .await;
+    expect_message(&mut one_socket, "game_over").await;
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+
+    let (status, detail) = server
+        .request(
+            "GET",
+            &format!("/v1/tournaments/{id}"),
+            &server.token_for(one),
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(detail["status"], "running");
+    let standings = detail["standings"].as_array().unwrap();
+    assert_eq!(standings.len(), 2);
+    // Two points for the win, none for the resignation.
+    assert_eq!(standings[0]["score"], 2, "{detail}");
+    assert_eq!(standings[0]["wins"], 1);
+    assert_eq!(standings[1]["score"], 0);
+    assert_eq!(standings[1]["losses"], 1);
 
     server.cleanup().await;
 }

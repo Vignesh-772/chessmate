@@ -69,6 +69,16 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/profile/me", get(my_profile))
         .route("/v1/profile/{id}", get(profile))
         .route("/v1/games/{id}", get(game_detail))
+        .route("/v1/rooms", post(create_room))
+        .route("/v1/rooms/join", post(join_room))
+        .route("/v1/rooms/{id}", axum::routing::delete(cancel_room))
+        .route(
+            "/v1/tournaments",
+            get(list_tournaments).post(create_tournament),
+        )
+        .route("/v1/tournaments/{id}", get(tournament_detail))
+        .route("/v1/tournaments/{id}/join", post(join_tournament))
+        .route("/v1/tournaments/{id}/leave", post(leave_tournament))
         .route("/v1/ws", get(crate::ws::handler))
         .route("/v1/moderation/block", post(block))
         .route("/v1/moderation/report", post(report))
@@ -708,4 +718,325 @@ async fn game_detail(
         result,
         termination,
     }))
+}
+
+// ---- private rooms ------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct CreateRoom {
+    pub time_control: String,
+    /// Private games are unrated by default: a code you hand to a friend is
+    /// exactly the shape of a rating farm, and the safe default costs a
+    /// friendly game nothing.
+    #[serde(default)]
+    pub rated: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RoomView {
+    pub id: Uuid,
+    pub code: String,
+    pub host_id: Uuid,
+    pub host_name: String,
+    pub time_control: String,
+    pub rated: bool,
+    pub status: String,
+    /// True once both players are in and the game has been started for them.
+    pub started: bool,
+}
+
+impl RoomView {
+    fn from(room: store::Room, started: bool) -> Self {
+        Self {
+            id: room.id,
+            code: room.code,
+            host_id: room.host_id,
+            host_name: room.host_name,
+            time_control: room.time_control,
+            rated: room.rated,
+            status: room.status,
+            started,
+        }
+    }
+}
+
+async fn create_room(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateRoom>,
+) -> Result<Json<RoomView>, ApiError> {
+    let host = caller(&state, &headers)?;
+    if crate::game::room::parse_time_control(&body.time_control).is_none() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_time_control",
+            "that is not a time control",
+        ));
+    }
+    let room = store::create_room(&state.db, host, &body.time_control, body.rated).await?;
+    Ok(Json(RoomView::from(room, false)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct JoinRoom {
+    pub code: String,
+}
+
+async fn join_room(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<JoinRoom>,
+) -> Result<Json<RoomView>, ApiError> {
+    let guest = caller(&state, &headers)?;
+    let room = store::claim_room(&state.db, body.code.trim(), guest)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "no_such_room",
+                "that code is not open — check it, or ask for a new one",
+            )
+        })?;
+
+    if !state.live.connections.is_connected(room.host_id).await {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "host_away",
+            "whoever made this room is not online any more",
+        ));
+    }
+
+    // Colour is a coin flip, not host-takes-white: an invitation that always
+    // hands the sender the first move is an invitation worth declining.
+    let (white, black) = if rand::random::<bool>() {
+        (room.host_id, guest)
+    } else {
+        (guest, room.host_id)
+    };
+
+    let started = {
+        let mut hub = state.live.hub.lock().await;
+        hub.start_game(
+            white,
+            black,
+            &room.time_control,
+            crate::game::hub::now_ms(),
+            crate::game::hub::GameMeta::friendly(room.rated),
+        )
+    };
+    if started.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "already_playing",
+            "one of you is already in a game",
+        ));
+    }
+    if let Some(game_id) = started.first().and_then(|o| match &o.message {
+        crate::game::hub::Event::MatchFound { game_id, .. } => Some(*game_id),
+        _ => None,
+    }) {
+        // Best effort: the game is already running, and failing to note which
+        // room produced it is not a reason to refuse it.
+        let _ = store::room_started(&state.db, room.id, game_id).await;
+    }
+    state.live.connections.deliver(started).await;
+
+    Ok(Json(RoomView::from(room, true)))
+}
+
+async fn cancel_room(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    let host = caller(&state, &headers)?;
+    if store::cancel_room(&state.db, id, host).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "no_such_room",
+            "no open room of yours with that id",
+        ))
+    }
+}
+
+// ---- arena tournaments --------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct TournamentView {
+    pub id: Uuid,
+    pub name: String,
+    pub time_control: String,
+    pub status: String,
+    pub starts_at: String,
+    pub duration_minutes: i32,
+    pub rated: bool,
+    pub players: i64,
+}
+
+impl From<store::Tournament> for TournamentView {
+    fn from(t: store::Tournament) -> Self {
+        Self {
+            id: t.id,
+            name: t.name,
+            time_control: t.time_control,
+            status: t.status,
+            starts_at: t.starts_at.to_rfc3339(),
+            duration_minutes: t.duration_minutes,
+            rated: t.rated,
+            players: t.players,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct StandingView {
+    pub user_id: Uuid,
+    pub display_name: String,
+    pub score: i32,
+    pub games_played: i32,
+    pub wins: i32,
+    pub draws: i32,
+    pub losses: i32,
+    /// A player on a hot streak scores double for the next win. Shown so the
+    /// scoring is legible rather than mysterious.
+    pub on_streak: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TournamentDetail {
+    #[serde(flatten)]
+    pub tournament: TournamentView,
+    pub standings: Vec<StandingView>,
+    pub joined: bool,
+}
+
+async fn list_tournaments(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<TournamentView>>, ApiError> {
+    caller(&state, &headers)?;
+    let list = store::tournaments(&state.db).await?;
+    Ok(Json(list.into_iter().map(Into::into).collect()))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateTournament {
+    pub name: String,
+    pub time_control: String,
+    /// Minutes from now. Relative rather than absolute so a client with a wrong
+    /// clock cannot schedule an arena into last week.
+    #[serde(default)]
+    pub starts_in_minutes: i64,
+    #[serde(default = "default_duration")]
+    pub duration_minutes: i32,
+}
+
+fn default_duration() -> i32 {
+    60
+}
+
+async fn create_tournament(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateTournament>,
+) -> Result<Json<TournamentView>, ApiError> {
+    let creator = caller(&state, &headers)?;
+    let name = body.name.trim();
+    if name.is_empty() || name.chars().count() > 60 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_name",
+            "an arena needs a name of 60 characters or fewer",
+        ));
+    }
+    if crate::game::room::parse_time_control(&body.time_control).is_none() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_time_control",
+            "that is not a time control",
+        ));
+    }
+    let duration = body.duration_minutes.clamp(10, 24 * 60);
+    let starts_at = Utc::now() + chrono::Duration::minutes(body.starts_in_minutes.clamp(0, 10_080));
+
+    let id = store::create_tournament(
+        &state.db,
+        name,
+        &body.time_control,
+        creator,
+        starts_at,
+        duration,
+        true,
+    )
+    .await?;
+    // Whoever makes an arena is in it.
+    store::join_tournament(&state.db, id, creator).await?;
+
+    let created = store::tournament(&state.db, id).await?.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "not_created",
+            "the arena was not created",
+        )
+    })?;
+    Ok(Json(created.into()))
+}
+
+async fn tournament_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<TournamentDetail>, ApiError> {
+    let caller_id = caller(&state, &headers)?;
+    let tournament = store::tournament(&state.db, id).await?.ok_or_else(|| {
+        ApiError::new(StatusCode::NOT_FOUND, "no_such_tournament", "unknown arena")
+    })?;
+    let standings = store::standings(&state.db, id).await?;
+    let joined = standings.iter().any(|s| s.user_id == caller_id);
+    Ok(Json(TournamentDetail {
+        tournament: tournament.into(),
+        standings: standings
+            .into_iter()
+            .map(|s| StandingView {
+                user_id: s.user_id,
+                display_name: s.display_name,
+                score: s.score,
+                games_played: s.games_played,
+                wins: s.wins,
+                draws: s.draws,
+                losses: s.losses,
+                on_streak: s.streak >= 3,
+            })
+            .collect(),
+        joined,
+    }))
+}
+
+async fn join_tournament(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    let user = caller(&state, &headers)?;
+    if store::join_tournament(&state.db, id, user).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "not_open",
+            "that arena is not accepting players",
+        ))
+    }
+}
+
+async fn leave_tournament(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    let user = caller(&state, &headers)?;
+    store::leave_tournament(&state.db, id, user).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

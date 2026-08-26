@@ -77,3 +77,46 @@ SquareSet attackedSquares(Position pos, Side side) {
   }
   return covered;
 }
+
+/// Everything the review screen needs, rebuilt from a list of UCI moves.
+///
+/// The server archives games as UCI because that is unambiguous and compact.
+/// SAN and the position at each ply are derived rather than stored: they are a
+/// function of the moves, and storing a derived form is how the two get to
+/// disagree.
+class ReplayedGame {
+  const ReplayedGame({
+    required this.positions,
+    required this.moves,
+    required this.sans,
+  });
+
+  /// One longer than [moves]: the position before each move, plus the final one.
+  final List<Position> positions;
+  final List<NormalMove> moves;
+  final List<String> sans;
+}
+
+/// Replays [uciMoves] from the initial position.
+///
+/// Stops at the first move that will not play rather than throwing. A game
+/// that cannot be fully replayed is still worth showing up to the point where
+/// it stopped making sense, and an exception here would take out the whole
+/// profile screen over one bad row.
+ReplayedGame replayUci(Iterable<String> uciMoves) {
+  var position = Chess.initial as Position;
+  final positions = <Position>[position];
+  final moves = <NormalMove>[];
+  final sans = <String>[];
+
+  for (final uci in uciMoves) {
+    final move = NormalMove.fromUci(uci);
+    if (!position.isLegal(move)) break;
+    final (next, san) = position.makeSan(move);
+    positions.add(next);
+    moves.add(move);
+    sans.add(san);
+    position = next;
+  }
+  return ReplayedGame(positions: positions, moves: moves, sans: sans);
+}

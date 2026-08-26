@@ -1,0 +1,508 @@
+import 'package:dartchess/dartchess.dart';
+import 'package:flutter/material.dart';
+
+import '../../core/chess/moves.dart';
+import '../analysis/analysis_page.dart';
+import '../pieces/clay_piece.dart';
+import 'profile.dart';
+
+// The landing screen's palette. The profile is part of that shop window, not
+// a Material settings page.
+const _ground = Color(0xFF10201A);
+const _raised = Color(0xFF16291F);
+const _buff = Color(0xFFE8EBE3);
+const _muted = Color(0xFF8FA396);
+const _brass = Color(0xFFC9A227);
+const _hairline = Color(0xFF23392E);
+const _win = Color(0xFF4FA97B);
+const _loss = Color(0xFFC0563F);
+
+/// A player's record: ratings, results, and the games behind them.
+class ProfilePage extends StatefulWidget {
+  const ProfilePage({
+    super.key,
+    required this.client,
+    this.playerId,
+    this.title,
+  });
+
+  final ProfileClient client;
+
+  /// Null shows the signed-in player.
+  final String? playerId;
+  final String? title;
+
+  @override
+  State<ProfilePage> createState() => _ProfilePageState();
+}
+
+class _ProfilePageState extends State<ProfilePage> {
+  Profile? _profile;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final id = widget.playerId;
+    final profile =
+        id == null ? await widget.client.me() : await widget.client.of(id);
+    if (!mounted) return;
+    setState(() {
+      _profile = profile;
+      _loading = false;
+    });
+  }
+
+  /// Opens the review screen for a finished game.
+  ///
+  /// The moves are fetched on demand rather than with the profile: a list of
+  /// twenty games would otherwise carry a few thousand moves nobody has asked
+  /// to see.
+  Future<void> _review(GameSummary game) async {
+    final moves = await widget.client.gameMoves(game.id);
+    if (!mounted) return;
+    if (moves == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not load that game.')),
+      );
+      return;
+    }
+    final replayed = replayUci(moves);
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AnalysisPage(
+          positions: replayed.positions,
+          moves: replayed.moves,
+          sans: replayed.sans,
+          orientation: game.playedWhite ? Side.white : Side.black,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final profile = _profile;
+    return Scaffold(
+      backgroundColor: _ground,
+      appBar: AppBar(
+        backgroundColor: _ground,
+        foregroundColor: _buff,
+        elevation: 0,
+        title: Text(widget.title ?? 'Profile'),
+      ),
+      body: SafeArea(
+        top: false,
+        child: switch ((_loading, profile)) {
+          (true, _) => const Center(
+              child: CircularProgressIndicator(color: _brass),
+            ),
+          (false, null) => _Unavailable(onRetry: () {
+              setState(() => _loading = true);
+              _load();
+            }),
+          (false, final p!) => RefreshIndicator(
+              color: _brass,
+              backgroundColor: _raised,
+              onRefresh: _load,
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+                children: [
+                  _Identity(profile: p),
+                  const SizedBox(height: 24),
+                  _Ratings(ratings: p.ratings),
+                  const SizedBox(height: 22),
+                  _Record(profile: p),
+                  const SizedBox(height: 22),
+                  _Wallet(points: p.points, coins: p.coins),
+                  const SizedBox(height: 26),
+                  const _Eyebrow('Recent games'),
+                  const SizedBox(height: 8),
+                  if (p.recentGames.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 18),
+                      child: Text(
+                        'No games yet. Play someone online and they will '
+                        'appear here, rated and ready to review.',
+                        style: TextStyle(color: _muted, height: 1.4),
+                      ),
+                    )
+                  else
+                    for (final game in p.recentGames)
+                      _GameRow(game: game, onTap: () => _review(game)),
+                ],
+              ),
+            ),
+        },
+      ),
+    );
+  }
+}
+
+class _Unavailable extends StatelessWidget {
+  const _Unavailable({required this.onRetry});
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.cloud_off, color: _muted, size: 34),
+              const SizedBox(height: 14),
+              const Text(
+                'Could not reach the server',
+                style: TextStyle(
+                  color: _buff,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Your profile lives online. Everything you can play offline '
+                'still works.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: _muted, height: 1.4),
+              ),
+              const SizedBox(height: 18),
+              OutlinedButton(
+                onPressed: onRetry,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: _buff,
+                  side: const BorderSide(color: _hairline),
+                ),
+                child: const Text('Try again'),
+              ),
+            ],
+          ),
+        ),
+      );
+}
+
+class _Identity extends StatelessWidget {
+  const _Identity({required this.profile});
+  final Profile profile;
+
+  @override
+  Widget build(BuildContext context) {
+    final headline = profile.headline;
+    return Row(
+      children: [
+        // The player's own piece, from the same set the opponents are drawn
+        // from. Which piece is a function of their rating, so it changes as
+        // they improve.
+        PieceOnSquare(
+          role: pieceForLevel(_levelForRating(headline.rating)),
+          side: Side.white,
+          squareIsLight: false,
+          size: 78,
+        ),
+        const SizedBox(width: 16),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                profile.displayName,
+                style: const TextStyle(
+                  color: _buff,
+                  fontSize: 23,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.5,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                profile.isGuest
+                    ? 'Guest account'
+                    : '${profile.gamesPlayed} games played',
+                style: const TextStyle(color: _muted, fontSize: 13),
+              ),
+              if (profile.isGuest) ...[
+                const SizedBox(height: 6),
+                const Text(
+                  'Sign in to keep your rating on a new phone.',
+                  style: TextStyle(color: _brass, fontSize: 12.5),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// A rating maps onto the offline ladder so the profile piece means something.
+int _levelForRating(int rating) => switch (rating) {
+      < 800 => 1,
+      < 1100 => 2,
+      < 1350 => 3,
+      < 1600 => 4,
+      < 1850 => 5,
+      < 2100 => 6,
+      < 2350 => 7,
+      _ => 8,
+    };
+
+class _Ratings extends StatelessWidget {
+  const _Ratings({required this.ratings});
+  final List<RatingEntry> ratings;
+
+  @override
+  Widget build(BuildContext context) {
+    // Every pool is shown, played or not, so the shape of the screen does not
+    // change as somebody tries a new time control for the first time.
+    const pools = ['bullet', 'blitz', 'rapid', 'classical'];
+    final byPool = {for (final r in ratings) r.speed: r};
+
+    return Row(
+      children: [
+        for (final pool in pools) ...[
+          Expanded(
+            child: _RatingCard(
+              pool: pool,
+              entry: byPool[pool],
+            ),
+          ),
+          if (pool != pools.last) const SizedBox(width: 8),
+        ],
+      ],
+    );
+  }
+}
+
+class _RatingCard extends StatelessWidget {
+  const _RatingCard({required this.pool, required this.entry});
+  final String pool;
+  final RatingEntry? entry;
+
+  @override
+  Widget build(BuildContext context) {
+    final played = entry != null && entry!.gamesPlayed > 0;
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
+      decoration: BoxDecoration(
+        color: _raised,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: _hairline),
+      ),
+      child: Column(
+        children: [
+          Text(
+            pool[0].toUpperCase() + pool.substring(1),
+            style: const TextStyle(
+              color: _muted,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.9,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            played ? entry!.label : '—',
+            style: TextStyle(
+              color: played ? _buff : _muted.withValues(alpha: 0.45),
+              fontSize: 19,
+              fontWeight: FontWeight.w800,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Record extends StatelessWidget {
+  const _Record({required this.profile});
+  final Profile profile;
+
+  @override
+  Widget build(BuildContext context) {
+    final total = profile.gamesPlayed;
+    if (total == 0) return const SizedBox.shrink();
+
+    Widget segment(int count, Color colour) => Expanded(
+          flex: count == 0 ? 0 : count,
+          child: Container(height: 8, color: colour),
+        );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const _Eyebrow('Record'),
+        const SizedBox(height: 8),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: Row(
+            children: [
+              segment(profile.wins, _win),
+              segment(profile.draws, _muted),
+              segment(profile.losses, _loss),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          '${profile.wins} won  ·  ${profile.draws} drawn  ·  '
+          '${profile.losses} lost',
+          style: const TextStyle(
+            color: _muted,
+            fontSize: 12.5,
+            fontFeatures: [FontFeature.tabularFigures()],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _Wallet extends StatelessWidget {
+  const _Wallet({required this.points, required this.coins});
+  final int points;
+  final int coins;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: _hairline),
+        ),
+        child: Row(
+          children: [
+            _Wallet._item('Points', points),
+            const SizedBox(width: 24),
+            _Wallet._item('Coins', coins),
+            const Spacer(),
+            const Text(
+              'Coming soon',
+              style: TextStyle(
+                color: _muted,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.6,
+              ),
+            ),
+          ],
+        ),
+      );
+
+  static Widget _item(String label, int value) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label.toUpperCase(),
+            style: const TextStyle(
+              color: _muted,
+              fontSize: 9.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.1,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            '$value',
+            style: const TextStyle(
+              color: _buff,
+              fontSize: 17,
+              fontWeight: FontWeight.w800,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      );
+}
+
+class _GameRow extends StatelessWidget {
+  const _GameRow({required this.game, required this.onTap});
+  final GameSummary game;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colour = switch (game.outcome) {
+      'win' => _win,
+      'loss' => _loss,
+      _ => _muted,
+    };
+    final delta = game.ratingDelta;
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 4),
+        child: Row(
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(color: colour, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    game.opponentName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: _buff,
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${game.timeControl}  ·  ${game.terminationLabel}  ·  '
+                    '${game.moveCount} moves',
+                    style: const TextStyle(color: _muted, fontSize: 11.5),
+                  ),
+                ],
+              ),
+            ),
+            if (delta != null)
+              Text(
+                delta > 0 ? '+$delta' : '$delta',
+                style: TextStyle(
+                  color: delta > 0 ? _win : (delta < 0 ? _loss : _muted),
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            const SizedBox(width: 6),
+            const Icon(Icons.chevron_right, color: _muted, size: 18),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Eyebrow extends StatelessWidget {
+  const _Eyebrow(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Text(
+        text.toUpperCase(),
+        style: const TextStyle(
+          color: _muted,
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 1.6,
+        ),
+      );
+}

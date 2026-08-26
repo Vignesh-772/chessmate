@@ -226,7 +226,15 @@ impl Connections {
         }
     }
 
-    async fn deliver(&self, outbound: Vec<Outbound>) {
+    /// Whether this player has a live socket right now.
+    ///
+    /// A private room is only worth starting if the host is still there; the
+    /// alternative is a game that begins abandoned and ends sixty seconds later.
+    pub async fn is_connected(&self, player: Uuid) -> bool {
+        self.0.lock().await.contains_key(&player)
+    }
+
+    pub async fn deliver(&self, outbound: Vec<Outbound>) {
         let connections = self.0.lock().await;
         for message in outbound {
             if let Some(tx) = connections.get(&message.to) {
@@ -358,6 +366,7 @@ async fn serve(socket: WebSocket, state: AppState, player: Uuid) {
 pub fn spawn_caretaker(state: AppState) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
+        let mut tick: u64 = 0;
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
@@ -373,8 +382,79 @@ pub fn spawn_caretaker(state: AppState) {
                 state.live.connections.deliver(due).await;
             }
             settle_finished(&state).await;
+
+            // Arena work touches the database, so it runs on a slower beat than
+            // the clocks do. Three seconds is well inside the time it takes a
+            // player to notice they are between games.
+            tick = tick.wrapping_add(1);
+            if tick.is_multiple_of(3) {
+                run_arenas(&state).await;
+            }
         }
     });
+}
+
+/// Moves arenas through their lifecycle and pairs whoever is free.
+///
+/// Arena pairing is ordinary matchmaking over a smaller pool: players are
+/// listed by score, so leaders meet leaders and the top board means something.
+async fn run_arenas(state: &AppState) {
+    let _ = store::expire_rooms(&state.db).await;
+
+    let running = match store::advance_tournaments(&state.db).await {
+        Ok(running) => running,
+        Err(error) => {
+            tracing::warn!(%error, "could not advance tournaments");
+            return;
+        }
+    };
+
+    for tournament in running {
+        let Ok(candidates) = store::arena_candidates(&state.db, tournament).await else {
+            continue;
+        };
+
+        // Only players who are actually here. Somebody who joined an arena and
+        // closed the app must not be paired into a game they will lose on time.
+        let mut free = Vec::new();
+        for player in candidates {
+            if state.live.connections.is_connected(player).await
+                && !state.live.hub.lock().await.is_playing(player)
+            {
+                free.push(player);
+            }
+        }
+
+        for pair in free.chunks(2) {
+            let [a, b] = pair else { continue };
+            let (white, black) = if rand::random::<bool>() {
+                (*a, *b)
+            } else {
+                (*b, *a)
+            };
+            let time_control = match store::tournament(&state.db, tournament).await {
+                Ok(Some(t)) => t.time_control,
+                _ => continue,
+            };
+            let started = {
+                let mut hub = state.live.hub.lock().await;
+                hub.start_game(
+                    white,
+                    black,
+                    &time_control,
+                    now_ms(),
+                    crate::game::hub::GameMeta::arena(tournament),
+                )
+            };
+            if started.is_empty() {
+                continue;
+            }
+            // Marked as playing only once the game exists, so a failed start
+            // does not strand two players out of the pairing pool.
+            let _ = store::set_playing(&state.db, tournament, &[white, black], true).await;
+            state.live.connections.deliver(started).await;
+        }
+    }
 }
 
 /// Archives and rates every game that has ended since the last call.
@@ -388,8 +468,13 @@ async fn settle_finished(state: &AppState) {
     let finished = state.live.hub.lock().await.take_finished();
     for game in finished {
         let speed = crate::rating::speed(&game.time_control);
-        match store::settle_game(&state.db, &game, true).await {
+        match store::settle_game(&state.db, &game, game.meta.rated).await {
             Ok(settlement) => {
+                if let Some(tournament) = game.meta.tournament
+                    && let Err(error) = store::score_arena_game(&state.db, tournament, &game).await
+                {
+                    tracing::error!(%error, %tournament, "could not score arena game");
+                }
                 for change in [settlement.white, settlement.black] {
                     state
                         .live
