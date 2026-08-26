@@ -12,6 +12,8 @@ import '../puzzles/puzzle_page.dart';
 import 'dart:async';
 
 import '../../core/settings.dart';
+import '../tutorial/lesson.dart';
+import '../tutorial/tutorial_page.dart';
 import '../../core/storage/game_store.dart';
 import 'home_style.dart';
 import 'strength_ladder.dart';
@@ -47,6 +49,9 @@ class _OfflineTabState extends State<OfflineTab> {
 
   Future<void> _loadResumable() async {
     await GameStore.instance.load();
+    // Loaded here too so the tutorial chip can show progress on first paint
+    // rather than after somebody has already tapped past it.
+    await TutorialProgress.instance.load();
     if (!mounted) return;
     setState(() => _resumable = GameStore.instance.inProgress);
   }
@@ -83,6 +88,21 @@ class _OfflineTabState extends State<OfflineTab> {
     ).then((_) {
       if (mounted) _loadResumable();
     });
+  }
+
+  /// The course, opening at the first lesson not yet done.
+  Future<void> _openTutorial() async {
+    await TutorialProgress.instance.load();
+    if (!mounted) return;
+    final next = TutorialProgress.instance.next;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TutorialPage(
+          startAt: next == null ? 0 : course.indexOf(next),
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
   }
 
   Future<void> _openDaily() async {
@@ -257,6 +277,18 @@ class _OfflineTabState extends State<OfflineTab> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            const Eyebrow('Learn'),
+            const SizedBox(height: 10),
+            ChipButton(
+              label: TutorialProgress.instance.finished
+                  ? 'How to play  ·  done'
+                  : 'How to play'
+                      '${TutorialProgress.instance.completed > 0 ? '  ·  '
+                          '${TutorialProgress.instance.completed}'
+                          '/${course.length}' : ''}',
+              onTap: _openTutorial,
+            ),
+            const SizedBox(height: 24),
             const Eyebrow('Practise'),
             const SizedBox(height: 10),
             Wrap(
