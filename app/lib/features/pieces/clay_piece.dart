@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 
+import '../../core/settings.dart';
+
 /// Chess pieces drawn as shaded vector art rather than font glyphs.
 ///
 /// The board used Unicode chess characters, which the system font renders as
@@ -24,11 +26,16 @@ class ClayPiece extends StatelessWidget {
     required this.side,
     this.size = 64,
     this.shadow = true,
+    this.style,
   });
 
   final Role role;
   final Side side;
   final double size;
+
+  /// Null follows the player's preference. Passed explicitly only where the
+  /// style is the subject — the settings screen showing both.
+  final PieceStyle? style;
 
   /// The contact shadow beneath the base. Wanted on a pedestal, unwanted on a
   /// crowded board where sixteen of them would turn the squares muddy.
@@ -36,11 +43,17 @@ class ClayPiece extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final chosen = style ?? Settings.instance.pieceStyle;
     return SizedBox.square(
       dimension: size,
       child: CustomPaint(
-        painter: _ClayPainter(role: role, side: side, shadow: shadow),
-        isComplex: true,
+        painter: _ClayPainter(
+          role: role,
+          side: side,
+          shadow: shadow && chosen == PieceStyle.clay,
+          flat: chosen == PieceStyle.flat,
+        ),
+        isComplex: chosen == PieceStyle.clay,
         willChange: false,
       ),
     );
@@ -61,11 +74,25 @@ const _darkLow = Color(0xFF16211C);
 const _darkEdge = Color(0xFF0B120F);
 
 class _ClayPainter extends CustomPainter {
-  _ClayPainter({required this.role, required this.side, required this.shadow});
+  _ClayPainter({
+    required this.role,
+    required this.side,
+    required this.shadow,
+    this.flat = false,
+  });
 
   final Role role;
   final Side side;
   final bool shadow;
+
+  /// Flat silhouettes: one fill, one outline, no shading at all.
+  ///
+  /// Not a lesser version of the moulded set. Shading is what makes a piece
+  /// look like an object, and it is also what makes it slower to identify: at
+  /// forty pixels a flat shape reads in one glance where a lit one has to be
+  /// resolved first. Plenty of strong players prefer exactly this, which is
+  /// why it is a choice rather than a fallback.
+  final bool flat;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -78,6 +105,12 @@ class _ClayPainter extends CustomPainter {
     final high = light ? _lightHigh : _darkHigh;
     final low = light ? _lightLow : _darkLow;
     final edge = light ? _lightEdge : _darkEdge;
+
+    if (flat) {
+      _paintFlat(canvas, body, edge);
+      canvas.restore();
+      return;
+    }
 
     if (shadow) {
       // Contact shadow: an ellipse under the base, offset down-right because
@@ -142,9 +175,30 @@ class _ClayPainter extends CustomPainter {
     canvas.restore();
   }
 
+  /// One fill and one outline.
+  ///
+  /// The outline is heavier than the moulded set's because it is now the only
+  /// thing separating a dark piece from a dark square: with the gradient gone,
+  /// a thin edge lets the two merge.
+  void _paintFlat(Canvas canvas, Color body, Color edge) {
+    final path = _pathFor(role);
+    canvas.drawPath(path, Paint()..color = body);
+    canvas.drawPath(
+      path,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.4
+        ..strokeJoin = StrokeJoin.round
+        ..color = edge,
+    );
+  }
+
   @override
   bool shouldRepaint(_ClayPainter old) =>
-      old.role != role || old.side != side || old.shadow != shadow;
+      old.role != role ||
+      old.side != side ||
+      old.shadow != shadow ||
+      old.flat != flat;
 
   // ---- silhouettes ------------------------------------------------------
 
@@ -372,12 +426,16 @@ class PieceOnSquare extends StatelessWidget {
     required this.side,
     required this.squareIsLight,
     this.size = 168,
+    this.style,
   });
 
   final Role role;
   final Side side;
   final bool squareIsLight;
   final double size;
+
+  /// Null follows the player's preference.
+  final PieceStyle? style;
 
   @override
   Widget build(BuildContext context) {
@@ -414,7 +472,12 @@ class PieceOnSquare extends StatelessWidget {
           ),
           Padding(
             padding: EdgeInsets.only(bottom: size * 0.04),
-            child: ClayPiece(role: role, side: side, size: size * 0.72),
+            child: ClayPiece(
+              role: role,
+              side: side,
+              size: size * 0.72,
+              style: style,
+            ),
           ),
         ],
       ),
