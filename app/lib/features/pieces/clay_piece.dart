@@ -173,14 +173,14 @@ class _ClayPainter extends CustomPainter {
     final p = Path();
     _addFoot(p);
     // Stem, flaring into the foot.
-    p.moveTo(40, 80);
-    p.cubicTo(41, 68, 44, 62, 45, 56);
-    p.lineTo(55, 56);
-    p.cubicTo(56, 62, 59, 68, 60, 80);
+    p.moveTo(38, 80);
+    p.cubicTo(39, 68, 43, 62, 44, 56);
+    p.lineTo(56, 56);
+    p.cubicTo(57, 62, 61, 68, 62, 80);
     p.close();
     // Collar and head.
-    p.addOval(Rect.fromCenter(center: const Offset(50, 55), width: 30, height: 11));
-    p.addOval(Rect.fromCircle(center: const Offset(50, 38), radius: 15));
+    p.addOval(Rect.fromCenter(center: const Offset(50, 55), width: 32, height: 11));
+    p.addOval(Rect.fromCircle(center: const Offset(50, 37), radius: 16));
     return p;
   }
 
@@ -211,36 +211,42 @@ class _ClayPainter extends CustomPainter {
   Path _bishop() {
     final p = Path();
     _addFoot(p);
-    p.moveTo(40, 80);
-    p.cubicTo(41, 70, 44, 66, 45, 60);
-    p.lineTo(55, 60);
-    p.cubicTo(56, 66, 59, 70, 60, 80);
+    p.moveTo(38, 80);
+    p.cubicTo(39, 70, 43, 66, 44, 60);
+    p.lineTo(56, 60);
+    p.cubicTo(57, 66, 61, 70, 62, 80);
     p.close();
-    p.addOval(Rect.fromCenter(center: const Offset(50, 59), width: 32, height: 11));
-    // Mitre: a teardrop with the characteristic slit.
+    p.addOval(Rect.fromCenter(center: const Offset(50, 60), width: 30, height: 10));
+    // Mitre: wider than it is tall through the shoulders, which is what stops
+    // it reading as a thumb. The first version was a narrow teardrop and that
+    // is exactly what it looked like.
     final mitre = Path()
-      ..moveTo(50, 14)
-      ..cubicTo(63, 26, 68, 40, 65, 52)
-      ..cubicTo(60, 57, 40, 57, 35, 52)
-      ..cubicTo(32, 40, 37, 26, 50, 14)
+      ..moveTo(50, 15)
+      ..cubicTo(68, 26, 74, 42, 64, 51)
+      // Drawn in to a waist before the collar. Without that pinch the mitre
+      // runs straight into the collar and the whole piece reads as one hooded
+      // figure rather than a hat on a stem.
+      ..cubicTo(58, 55, 42, 55, 36, 51)
+      ..cubicTo(26, 42, 32, 26, 50, 15)
       ..close();
     p.addPath(mitre, Offset.zero);
     // The slit. A mitre without it is just a teardrop, and this is the one
-    // detail that separates a bishop from a pawn at a glance.
+    // detail that separates a bishop from a pawn at a glance -- so it has to
+    // be big enough to survive being drawn at forty pixels.
     final slit = Path()
       ..addRRect(RRect.fromRectAndRadius(
-        const Rect.fromLTWH(-3.2, -11, 6.4, 22),
-        const Radius.circular(3.2),
+        const Rect.fromLTWH(-4.0, -15, 8.0, 30),
+        const Radius.circular(4.0),
       ));
     p.addPath(
       slit.transform((Matrix4.identity()
             ..translateByDouble(56.0, 34.0, 0.0, 1.0)
-            ..rotateZ(0.5))
+            ..rotateZ(0.6))
           .storage),
       Offset.zero,
     );
     // Finial.
-    p.addOval(Rect.fromCircle(center: const Offset(50, 12), radius: 5));
+    p.addOval(Rect.fromCircle(center: const Offset(50, 11), radius: 6));
     p.fillType = PathFillType.evenOdd;
     return p;
   }
@@ -303,44 +309,45 @@ class _ClayPainter extends CustomPainter {
     _addFoot(p, top: 74);
     // A horse's head in profile, facing left.
     //
-    // Three things carry "horse" rather than "dog", and two earlier passes got
-    // them wrong: the bridge of the muzzle is LONG and nearly straight, the jaw
-    // is a deep mass sitting behind it, and the ears are close together and
-    // both point up. Splayed ears and a short blunt snout read as a wolf, which
-    // is exactly what the first two attempts produced.
+    // Three passes got this wrong and each produced a wolf. What separates the
+    // two is proportion, not detail: a horse's muzzle is LONG -- roughly half
+    // the head -- and runs in a near-straight diagonal from a small nose up to
+    // the brow. A short blunt snout with a heavy jaw under it is a canid, and
+    // that is what the earlier attempts drew. The ears are the other tell:
+    // small, close together and upright. Large splayed ears finish the wolf.
     final head = Path()
-      // Front of the neck, rising to the throat.
-      ..moveTo(41, 76)
-      ..cubicTo(38, 66, 36, 58, 37, 50)
-      // The jaw, jutting forward.
-      ..cubicTo(34, 47, 30, 45, 26, 44)
-      // Underside of the muzzle, running out to the nose.
-      ..cubicTo(20, 43, 14, 41, 11, 37)
-      // Nose: small and rounded, not a ball.
-      ..cubicTo(9, 34, 10, 30, 14, 29)
-      // The bridge — the long, near-straight line back to the brow.
-      ..cubicTo(19, 27, 24, 26, 28, 24)
-      ..cubicTo(32, 21, 34, 17, 37, 13)
-      ..cubicTo(39, 11, 42, 10, 44, 10)
-      // Two ears, close together, both upright.
-      ..lineTo(45, 2)
-      ..lineTo(51, 11)
-      ..lineTo(56, 4)
-      ..lineTo(60, 15)
-      // Mane down the back of the neck.
-      ..cubicTo(67, 21, 71, 32, 70, 44)
-      ..cubicTo(69, 56, 66, 68, 65, 76)
+      // Front of the neck, rising from the base to the throat.
+      ..moveTo(38, 78)
+      ..cubicTo(36, 68, 36, 60, 40, 54)
+      // Underside of the jaw, running forward and slightly down.
+      ..cubicTo(33, 55, 25, 57, 19, 57)
+      ..cubicTo(13, 57, 9, 54, 9, 49)
+      // The nose: small and rounded. Anything bulbous here reads as a snout.
+      ..cubicTo(9, 45, 12, 42, 16, 41)
+      // The bridge. This one long diagonal is what makes it a horse.
+      ..cubicTo(25, 35, 35, 28, 43, 21)
+      ..cubicTo(45, 19, 47, 17, 48, 14)
+      // Two small ears, close together and both upright.
+      ..lineTo(51, 4)
+      ..lineTo(57, 13)
+      ..lineTo(61, 5)
+      ..lineTo(65, 17)
+      // The crest, arching down the back of the neck.
+      ..cubicTo(71, 26, 74, 40, 73, 54)
+      ..cubicTo(72, 66, 70, 73, 68, 78)
       ..close();
     p.addPath(head, Offset.zero);
 
-    // Eye set high and well back — a low eye near the snout is the other thing
-    // that makes a horse look canine. Both are punched through so they read as
-    // recesses rather than marks painted on.
-    p.addOval(Rect.fromCircle(center: const Offset(36, 22), radius: 2.6));
-    p.addOval(Rect.fromCircle(center: const Offset(16, 33), radius: 2.0));
+    // Eye high on the skull and well back from the nose. A low eye near the
+    // snout is the last thing that makes a horse look like a dog. Both this
+    // and the nostril are punched through, so they read as recesses rather
+    // than marks painted on.
+    p.addOval(Rect.fromCircle(center: const Offset(43, 28), radius: 2.5));
+    p.addOval(Rect.fromCircle(center: const Offset(15, 47), radius: 1.7));
     p.fillType = PathFillType.evenOdd;
     return p;
   }
+
 }
 
 /// Which piece stands for each rung of the difficulty ladder.

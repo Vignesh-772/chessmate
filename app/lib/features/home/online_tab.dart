@@ -9,6 +9,8 @@ import '../account/sign_in.dart';
 import '../play_online/match_client.dart';
 import '../play_online/match_protocol.dart';
 import '../play_online/online_game_page.dart';
+import '../leaderboard/leaderboard.dart';
+import '../leaderboard/leaderboard_page.dart';
 import '../profile/profile.dart';
 import '../profile/profile_page.dart';
 import '../rooms/rooms.dart';
@@ -164,6 +166,21 @@ class _OnlineTabState extends State<OnlineTab> {
     if (mounted) unawaited(_refresh());
   }
 
+  Future<void> _openLeaderboard() async {
+    await _ensureConnected();
+    final token = widget.auth.accessToken;
+    if (!mounted || token == null) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => LeaderboardPage(
+          client: LeaderboardClient(baseUrl: _api, accessToken: token),
+          profiles: ProfileClient(baseUrl: _api, accessToken: token),
+          speed: _profile?.headline.speed ?? 'blitz',
+        ),
+      ),
+    );
+  }
+
   Future<void> _hostRoom() async {
     await _ensureConnected();
     final token = widget.auth.accessToken;
@@ -244,6 +261,13 @@ class _OnlineTabState extends State<OnlineTab> {
             profile: _profile,
             signedIn: widget.auth.isSignedIn,
             onTap: _openProfile,
+          ),
+          const SizedBox(height: 12),
+          _BigAction(
+            icon: Icons.leaderboard_outlined,
+            label: 'Leaderboard',
+            onTap: _openLeaderboard,
+            wide: true,
           ),
           const SizedBox(height: 26),
           const Eyebrow('Quick pair'),
@@ -413,38 +437,64 @@ class _BigAction extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onTap,
+    this.wide = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
 
+  /// A full-width row rather than a stacked tile, for an action that stands on
+  /// its own instead of sitting beside a sibling.
+  final bool wide;
+
   @override
   Widget build(BuildContext context) => InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(10),
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+          padding: EdgeInsets.symmetric(
+            vertical: wide ? 14 : 16,
+            horizontal: wide ? 16 : 12,
+          ),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(10),
             border: Border.all(color: hairline),
             color: const Color(0xFF1C3327),
           ),
-          child: Column(
-            children: [
-              Icon(icon, color: brass, size: 22),
-              const SizedBox(height: 8),
-              Text(
-                label,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: buff,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
+          child: wide
+              ? Row(
+                  children: [
+                    Icon(icon, color: brass, size: 20),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: const TextStyle(
+                          color: buff,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right, color: muted, size: 18),
+                  ],
+                )
+              : Column(
+                  children: [
+                    Icon(icon, color: brass, size: 22),
+                    const SizedBox(height: 8),
+                    Text(
+                      label,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: buff,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-            ],
-          ),
         ),
       );
 }

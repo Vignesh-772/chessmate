@@ -2,8 +2,8 @@ import 'dart:async';
 
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
+import '../../core/haptics.dart';
 import '../../core/settings.dart';
 import '../../core/sound.dart';
 import '../../core/chess/moves.dart';
@@ -317,15 +317,15 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
 
   void _feedback(String san) {
     if (san.contains('#')) {
-      HapticFeedback.heavyImpact();
+      Haptics.heavy();
     } else if (san.contains('+')) {
-      HapticFeedback.heavyImpact();
+      Haptics.heavy();
       Sounds.instance.play(Sfx.check);
     } else if (san.contains('x')) {
-      HapticFeedback.mediumImpact();
+      Haptics.medium();
       Sounds.instance.play(Sfx.capture);
     } else {
-      HapticFeedback.selectionClick();
+      Haptics.selection();
       Sounds.instance.play(Sfx.move);
     }
   }

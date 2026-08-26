@@ -9,6 +9,9 @@ import '../play_offline/hot_seat_page.dart';
 import '../play_offline/play_computer_page.dart';
 import '../puzzles/puzzle.dart';
 import '../puzzles/puzzle_page.dart';
+import 'dart:async';
+
+import '../../core/settings.dart';
 import '../../core/storage/game_store.dart';
 import 'home_style.dart';
 import 'strength_ladder.dart';
@@ -24,7 +27,10 @@ class OfflineTab extends StatefulWidget {
 
 class _OfflineTabState extends State<OfflineTab> {
   final _ladder = DifficultyLadder.defaults();
-  int _level = 3;
+
+  /// Opens on the level the player settled on last time, so somebody who has
+  /// found their rung does not have to find it again.
+  late int _level = Settings.instance.defaultLevel;
 
   /// Null means "let the computer decide", which is what most players want.
   Side? _preferredSide;
@@ -201,7 +207,12 @@ class _OfflineTabState extends State<OfflineTab> {
           child: StrengthLadder(
             count: _ladder.levels.length,
             selected: _level,
-            onSelect: (level) => setState(() => _level = level),
+            onSelect: (level) {
+              setState(() => _level = level);
+              // Remembered as soon as it is chosen: a level picked and then
+              // played is the level they want next time.
+              unawaited(Settings.instance.setDefaultLevel(level));
+            },
           ),
         ),
       ],

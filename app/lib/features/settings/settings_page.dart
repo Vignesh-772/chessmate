@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../core/settings.dart';
 import '../../core/theme.dart';
 import '../board/chess_board.dart';
+import '../engine/difficulty.dart';
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key});
@@ -38,12 +39,47 @@ class SettingsPage extends StatelessWidget {
               ),
             ),
             const Divider(height: 24),
-            const _SectionHeader('Play'),
+            const _SectionHeader('Pieces'),
+            RadioGroup<String>(
+              groupValue: settings.pieceStyle.name,
+              onChanged: (name) {
+                if (name != null) {
+                  settings.setPieceStyle(PieceStyle.byName(name));
+                }
+              },
+              child: Column(
+                children: [
+                  for (final style in PieceStyle.values)
+                    RadioListTile<String>(
+                      value: style.name,
+                      title: Text(style.label),
+                      subtitle: Text(style.description),
+                    ),
+                ],
+              ),
+            ),
+            const Divider(height: 24),
+            const _SectionHeader('Computer'),
+            _LevelSlider(
+              level: settings.defaultLevel,
+              onChanged: settings.setDefaultLevel,
+            ),
+            const Divider(height: 24),
+            const _SectionHeader('Feedback'),
             SwitchListTile(
               value: settings.sound,
               onChanged: settings.setSound,
               title: const Text('Sound'),
               subtitle: const Text('Moves, captures, check and game end'),
+            ),
+            SwitchListTile(
+              value: settings.haptics,
+              onChanged: settings.setHaptics,
+              title: const Text('Vibration'),
+              subtitle: const Text(
+                'Separate from sound, so a phone on silent can still tell you '
+                'that you took a piece.',
+              ),
             ),
             SwitchListTile(
               value: settings.threatsByDefault,
@@ -77,6 +113,50 @@ class SettingsPage extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// The rung the offline tab opens on.
+///
+/// A slider rather than a list of eight radio buttons: the levels are ordered
+/// and the choice is "a bit harder", not "this specific one".
+class _LevelSlider extends StatelessWidget {
+  const _LevelSlider({required this.level, required this.onChanged});
+
+  final int level;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final ladder = DifficultyLadder.defaults();
+    final chosen = ladder.byLevel(level);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Starting level: ${chosen.name}',
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          const SizedBox(height: 2),
+          Text(
+            '${chosen.description}  Around ${chosen.targetElo}.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+          ),
+          Slider(
+            value: level.toDouble(),
+            min: 1,
+            max: 8,
+            divisions: 7,
+            label: chosen.name,
+            onChanged: (v) => onChanged(v.round()),
+          ),
+        ],
       ),
     );
   }

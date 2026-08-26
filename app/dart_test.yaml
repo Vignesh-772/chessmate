@@ -1,0 +1,11 @@
+tags:
+  # Golden tests render real pixels, so they are sensitive to the Flutter
+  # version and the host's font stack. They are the only way to actually look
+  # at the piece art, which is why they exist -- but they are excluded from CI
+  # by tag so a Flutter upgrade cannot fail the build over antialiasing.
+  #
+  #   flutter test                      # everything, including goldens
+  #   flutter test --exclude-tags golden
+  #   flutter test --update-goldens     # after deliberately changing the art
+  golden:
+    description: Renders pixels; re-baseline with --update-goldens.

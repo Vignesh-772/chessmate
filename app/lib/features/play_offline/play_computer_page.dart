@@ -4,6 +4,7 @@ import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/haptics.dart';
 import '../../core/settings.dart';
 import '../../core/sound.dart';
 import '../analysis/analysis_page.dart';
@@ -236,16 +237,16 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
     // Sound and haptics carry the same three-way distinction, so the game is
     // legible with either one switched off.
     if (_terminationLabel(next) != null) {
-      HapticFeedback.heavyImpact();
+      Haptics.heavy();
       Sounds.instance.play(Sfx.gameEnd);
     } else if (next.isCheck) {
-      HapticFeedback.heavyImpact();
+      Haptics.heavy();
       Sounds.instance.play(Sfx.check);
     } else if (before.board.pieceAt(move.to) != null) {
-      HapticFeedback.mediumImpact();
+      Haptics.medium();
       Sounds.instance.play(Sfx.capture);
     } else {
-      HapticFeedback.selectionClick();
+      Haptics.selection();
       Sounds.instance.play(Sfx.move);
     }
   }
