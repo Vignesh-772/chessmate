@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/auth/auth_client.dart';
+import '../../core/storage/game_sync.dart';
 import '../account/sign_in.dart';
 import '../play_online/match_client.dart';
 import '../play_online/match_protocol.dart';
@@ -86,6 +87,10 @@ class _OnlineTabState extends State<OnlineTab> {
     client.open();
     setState(() => _client = client);
     unawaited(_refresh());
+    // Offline games are pushed up whenever there is an account to attach them
+    // to. Failure is silent: a game that does not upload today uploads
+    // tomorrow, and the local copy is the one that matters.
+    unawaited(GameSync(baseUrl: _api, accessToken: token).push());
   }
 
   Future<void> _refresh() async {

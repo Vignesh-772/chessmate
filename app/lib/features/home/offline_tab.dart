@@ -9,6 +9,7 @@ import '../play_offline/hot_seat_page.dart';
 import '../play_offline/play_computer_page.dart';
 import '../puzzles/puzzle.dart';
 import '../puzzles/puzzle_page.dart';
+import '../../core/storage/game_store.dart';
 import 'home_style.dart';
 import 'strength_ladder.dart';
 
@@ -30,6 +31,40 @@ class _OfflineTabState extends State<OfflineTab> {
 
   DifficultyLevel get _opponent => _ladder.byLevel(_level);
 
+  SavedGame? _resumable;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadResumable();
+  }
+
+  Future<void> _loadResumable() async {
+    await GameStore.instance.load();
+    if (!mounted) return;
+    setState(() => _resumable = GameStore.instance.inProgress);
+  }
+
+  /// Picks up the unfinished game exactly where it stopped.
+  Future<void> _resume(SavedGame game) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PlayComputerPage(
+          level: _ladder.byLevel(game.level),
+          playerSide: game.playedWhite ? Side.white : Side.black,
+          resumeMoves: game.moves,
+        ),
+      ),
+    );
+    if (mounted) await _loadResumable();
+  }
+
+  Future<void> _discardResumable() async {
+    await GameStore.instance.clearInProgress();
+    if (!mounted) return;
+    setState(() => _resumable = null);
+  }
+
   Side _resolveSide() =>
       _preferredSide ?? (Random().nextBool() ? Side.white : Side.black);
 
@@ -39,7 +74,9 @@ class _OfflineTabState extends State<OfflineTab> {
         builder: (_) =>
             PlayComputerPage(level: _opponent, playerSide: _resolveSide()),
       ),
-    );
+    ).then((_) {
+      if (mounted) _loadResumable();
+    });
   }
 
   Future<void> _openDaily() async {
@@ -70,6 +107,15 @@ class _OfflineTabState extends State<OfflineTab> {
 
     return CustomScrollView(
       slivers: [
+        if (_resumable case final game?)
+          SliverToBoxAdapter(
+            child: _ResumeCard(
+              game: game,
+              levelName: _ladder.byLevel(game.level).name,
+              onResume: () => _resume(game),
+              onDiscard: _discardResumable,
+            ),
+          ),
         SliverToBoxAdapter(child: _opponentHero(reduceMotion)),
         SliverToBoxAdapter(child: _sideAndPlay()),
         SliverToBoxAdapter(child: _elsewhere(saved)),
@@ -256,6 +302,77 @@ class _SideChoice extends StatelessWidget {
               decorationColor: brass,
               decorationThickness: 2,
             ),
+          ),
+        ),
+      );
+}
+
+
+/// The unfinished game, offered before anything else on the tab.
+///
+/// Above the opponent picker on purpose: somebody who left a game halfway
+/// through is far more likely to want it back than to want a new one, and
+/// burying it under the ladder means starting a fresh game by accident.
+class _ResumeCard extends StatelessWidget {
+  const _ResumeCard({
+    required this.game,
+    required this.levelName,
+    required this.onResume,
+    required this.onDiscard,
+  });
+
+  final SavedGame game;
+  final String levelName;
+  final VoidCallback onResume;
+  final VoidCallback onDiscard;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+          decoration: BoxDecoration(
+            color: raised,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: brass.withValues(alpha: 0.45)),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Game in progress',
+                      style: TextStyle(
+                        color: buff,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '$levelName · ${game.moveCount} '
+                      '${game.moveCount == 1 ? 'move' : 'moves'} in',
+                      style: const TextStyle(color: muted, fontSize: 12.5),
+                    ),
+                  ],
+                ),
+              ),
+              TextButton(
+                onPressed: onDiscard,
+                style: TextButton.styleFrom(foregroundColor: muted),
+                child: const Text('Discard'),
+              ),
+              FilledButton(
+                onPressed: onResume,
+                style: FilledButton.styleFrom(
+                  backgroundColor: brass,
+                  foregroundColor: ground,
+                ),
+                child: const Text('Resume'),
+              ),
+            ],
           ),
         ),
       );

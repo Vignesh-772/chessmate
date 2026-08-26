@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -5,6 +7,9 @@ import 'package:flutter/services.dart';
 import '../../core/settings.dart';
 import '../../core/sound.dart';
 import '../analysis/analysis_page.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../core/storage/game_store.dart';
 import '../board/chess_board.dart';
 import '../board/game_stage.dart';
 import '../engine/difficulty.dart';
@@ -19,6 +24,7 @@ class PlayComputerPage extends StatefulWidget {
     required this.playerSide,
     this.engine,
     this.humanLikePacing = true,
+    this.resumeMoves = const [],
   });
 
   final DifficultyLevel level;
@@ -39,6 +45,10 @@ class PlayComputerPage extends StatefulWidget {
   /// default — but some players genuinely prefer a machine that answers at once,
   /// and tests do too.
   final bool humanLikePacing;
+
+  /// Moves to replay before handing the board over, so a game that was left
+  /// unfinished is picked up exactly where it stopped.
+  final List<String> resumeMoves;
 
   @override
   State<PlayComputerPage> createState() => _PlayComputerPageState();
@@ -122,6 +132,7 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
   @override
   void initState() {
     super.initState();
+    if (widget.resumeMoves.isNotEmpty) _replay(widget.resumeMoves);
     if (!_playerToMove) _letComputerMove();
   }
 
@@ -140,6 +151,73 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
     return null;
   }
 
+  /// Rebuilds a game from its moves, silently.
+  ///
+  /// Not routed through [_apply]: replaying twenty moves through the sound and
+  /// haptics path would announce the whole game at once.
+  void _replay(List<String> uciMoves) {
+    for (final uci in uciMoves) {
+      final move = NormalMove.fromUci(uci);
+      if (!_position.isLegal(move)) break;
+      final before = _position;
+      final (next, san) = before.makeSan(move);
+      _position = next;
+      _history.add((before: before, move: move, san: san));
+    }
+  }
+
+  /// Writes the game down after every move, which is what makes killing the
+  /// app mid-game survivable.
+  void _persist() {
+    if (_history.isEmpty) return;
+    unawaited(
+      GameStore.instance.saveInProgress(
+        SavedGame(
+          level: widget.level.level,
+          playedWhite: widget.playerSide == Side.white,
+          moves: [for (final ply in _history) ply.move.uci],
+          savedAt: DateTime.now(),
+        ),
+      ),
+    );
+  }
+
+  /// Files the finished game and stops offering to resume it.
+  void _recordResult() {
+    final label = _terminationLabel(_position);
+    final outcome = _resigned
+        ? 'loss'
+        : label == null
+            ? 'draw'
+            : label.startsWith('Draw')
+                ? 'draw'
+                : (label.startsWith(
+                        widget.playerSide == Side.white ? 'White' : 'Black')
+                    ? 'win'
+                    : 'loss');
+
+    unawaited(
+      GameStore.instance.recordFinished(
+        LocalGame(
+          id: const Uuid().v4(),
+          opponent: 'computer',
+          level: widget.level.level,
+          outcome: outcome,
+          termination: _resigned
+              ? 'resignation'
+              : _position.isCheckmate
+                  ? 'checkmate'
+                  : _position.isStalemate
+                      ? 'stalemate'
+                      : 'insufficient_material',
+          moves: [for (final ply in _history) ply.move.uci],
+          playedWhite: widget.playerSide == Side.white,
+          playedAt: DateTime.now(),
+        ),
+      ),
+    );
+  }
+
   void _apply(NormalMove move) {
     final before = _position;
     final (next, san) = before.makeSan(move);
@@ -148,6 +226,12 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
       _history.add((before: before, move: move, san: san));
       _hint = null; // a hint is about one position only
     });
+
+    if (_terminationLabel(next) == null) {
+      _persist();
+    } else {
+      _recordResult();
+    }
 
     // Sound and haptics carry the same three-way distinction, so the game is
     // legible with either one switched off.
@@ -218,7 +302,12 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
       _resigned = false;
       _hint = null;
       _hintsUsed = 0;
+      _previewPly = null;
+      _paused = false;
     });
+    // The finished game has already been filed; there is nothing left to
+    // resume, and offering to would restore a game that is over.
+    unawaited(GameStore.instance.clearInProgress());
     if (!_playerToMove) _letComputerMove();
   }
 
@@ -420,7 +509,10 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
                           child: OutlinedButton(
                             onPressed: _history.isEmpty
                                 ? null
-                                : () => setState(() => _resigned = true),
+                                : () {
+                                    setState(() => _resigned = true);
+                                    _recordResult();
+                                  },
                             child: const Text('Resign'),
                           ),
                         ),
