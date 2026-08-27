@@ -12,6 +12,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/chess/clock.dart';
 import '../../core/firebase/telemetry.dart';
+import '../feedback/feedback_sheet.dart';
 import '../result/result_card.dart';
 import '../result/result_sheet.dart';
 import '../../core/storage/game_store.dart';
@@ -332,7 +333,18 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
         ),
         onReview: _history.isEmpty ? null : _review,
         onPlayAgain: _newGame,
-      );
+      ).then((_) async {
+        // After the result has been read and dismissed, never during a game
+        // and never on top of it. The gate decides whether to ask at all.
+        if (!mounted) return;
+        await GameStore.instance.load();
+        if (!mounted) return;
+        await FeedbackSheet.maybeAsk(
+          context,
+          gamesPlayed: GameStore.instance.finished.length,
+          justLost: outcome == 'loss',
+        );
+      });
     });
   }
 
