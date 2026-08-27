@@ -1,0 +1,28 @@
+# Regenerate with:
+#   flutter test test/app_icon_export_test.dart --update-goldens   # redraw
+#   cp test/goldens/launcher_icon.png assets/branding/icon.png
+#   cp test/goldens/launcher_foreground.png assets/branding/icon_foreground.png
+#   dart run flutter_launcher_icons
+#
+# The sources are drawn by the same code that draws the board, so the icon
+# cannot drift from the app it opens.
+flutter_launcher_icons:
+  image_path: "assets/branding/icon.png"
+
+  android: "ic_launcher"
+  # Adaptive icons are composited and then masked to whatever shape the
+  # launcher likes, so the mark is supplied separately from its ground.
+  adaptive_icon_background: "#10201A"
+  adaptive_icon_foreground: "assets/branding/icon_foreground.png"
+  # The source is already inset to Android's safe zone, so the tool must not
+  # inset it again. Its 16% default on top of ours put the mark at about 41%
+  # of the icon, which reads as a small logo adrift in a coloured square.
+  adaptive_icon_foreground_inset: 0
+  # Monochrome for Android 13 themed icons: the launcher tints this itself, so
+  # it takes the mark's shape and ignores its colours.
+  adaptive_icon_monochrome: "assets/branding/icon_foreground.png"
+
+  ios: true
+  # iOS refuses an icon with an alpha channel outright, and the source has none
+  # -- this only guards against that changing without anybody noticing.
+  remove_alpha_ios: true

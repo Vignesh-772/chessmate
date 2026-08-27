@@ -64,6 +64,7 @@ dev_dependencies:
   integration_test:
     sdk: flutter
   stream_channel: ^2.1.4
+  flutter_launcher_icons: ^0.14.4
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec

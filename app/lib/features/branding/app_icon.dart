@@ -37,17 +37,27 @@ enum IconOption {
 /// Sized in a 1024 space and scaled, so the same widget is the source for a
 /// 48-pixel launcher icon and a 1024 store listing.
 class AppIcon extends StatelessWidget {
-  const AppIcon({super.key, required this.option, this.size = 192});
+  const AppIcon({
+    super.key,
+    required this.option,
+    this.size = 192,
+    this.rounded = true,
+  });
 
   final IconOption option;
   final double size;
+
+  /// Rounded for previews. The exported source is square: iOS and the Play
+  /// listing round it themselves, and a pre-rounded image shows its own
+  /// corners inside their mask.
+  final bool rounded;
 
   @override
   Widget build(BuildContext context) {
     return ClipRRect(
       // Android and iOS both mask this themselves; the radius is for the
       // preview sheet, so a choice is judged the way it will be seen.
-      borderRadius: BorderRadius.circular(size * 0.22),
+      borderRadius: BorderRadius.circular(rounded ? size * 0.22 : 0),
       child: SizedBox.square(
         dimension: size,
         child: switch (option) {
@@ -177,7 +187,56 @@ class AppIcon extends StatelessWidget {
       );
 }
 
-/// A C and an M, cut by a board diagonal.
+/// The chosen mark, on its own and on nothing.
+///
+/// Android's adaptive icons composite a foreground over a background and then
+/// mask the pair to whatever shape the launcher likes — a circle, a squircle,
+/// a teardrop. Only the middle two thirds is guaranteed to survive that, so
+/// the mark is drawn well inside its box rather than filling it.
+class AppIconForeground extends StatelessWidget {
+  const AppIconForeground({super.key, this.size = 1024});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+        dimension: size,
+        child: Center(
+          child: SizedBox.square(
+            // The painter's own content fills about seven tenths of the box
+            // it is given, so this scale lands the mark at roughly 62% of the
+            // icon -- inside Android's 66% guaranteed-visible zone with a
+            // little to spare, and not so small that the launcher shows mostly
+            // background.
+            dimension: size * 0.86,
+            child: CustomPaint(painter: _MonogramPainter()),
+          ),
+        ),
+      );
+}
+
+/// The background half of the adaptive pair: the app's own ground.
+class AppIconBackground extends StatelessWidget {
+  const AppIconBackground({super.key, this.size = 1024});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+        dimension: size,
+        child: const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [_ground, _deep],
+            ),
+          ),
+        ),
+      );
+}
+
+/// A C and an M.
 class _MonogramPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
