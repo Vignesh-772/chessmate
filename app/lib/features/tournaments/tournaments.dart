@@ -13,6 +13,10 @@ class Tournament {
     required this.durationMinutes,
     required this.rated,
     required this.players,
+    required this.joined,
+    this.yourScore,
+    this.yourRank,
+    this.yourGames,
   });
 
   final String id;
@@ -26,20 +30,54 @@ class Tournament {
   final bool rated;
   final int players;
 
+  /// Whether this player is in it, and where they stand. Carried on the row so
+  /// the list needs no request per arena to answer "am I in this one".
+  final bool joined;
+  final int? yourScore;
+  final int? yourRank;
+  final int? yourGames;
+
   factory Tournament.fromJson(Map<String, dynamic> json) => Tournament(
-        id: json['id'] as String,
-        name: json['name'] as String? ?? 'Arena',
-        timeControl: json['time_control'] as String? ?? '',
-        status: json['status'] as String? ?? 'scheduled',
-        startsAt:
-            DateTime.tryParse(json['starts_at'] as String? ?? '')?.toLocal() ??
-                DateTime.now(),
-        durationMinutes: json['duration_minutes'] as int? ?? 60,
-        rated: json['rated'] as bool? ?? true,
-        players: (json['players'] as num?)?.toInt() ?? 0,
-      );
+    id: json['id'] as String,
+    name: json['name'] as String? ?? 'Arena',
+    timeControl: json['time_control'] as String? ?? '',
+    status: json['status'] as String? ?? 'scheduled',
+    startsAt:
+        DateTime.tryParse(json['starts_at'] as String? ?? '')?.toLocal() ??
+        DateTime.now(),
+    durationMinutes: json['duration_minutes'] as int? ?? 60,
+    rated: json['rated'] as bool? ?? true,
+    players: (json['players'] as num?)?.toInt() ?? 0,
+    joined: json['joined'] as bool? ?? false,
+    yourScore: (json['your_score'] as num?)?.toInt(),
+    yourRank: (json['your_rank'] as num?)?.toInt(),
+    yourGames: (json['your_games'] as num?)?.toInt(),
+  );
 
   bool get isRunning => status == 'running';
+
+  /// What this player has done in it, if anything. Null when they have not
+  /// joined, which is a different thing from having joined and scored nothing.
+  String? get yourStanding {
+    if (!joined) return null;
+    final games = yourGames ?? 0;
+    if (games == 0) return 'You are in — no games yet';
+    return '${yourScore ?? 0} '
+        '${(yourScore ?? 0) == 1 ? 'point' : 'points'}'
+        '${yourRank == null ? '' : ', ${_ordinal(yourRank!)}'}'
+        ' from $games ${games == 1 ? 'game' : 'games'}';
+  }
+
+  static String _ordinal(int n) {
+    if (n % 100 >= 11 && n % 100 <= 13) return '${n}th';
+    return switch (n % 10) {
+      1 => '${n}st',
+      2 => '${n}nd',
+      3 => '${n}rd',
+      _ => '${n}th',
+    };
+  }
+
   bool get isFinished => status == 'finished';
 
   DateTime get endsAt => startsAt.add(Duration(minutes: durationMinutes));
@@ -89,15 +127,15 @@ class Standing {
   final bool onStreak;
 
   factory Standing.fromJson(Map<String, dynamic> json) => Standing(
-        userId: json['user_id'] as String? ?? '',
-        displayName: json['display_name'] as String? ?? 'Player',
-        score: json['score'] as int? ?? 0,
-        gamesPlayed: json['games_played'] as int? ?? 0,
-        wins: json['wins'] as int? ?? 0,
-        draws: json['draws'] as int? ?? 0,
-        losses: json['losses'] as int? ?? 0,
-        onStreak: json['on_streak'] as bool? ?? false,
-      );
+    userId: json['user_id'] as String? ?? '',
+    displayName: json['display_name'] as String? ?? 'Player',
+    score: json['score'] as int? ?? 0,
+    gamesPlayed: json['games_played'] as int? ?? 0,
+    wins: json['wins'] as int? ?? 0,
+    draws: json['draws'] as int? ?? 0,
+    losses: json['losses'] as int? ?? 0,
+    onStreak: json['on_streak'] as bool? ?? false,
+  );
 }
 
 class TournamentDetail {
@@ -134,9 +172,9 @@ class TournamentsClient {
   final http.Client _http;
 
   Map<String, String> get _headers => {
-        'content-type': 'application/json',
-        'authorization': 'Bearer $accessToken',
-      };
+    'content-type': 'application/json',
+    'authorization': 'Bearer $accessToken',
+  };
 
   /// Null distinguishes "could not ask" from "nothing is on", which the screen
   /// needs to say different things about.

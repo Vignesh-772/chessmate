@@ -648,6 +648,20 @@ class _ArenaRow extends StatelessWidget {
                       '${arena.players == 1 ? 'player' : 'players'}',
                       style: const TextStyle(color: muted, fontSize: 11.5),
                     ),
+                    // Where this player stands, on the row. Somebody scanning
+                    // the list wants their own arenas and their own score, not
+                    // a directory of everyone else's.
+                    if (arena.yourStanding case final standing?) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        standing,
+                        style: const TextStyle(
+                          color: brass,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

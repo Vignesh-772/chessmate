@@ -1005,6 +1005,13 @@ pub struct TournamentView {
     pub duration_minutes: i32,
     pub rated: bool,
     pub players: i64,
+    /// Whether the asking player is in this arena, and how they are doing —
+    /// carried on the row so the list does not need a request per arena to
+    /// answer "am I in this one".
+    pub joined: bool,
+    pub your_score: Option<i32>,
+    pub your_rank: Option<i64>,
+    pub your_games: Option<i32>,
 }
 
 impl From<store::Tournament> for TournamentView {
@@ -1018,6 +1025,10 @@ impl From<store::Tournament> for TournamentView {
             duration_minutes: t.duration_minutes,
             rated: t.rated,
             players: t.players,
+            joined: t.joined,
+            your_score: t.your_score,
+            your_rank: t.your_rank,
+            your_games: t.your_games,
         }
     }
 }
@@ -1048,9 +1059,9 @@ async fn list_tournaments(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<TournamentView>>, ApiError> {
-    caller(&state, &headers)?;
+    let caller_id = caller(&state, &headers)?;
     require_flag(&state, crate::config::flag::TOURNAMENTS).await?;
-    let list = store::tournaments(&state.db).await?;
+    let list = store::tournaments(&state.db, caller_id).await?;
     Ok(Json(list.into_iter().map(Into::into).collect()))
 }
 
@@ -1108,13 +1119,15 @@ async fn create_tournament(
     // Whoever makes an arena is in it.
     store::join_tournament(&state.db, id, creator).await?;
 
-    let created = store::tournament(&state.db, id).await?.ok_or_else(|| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "not_created",
-            "the arena was not created",
-        )
-    })?;
+    let created = store::tournament(&state.db, id, creator)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "not_created",
+                "the arena was not created",
+            )
+        })?;
     Ok(Json(created.into()))
 }
 
@@ -1124,9 +1137,11 @@ async fn tournament_detail(
     Path(id): Path<Uuid>,
 ) -> Result<Json<TournamentDetail>, ApiError> {
     let caller_id = caller(&state, &headers)?;
-    let tournament = store::tournament(&state.db, id).await?.ok_or_else(|| {
-        ApiError::new(StatusCode::NOT_FOUND, "no_such_tournament", "unknown arena")
-    })?;
+    let tournament = store::tournament(&state.db, id, caller_id)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(StatusCode::NOT_FOUND, "no_such_tournament", "unknown arena")
+        })?;
     let standings = store::standings(&state.db, id).await?;
     let joined = standings.iter().any(|s| s.user_id == caller_id);
     Ok(Json(TournamentDetail {

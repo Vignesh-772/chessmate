@@ -432,8 +432,8 @@ async fn run_arenas(state: &AppState) {
             } else {
                 (*b, *a)
             };
-            let time_control = match store::tournament(&state.db, tournament).await {
-                Ok(Some(t)) => t.time_control,
+            let time_control = match store::tournament_time_control(&state.db, tournament).await {
+                Ok(Some(control)) => control,
                 _ => continue,
             };
             let started = {

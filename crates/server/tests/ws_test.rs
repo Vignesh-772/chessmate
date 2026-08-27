@@ -1451,3 +1451,94 @@ async fn history_holds_online_and_offline_games_in_one_list() {
 
     server.cleanup().await;
 }
+
+#[tokio::test]
+async fn a_finished_arena_is_only_history_for_somebody_who_was_in_it() {
+    // A list of other people's finished arenas is not history, it is clutter.
+    // Running and upcoming ones stay visible to everybody, because those are
+    // the ones you can still join.
+    let server = start().await;
+    let host = account(&server, "Organiser").await;
+    let bystander = account(&server, "Bystander").await;
+
+    let (_, arena) = server
+        .request(
+            "POST",
+            "/v1/tournaments",
+            &server.token_for(host),
+            serde_json::json!({
+                "name": "Finished Arena",
+                "time_control": "3+2",
+                "starts_in_minutes": 0,
+                "duration_minutes": 10
+            }),
+        )
+        .await;
+    let id = arena["id"].as_str().unwrap();
+
+    // The creator is entered automatically, and sees their own standing.
+    let (_, mine) = server
+        .request(
+            "GET",
+            "/v1/tournaments",
+            &server.token_for(host),
+            serde_json::Value::Null,
+        )
+        .await;
+    let row = &mine.as_array().unwrap()[0];
+    assert_eq!(row["joined"], true);
+    assert_eq!(row["your_score"], 0);
+    assert_eq!(row["your_games"], 0);
+    assert_eq!(row["your_rank"], 1, "alone, so first");
+
+    // A bystander sees it while it is live, and nothing of their own on it.
+    let (_, theirs) = server
+        .request(
+            "GET",
+            "/v1/tournaments",
+            &server.token_for(bystander),
+            serde_json::Value::Null,
+        )
+        .await;
+    let row = &theirs.as_array().unwrap()[0];
+    assert_eq!(row["joined"], false);
+    assert!(row["your_score"].is_null());
+    assert!(row["your_rank"].is_null());
+
+    // Once it has finished, only the person who was in it still sees it.
+    sqlx::query("update tournaments set status = 'finished' where id = $1::uuid")
+        .bind(id)
+        .execute(&server.pool)
+        .await
+        .unwrap();
+
+    let (_, mine) = server
+        .request(
+            "GET",
+            "/v1/tournaments",
+            &server.token_for(host),
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(
+        mine.as_array().unwrap().len(),
+        1,
+        "somebody who played keeps it: {mine}"
+    );
+
+    let (_, theirs) = server
+        .request(
+            "GET",
+            "/v1/tournaments",
+            &server.token_for(bystander),
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(
+        theirs.as_array().unwrap().len(),
+        0,
+        "somebody who did not play should not see it at all: {theirs}"
+    );
+
+    server.cleanup().await;
+}

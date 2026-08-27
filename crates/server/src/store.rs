@@ -976,6 +976,15 @@ pub struct Tournament {
     pub duration_minutes: i32,
     pub rated: bool,
     pub players: i64,
+    /// Whether the asking player is in this one, and how they are doing.
+    ///
+    /// Carried in the list rather than fetched per arena: the screen needs it
+    /// for every row, and a request per row to answer "am I in this" would be
+    /// a request per row.
+    pub joined: bool,
+    pub your_score: Option<i32>,
+    pub your_rank: Option<i64>,
+    pub your_games: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1053,21 +1062,44 @@ struct TournamentRow {
     duration_minutes: i32,
     rated: bool,
     players: i64,
+    joined: bool,
+    your_score: Option<i32>,
+    your_rank: Option<i64>,
+    your_games: Option<i32>,
 }
 
-/// Arenas worth showing: running now, or starting soon, or just finished.
-pub async fn tournaments(pool: &PgPool) -> Result<Vec<Tournament>, StoreError> {
+/// Arenas worth showing, with this player's standing in each.
+///
+/// A finished arena is only worth showing to somebody who was IN it: a list of
+/// other people's results is not history, it is clutter. Running and upcoming
+/// ones are shown to everybody, because those are the ones you can still join.
+pub async fn tournaments(pool: &PgPool, viewer: Uuid) -> Result<Vec<Tournament>, StoreError> {
     let rows: Vec<TournamentRow> = sqlx::query_as(
-        "select t.id, t.name, t.time_control, t.status, t.starts_at, t.duration_minutes, \
-                t.rated, count(p.user_id) as players \
+        "select t.id, t.name, t.time_control, t.status, t.starts_at, \
+                t.duration_minutes, t.rated, \
+                count(p.user_id) as players, \
+                (mine.user_id is not null) as joined, \
+                mine.score as your_score, \
+                mine.games_played as your_games, \
+                case when mine.user_id is null then null else ( \
+                    select 1 + count(*) from tournament_players other \
+                    where other.tournament_id = t.id \
+                      and (other.score, -other.games_played) \
+                          > (mine.score, -mine.games_played) \
+                ) end as your_rank \
          from tournaments t \
          left join tournament_players p on p.tournament_id = t.id \
+         left join tournament_players mine \
+                on mine.tournament_id = t.id and mine.user_id = $1 \
          where t.status in ('scheduled', 'running') \
-            or (t.status = 'finished' and t.starts_at > now() - interval '1 day') \
-         group by t.id \
-         order by case t.status when 'running' then 0 when 'scheduled' then 1 else 2 end, \
+            or (t.status = 'finished' and mine.user_id is not null \
+                and t.starts_at > now() - interval '30 days') \
+         group by t.id, mine.user_id, mine.score, mine.games_played \
+         order by case when mine.user_id is not null then 0 else 1 end, \
+                  case t.status when 'running' then 0 when 'scheduled' then 1 else 2 end, \
                   t.starts_at",
     )
+    .bind(viewer)
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -1081,12 +1113,40 @@ pub async fn tournaments(pool: &PgPool) -> Result<Vec<Tournament>, StoreError> {
             duration_minutes: r.duration_minutes,
             rated: r.rated,
             players: r.players,
+            joined: r.joined,
+            your_score: r.your_score,
+            your_rank: r.your_rank,
+            your_games: r.your_games,
         })
         .collect())
 }
 
-pub async fn tournament(pool: &PgPool, id: Uuid) -> Result<Option<Tournament>, StoreError> {
-    Ok(tournaments(pool).await?.into_iter().find(|t| t.id == id))
+/// The time control an arena is played at.
+///
+/// Its own query because the pairing loop has no viewer and no business
+/// inventing one — `tournaments` is written around "how is THIS player doing",
+/// which is a question the caretaker is not asking.
+pub async fn tournament_time_control(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<Option<String>, StoreError> {
+    let row: Option<(String,)> =
+        sqlx::query_as("select time_control from tournaments where id = $1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(|(t,)| t))
+}
+
+pub async fn tournament(
+    pool: &PgPool,
+    id: Uuid,
+    viewer: Uuid,
+) -> Result<Option<Tournament>, StoreError> {
+    Ok(tournaments(pool, viewer)
+        .await?
+        .into_iter()
+        .find(|t| t.id == id))
 }
 
 /// Adds a player to an arena. Joining twice is not an error.
