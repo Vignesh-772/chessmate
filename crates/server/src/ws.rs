@@ -466,9 +466,20 @@ async fn run_arenas(state: &AppState) {
 /// problem than a queue of retries backing up behind a broken database.
 async fn settle_finished(state: &AppState) {
     let finished = state.live.hub.lock().await.take_finished();
+    if finished.is_empty() {
+        return;
+    }
+    // Read once per drain rather than per game. Failing open matters here as
+    // much as anywhere: a config outage must not stop games being recorded.
+    let ratings_on = store::load_config(&state.db)
+        .await
+        .map_or(true, |document| document.flag(crate::config::flag::RATINGS));
+
     for game in finished {
         let speed = crate::rating::speed(&game.time_control);
-        match store::settle_game(&state.db, &game, game.meta.rated).await {
+        // A game is still archived when ratings are off; it simply does not
+        // move anybody's number. Refusing to record it would lose the game.
+        match store::settle_game(&state.db, &game, game.meta.rated && ratings_on).await {
             Ok(settlement) => {
                 if let Some(tournament) = game.meta.tournament
                     && let Err(error) = store::score_arena_game(&state.db, tournament, &game).await
@@ -504,6 +515,16 @@ async fn handle(state: &AppState, player: Uuid, inbound: Inbound) -> Vec<Outboun
 
     // Looked up before taking the hub lock: a database round trip is not
     // something to hold a global mutex across.
+    // Queueing is refused outright when online play is switched off. The
+    // client hides the button, but an old build has never heard of the flag.
+    if matches!(inbound, Inbound::QueueJoin { .. })
+        && !store::load_config(&state.db)
+            .await
+            .map_or(true, |document| document.flag(crate::config::flag::ONLINE))
+    {
+        return Vec::new();
+    }
+
     let (avoid, rating) = if let Inbound::QueueJoin { ref time_control } = inbound {
         let speed = crate::rating::speed(time_control);
         (

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../../core/auth/auth_client.dart';
+import '../../core/config/app_config.dart';
+import '../../core/config/config_client.dart';
 import '../settings/settings_page.dart';
 import '../voice/livekit_transport.dart';
 import '../voice/voice_controller.dart';
@@ -21,6 +23,7 @@ class HomePage extends StatefulWidget {
     this.apiBaseUrl,
     this.voiceTransport,
     this.initialTab = 0,
+    this.config,
   });
 
   /// Injected in tests; built from the configured API base otherwise.
@@ -30,6 +33,10 @@ class HomePage extends StatefulWidget {
 
   /// 0 offline, 1 online.
   final int initialTab;
+
+  /// Which features are switched on. Null falls back to everything enabled,
+  /// which is what a test and a config outage both look like.
+  final ConfigClient? config;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -48,8 +55,20 @@ class _HomePageState extends State<HomePage>
   /// One transport for the life of the screen. Built lazily and kept, rather
   /// than made in `build`: a new one per rebuild would hand the game page a
   /// different object mid-call and strand the connected room in the old one.
-  late final VoiceTransport _transport =
-      widget.voiceTransport ?? LiveKitTransport();
+  /// Null when voice is switched off, which is what makes the voice bar say
+  /// so plainly rather than offering a button that cannot work.
+  late final VoiceTransport? _transport = _flag(Feature.voice)
+      ? (widget.voiceTransport ?? LiveKitTransport())
+      : null;
+  bool _flag(String name) => widget.config?.config.flag(name) ?? true;
+
+  /// The online tab earns its place only if something behind it is on.
+  bool get _showOnlineTab =>
+      _flag(Feature.online) ||
+      _flag(Feature.rooms) ||
+      _flag(Feature.tournaments) ||
+      _flag(Feature.leaderboard);
+
   late final TabController _tabs = TabController(
     length: 2,
     vsync: this,
@@ -69,19 +88,25 @@ class _HomePageState extends State<HomePage>
           child: Column(
             children: [
               _masthead(),
-              _tabBar(),
+              if (_showOnlineTab) _tabBar(),
               Expanded(
-                child: TabBarView(
-                  controller: _tabs,
-                  children: [
-                    const OfflineTab(),
-                    OnlineTab(
-                      auth: _auth,
-                      apiBaseUrl: _api,
-                      voiceTransport: _transport,
-                    ),
-                  ],
-                ),
+                child: _showOnlineTab
+                    ? TabBarView(
+                        controller: _tabs,
+                        children: [
+                          OfflineTab(config: widget.config),
+                          OnlineTab(
+                            auth: _auth,
+                            apiBaseUrl: _api,
+                            voiceTransport: _transport,
+                            config: widget.config,
+                          ),
+                        ],
+                      )
+                    // With every online feature off there is nothing to switch
+                    // to, and a tab bar with one tab is a label pretending to
+                    // be a control.
+                    : OfflineTab(config: widget.config),
               ),
             ],
           ),

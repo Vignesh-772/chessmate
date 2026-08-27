@@ -82,6 +82,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             device: DeviceVerifier,
         }),
         live: server::ws::Live::default(),
+        // Absent unless deliberately set. Configuration stays read-only on any
+        // server that has not been given a secret for it.
+        admin_token: std::env::var("ADMIN_TOKEN").ok().filter(|t| t.len() >= 16),
         livekit: Arc::new(livekit),
         livekit_url,
     };

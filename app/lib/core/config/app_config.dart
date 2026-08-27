@@ -1,3 +1,29 @@
+/// Every feature that can be switched off from the server, by name.
+///
+/// The same list as `crates/server/src/config.rs`. Constants rather than string
+/// literals at the call sites, because a flag that silently does nothing when
+/// somebody types `tournament` instead of `tournaments` reports success and
+/// changes nothing, which is worse than having no switch at all.
+///
+/// Turning one off here only hides the UI. The server refuses the feature's own
+/// endpoints as well — a flag the client can ignore is not a kill switch.
+abstract final class Feature {
+  static const online = 'online';
+  static const rooms = 'rooms';
+  static const tournaments = 'tournaments';
+  static const leaderboard = 'leaderboard';
+  static const voice = 'voice';
+  static const ratings = 'ratings';
+  static const gameSync = 'game_sync';
+  static const push = 'push';
+  static const puzzles = 'puzzles';
+  static const tutorial = 'tutorial';
+  static const analysis = 'analysis';
+  static const hotSeat = 'hot_seat';
+  static const offline = 'offline';
+  static const premove = 'premove';
+}
+
 /// The document served by `GET /v1/app-config`.
 ///
 /// Mirrors `crates/server/src/config.rs`. Hand-written rather than generated
@@ -13,6 +39,7 @@ class AppConfig {
     required this.maintenance,
     required this.flags,
     required this.timeControls,
+    this.difficulty,
   });
 
   final int configVersion;
@@ -22,6 +49,12 @@ class AppConfig {
   final Maintenance maintenance;
   final Map<String, bool> flags;
   final List<String> timeControls;
+
+  /// The difficulty ladder, served so it can be rebalanced from telemetry
+  /// without shipping a release. Null means "use what shipped in the binary" —
+  /// which is also what a config outage gives you, and is why the compiled-in
+  /// ladder is a real fallback rather than dead code.
+  final List<dynamic>? difficulty;
 
   /// What ships in the binary.
   ///
@@ -65,6 +98,7 @@ class AppConfig {
           for (final t in (json['time_controls'] as List<dynamic>? ?? const []))
             t as String,
         ],
+        difficulty: json['difficulty'] as List<dynamic>?,
       );
 
   Map<String, dynamic> toJson() => {
@@ -75,6 +109,7 @@ class AppConfig {
         'maintenance': maintenance.toJson(),
         'flags': flags,
         'time_controls': timeControls,
+        'difficulty': difficulty,
       };
 }
 

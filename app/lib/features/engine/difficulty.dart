@@ -62,6 +62,11 @@ class DifficultyLevel {
   Map<String, dynamic> toJson() => {
     'level': level,
     'name': name,
+    // Written as well as read. Dropping it here and reading it in fromJson
+    // meant a ladder exported to config and served back had no descriptions,
+    // which is the one line on the screen that tells somebody what a rung is
+    // actually like to play.
+    'description': description,
     'target_elo': targetElo,
     'search_depth': limits.depth,
     'move_time_ms': limits.moveTime?.inMilliseconds,

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "336206871995",
+    "project_id": "chessmate-35e7d",
+    "storage_bucket": "chessmate-35e7d.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:336206871995:android:e5261829886e895ddf589e",
+        "android_client_info": {
+          "package_name": "in.vickapp.chessmate"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAGmE47PqCHFPNmyWwtb1kF3mEw_k6s23I"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

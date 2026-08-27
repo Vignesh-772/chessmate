@@ -75,6 +75,7 @@ fn state(pool: PgPool) -> AppState {
         live: server::ws::Live::default(),
         livekit: Arc::new(None),
         livekit_url: String::new(),
+        admin_token: Some("test-admin-token-0123456789".to_owned()),
     }
 }
 

@@ -53,7 +53,7 @@ class ChessMateApp extends StatelessWidget {
         debugShowCheckedModeBanner: false,
         theme: chessmateTheme(Brightness.light),
         darkTheme: chessmateTheme(Brightness.dark),
-        home: UpdateGate(config: config, child: const HomePage()),
+        home: UpdateGate(config: config, child: HomePage(config: config)),
       ),
     );
   }

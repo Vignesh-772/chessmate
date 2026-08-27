@@ -56,6 +56,7 @@ async fn start() -> TestServer {
         live: server::ws::Live::default(),
         livekit: Arc::new(None),
         livekit_url: String::new(),
+        admin_token: Some("test-admin-token-0123456789".to_owned()),
     };
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -832,6 +833,154 @@ async fn every_account_gets_a_short_id_it_can_be_found_by() {
     for bad in ['0', 'O', '1', 'I', 'L'] {
         assert!(!public_id.contains(bad), "{public_id} contains {bad}");
     }
+
+    server.cleanup().await;
+}
+
+/// Switches one feature off in the served configuration.
+async fn disable(server: &TestServer, flag: &str) {
+    let mut document = server::config::AppConfig::default();
+    document.flags.insert(flag.to_owned(), false);
+    server::store::save_config(&server.pool, &document)
+        .await
+        .expect("save config");
+}
+
+#[tokio::test]
+async fn a_switched_off_feature_is_refused_by_its_own_endpoint() {
+    // The point of a flag is that it does not depend on the client honouring
+    // it. An old build has never heard of the flag and a hostile one does not
+    // care, so every one of these has to be refused server-side.
+    let server = start().await;
+    let user = account(&server, "Curious").await;
+    let token = server.token_for(user);
+    let _socket = connect(&server, user).await;
+
+    for (flag, method, path, body) in [
+        (
+            "rooms",
+            "POST",
+            "/v1/rooms",
+            serde_json::json!({"time_control": "5+0"}),
+        ),
+        (
+            "tournaments",
+            "GET",
+            "/v1/tournaments",
+            serde_json::Value::Null,
+        ),
+        (
+            "leaderboard",
+            "GET",
+            "/v1/leaderboard",
+            serde_json::Value::Null,
+        ),
+        (
+            "game_sync",
+            "POST",
+            "/v1/local-games",
+            serde_json::json!({"games": []}),
+        ),
+        (
+            "push",
+            "POST",
+            "/v1/push/register",
+            serde_json::json!({"token": "abc", "platform": "android"}),
+        ),
+    ] {
+        disable(&server, flag).await;
+        let (status, response) = server.request(method, path, &token, body).await;
+        assert_eq!(
+            status, 403,
+            "{path} must be refused while `{flag}` is off, got {status}: {response}"
+        );
+        assert_eq!(response["error"], "feature_disabled", "{path}");
+
+        // And allowed again once it is back on.
+        server::store::save_config(&server.pool, &server::config::AppConfig::default())
+            .await
+            .expect("restore config");
+    }
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn switching_online_play_off_stops_anybody_queueing() {
+    let server = start().await;
+    disable(&server, "online").await;
+
+    let mut a = connect(&server, account(&server, "Hopeful").await).await;
+    let mut b = connect(&server, account(&server, "Also").await).await;
+    for socket in [&mut a, &mut b] {
+        send(
+            socket,
+            serde_json::json!({"t": "queue_join", "time_control": "3+2"}),
+        )
+        .await;
+    }
+
+    // Nothing pairs. A ping proves the socket is alive and simply not matching.
+    send(&mut a, serde_json::json!({"t": "ping"})).await;
+    let reply = expect_message(&mut a, "pong").await;
+    assert_eq!(reply["t"], "pong");
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn ratings_can_be_switched_off_without_losing_the_game() {
+    // Switching ratings off must not stop games being recorded. A result that
+    // is not written down is lost; a result that did not move a number is
+    // merely unrated.
+    let server = start().await;
+    disable(&server, "ratings").await;
+
+    let a = account(&server, "One").await;
+    let b = account(&server, "Two").await;
+    let mut a_socket = connect(&server, a).await;
+    let mut b_socket = connect(&server, b).await;
+    for socket in [&mut a_socket, &mut b_socket] {
+        send(
+            socket,
+            serde_json::json!({"t": "queue_join", "time_control": "3+2"}),
+        )
+        .await;
+    }
+    let found = expect_message(&mut a_socket, "match_found").await;
+    expect_message(&mut b_socket, "match_found").await;
+    send(
+        &mut a_socket,
+        serde_json::json!({"t": "resign", "game_id": found["game_id"].as_str().unwrap()}),
+    )
+    .await;
+    expect_message(&mut a_socket, "game_over").await;
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+
+    let archived: i64 = sqlx::query_scalar("select count(*) from games")
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+    let rated: i64 = sqlx::query_scalar("select count(*) from ratings")
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+    assert_eq!(archived, 1, "the game must still be recorded");
+    assert_eq!(rated, 0, "and must not have moved anybody's rating");
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn configuration_is_writable_only_with_the_admin_token() {
+    let server = start().await;
+    let document = serde_json::to_value(server::config::AppConfig::default()).unwrap();
+
+    // No token at all.
+    let (status, _) = server
+        .request("PUT", "/v1/app-config", "", document.clone())
+        .await;
+    assert_eq!(status, 401, "an unauthenticated write must be refused");
 
     server.cleanup().await;
 }

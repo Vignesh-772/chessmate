@@ -1,0 +1,239 @@
+import 'dart:convert';
+
+import 'package:chessmate/core/auth/auth_client.dart';
+import 'package:chessmate/core/config/app_config.dart';
+import 'package:chessmate/core/config/config_client.dart';
+import 'package:chessmate/features/engine/difficulty.dart';
+import 'package:chessmate/features/home/home_page.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// A config client holding exactly the given flags and ladder.
+Future<ConfigClient> configWith({
+  Map<String, bool> flags = const {},
+  List<Map<String, dynamic>>? difficulty,
+}) async {
+  final document = {
+    'config_version': 7,
+    'min_supported_build': {'android': 0, 'ios': 0},
+    'latest_build': {'android': 1, 'ios': 1},
+    'update': {'mode': 'none'},
+    'maintenance': {'active': false},
+    'flags': flags,
+    'time_controls': ['3+2', '5+0'],
+    'difficulty': difficulty,
+  };
+  SharedPreferences.setMockInitialValues({
+    'app_config_cache': jsonEncode(document),
+  });
+  final client = ConfigClient(
+    baseUrl: 'https://example.invalid',
+    buildNumber: 1,
+    platform: TargetPlatformKind.android,
+    httpClient: MockClient((_) async => throw Exception('offline')),
+  );
+  await client.loadCache();
+  return client;
+}
+
+Future<void> pumpHome(WidgetTester tester, ConfigClient config) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: HomePage(
+        auth: AuthClient(
+          baseUrl: 'https://example.invalid',
+          httpClient: MockClient((_) async => throw Exception('offline')),
+        ),
+        apiBaseUrl: 'https://example.invalid',
+        config: config,
+      ),
+    ),
+  );
+  for (var i = 0; i < 12; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  ladderRoundTripTests();
+
+  group('the flag contract', () {
+    test('an unknown flag is on', () {
+      // A client asking about a feature the server has never heard of is a
+      // NEWER client. Defaulting off would break the newest release every time
+      // config lagged a deploy.
+      const config = AppConfig.fallback;
+      expect(config.flag('a_feature_shipped_today'), isTrue);
+    });
+
+    test('the client and server name the same features', () {
+      // Both lists are hand-written, in different languages. This is the only
+      // thing standing between them and a flag that silently does nothing.
+      const clientNames = {
+        Feature.online,
+        Feature.rooms,
+        Feature.tournaments,
+        Feature.leaderboard,
+        Feature.voice,
+        Feature.ratings,
+        Feature.gameSync,
+        Feature.push,
+        Feature.puzzles,
+        Feature.tutorial,
+        Feature.analysis,
+        Feature.hotSeat,
+        Feature.offline,
+        Feature.premove,
+      };
+      // Mirrors `flag::ALL` in crates/server/src/config.rs.
+      const serverNames = {
+        'online',
+        'rooms',
+        'tournaments',
+        'leaderboard',
+        'voice',
+        'ratings',
+        'game_sync',
+        'push',
+        'puzzles',
+        'tutorial',
+        'analysis',
+        'hot_seat',
+        'offline',
+        'premove',
+      };
+      expect(clientNames, serverNames);
+    });
+  });
+
+  group('switching features off', () {
+    testWidgets('hides the tutorial, puzzles and hot seat', (tester) async {
+      final config = await configWith(flags: {
+        Feature.tutorial: false,
+        Feature.puzzles: false,
+        Feature.hotSeat: false,
+      });
+      await pumpHome(tester, config);
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -600));
+      await tester.pump();
+
+      expect(find.text('How to play'), findsNothing);
+      expect(find.text('Daily puzzle'), findsNothing);
+      expect(find.text('Two players'), findsNothing);
+    });
+
+    testWidgets('leaves them alone when they are on', (tester) async {
+      final config = await configWith(flags: {});
+      await pumpHome(tester, config);
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -600));
+      await tester.pump();
+
+      expect(find.text('Daily puzzle'), findsOneWidget);
+      expect(find.text('Two players'), findsOneWidget);
+    });
+
+    testWidgets('hides rooms and arenas but keeps quick pair', (tester) async {
+      final config = await configWith(flags: {
+        Feature.rooms: false,
+        Feature.tournaments: false,
+      });
+      await pumpHome(tester, config);
+      await tester.tap(find.text('Online'));
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      expect(find.text('Create a room'), findsNothing);
+      expect(find.text('ARENAS'), findsNothing);
+      expect(find.text('QUICK PAIR'), findsOneWidget);
+    });
+
+    testWidgets('takes the whole online tab away when nothing is left',
+        (tester) async {
+      // A tab bar with one tab is a label pretending to be a control.
+      final config = await configWith(flags: {
+        Feature.online: false,
+        Feature.rooms: false,
+        Feature.tournaments: false,
+        Feature.leaderboard: false,
+      });
+      await pumpHome(tester, config);
+
+      expect(find.text('Online'), findsNothing);
+      expect(find.text('Offline'), findsNothing);
+      // ...and the offline half is still fully there.
+      expect(find.text('Play'), findsOneWidget);
+    });
+  });
+
+  group('the served difficulty ladder', () {
+    testWidgets('is used in place of the compiled-in one', (tester) async {
+      // The whole point of serving it: rebalancing the rungs must not need a
+      // release.
+      final config = await configWith(difficulty: [
+        {
+          'level': 1,
+          'name': 'Rebalanced',
+          'description': 'Served from config, not compiled in.',
+          'target_elo': 1234,
+          'search_depth': 2,
+          'move_time_ms': null,
+          'max_nodes': 5000,
+          'blunder_rate': 0.1,
+          'max_blunder_cp': 400,
+          'candidate_moves': 99,
+          'min_think_ms': 100,
+          'max_think_ms': 400,
+        },
+      ]);
+      await pumpHome(tester, config);
+
+      expect(find.text('Rebalanced'), findsOneWidget);
+      expect(find.textContaining('1234'), findsOneWidget);
+    });
+
+    testWidgets('a malformed ladder falls back rather than breaking the game',
+        (tester) async {
+      final config = await configWith(difficulty: [
+        {'level': 1, 'nonsense': true},
+      ]);
+      await pumpHome(tester, config);
+
+      // The compiled-in ladder, unharmed.
+      expect(find.text('Play'), findsOneWidget);
+      expect(find.textContaining('Level'), findsOneWidget);
+    });
+  });
+}
+
+/// The ladder has to survive being exported to config and served back.
+void ladderRoundTripTests() {
+  test('the ladder round-trips through config without losing anything', () {
+    final original = DifficultyLadder.defaults();
+    final back = DifficultyLadder.fromJson(
+      jsonDecode(jsonEncode(original.toJson())) as List<dynamic>,
+    );
+
+    expect(back.levels.length, original.levels.length);
+    for (var i = 0; i < original.levels.length; i++) {
+      final a = original.levels[i];
+      final b = back.levels[i];
+      expect(b.level, a.level);
+      expect(b.name, a.name);
+      expect(b.description, a.description,
+          reason: 'the description is the one line that says what a rung is '
+              'like to play, and it was being dropped on export');
+      expect(b.targetElo, a.targetElo);
+      expect(b.blunderRate, a.blunderRate);
+      expect(b.maxBlunderCentipawns, a.maxBlunderCentipawns);
+      expect(b.limits.depth, a.limits.depth);
+      expect(b.limits.maxNodes, a.limits.maxNodes);
+      expect(b.limits.moveTime, a.limits.moveTime);
+      expect(b.minThinkTime, a.minThinkTime);
+      expect(b.maxThinkTime, a.maxThinkTime);
+    }
+  });
+}

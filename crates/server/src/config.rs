@@ -74,6 +74,64 @@ pub struct Maintenance {
     pub eta: Option<String>,
 }
 
+/// Every feature that can be switched off, by name.
+///
+/// Named constants rather than string literals at each call site, because a
+/// kill switch that silently does nothing when somebody types `tournament`
+/// instead of `tournaments` is worse than no kill switch: it reports success
+/// and changes nothing. The client has the same list.
+///
+/// Adding one here is not enough on its own. A flag is only a kill switch if
+/// the feature's own endpoint refuses when it is off — see `require_flag` —
+/// because an old or hostile client will simply ignore the document.
+pub mod flag {
+    /// Matchmade rated games.
+    pub const ONLINE: &str = "online";
+    /// Private rooms by code.
+    pub const ROOMS: &str = "rooms";
+    /// Arena tournaments.
+    pub const TOURNAMENTS: &str = "tournaments";
+    /// The rating board.
+    pub const LEADERBOARD: &str = "leaderboard";
+    /// Player-to-player audio.
+    pub const VOICE: &str = "voice";
+    /// Whether finished games move ratings.
+    pub const RATINGS: &str = "ratings";
+    /// Uploading games played offline.
+    pub const GAME_SYNC: &str = "game_sync";
+    /// Push notifications.
+    pub const PUSH: &str = "push";
+    /// The puzzle trainer.
+    pub const PUZZLES: &str = "puzzles";
+    /// The how-to-play course.
+    pub const TUTORIAL: &str = "tutorial";
+    /// Post-game review.
+    pub const ANALYSIS: &str = "analysis";
+    /// Two players on one phone.
+    pub const HOT_SEAT: &str = "hot_seat";
+    /// Playing the computer offline.
+    pub const OFFLINE: &str = "offline";
+    /// Premove.
+    pub const PREMOVE: &str = "premove";
+
+    pub const ALL: [&str; 14] = [
+        ONLINE,
+        ROOMS,
+        TOURNAMENTS,
+        LEADERBOARD,
+        VOICE,
+        RATINGS,
+        GAME_SYNC,
+        PUSH,
+        PUZZLES,
+        TUTORIAL,
+        ANALYSIS,
+        HOT_SEAT,
+        OFFLINE,
+        PREMOVE,
+    ];
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
     pub config_version: i64,
@@ -110,12 +168,7 @@ impl Default for AppConfig {
                 message: None,
                 eta: None,
             },
-            flags: BTreeMap::from([
-                ("voice".to_owned(), true),
-                ("ranked".to_owned(), true),
-                ("puzzles".to_owned(), true),
-                ("premove".to_owned(), true),
-            ]),
+            flags: BTreeMap::from(flag::ALL.map(|name| (name.to_owned(), true))),
             time_controls: ["1+0", "3+2", "5+0", "10+0", "15+10"]
                 .map(str::to_owned)
                 .to_vec(),

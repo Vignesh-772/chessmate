@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::auth::jwt::{ACCESS_TOKEN_TTL, AgeBracket, Jwt, RefreshToken};
 use crate::auth::verifier::{DeviceVerifier, OidcVerifier, VerifiedIdentity, VerifyError};
-use crate::config::{self, Gate, Platform};
+use crate::config::{self, AppConfig, Gate, Platform};
 use crate::store::{self, RefreshOutcome, StoreError};
 
 /// The identity providers this deployment is configured for.
@@ -57,12 +57,15 @@ pub struct AppState {
     /// state for a development instance.
     pub livekit: std::sync::Arc<Option<crate::voice::LiveKit>>,
     pub livekit_url: String,
+    /// Shared secret for `PUT /v1/app-config`. None disables the endpoint
+    /// outright — an unset secret must never mean "no check".
+    pub admin_token: Option<String>,
 }
 
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
-        .route("/v1/app-config", get(app_config))
+        .route("/v1/app-config", get(app_config).put(put_config))
         .route("/v1/auth/exchange", post(exchange))
         .route("/v1/auth/refresh", post(refresh))
         .route("/v1/me", get(me))
@@ -511,6 +514,7 @@ async fn voice_token(
     Json(request): Json<VoiceTokenRequest>,
 ) -> Result<Json<VoiceTokenResponse>, ApiError> {
     let me = authenticate(&state, &headers)?;
+    require_flag(&state, crate::config::flag::VOICE).await?;
     let user = store::user(&state.db, me).await?.ok_or_else(|| {
         ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "unknown account")
     })?;
@@ -592,6 +596,31 @@ fn caller(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError> {
         .verify_access(token)
         .map_err(|e| ApiError::new(StatusCode::UNAUTHORIZED, "invalid_token", e.to_string()))?;
     Ok(claims.sub)
+}
+
+/// Refuses when a feature is switched off.
+///
+/// This is what makes a flag a kill switch rather than a suggestion. The client
+/// hides a disabled feature so nobody is offered a dead button, but an old
+/// build has never heard of the flag and a hostile one does not care, so the
+/// endpoint has to say no as well.
+///
+/// A config that cannot be read fails OPEN. The alternative is that a database
+/// blip switches the whole product off, which is a far worse outage than
+/// briefly serving a feature somebody meant to disable.
+async fn require_flag(state: &AppState, name: &'static str) -> Result<(), ApiError> {
+    let document = match store::load_config(&state.db).await {
+        Ok(document) => document,
+        Err(_) => return Ok(()),
+    };
+    if document.flag(name) {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        StatusCode::FORBIDDEN,
+        "feature_disabled",
+        format!("{name} is switched off right now"),
+    ))
 }
 
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<UserView>, ApiError> {
@@ -776,6 +805,7 @@ async fn create_room(
     Json(body): Json<CreateRoom>,
 ) -> Result<Json<RoomView>, ApiError> {
     let host = caller(&state, &headers)?;
+    require_flag(&state, crate::config::flag::ROOMS).await?;
     if crate::game::room::parse_time_control(&body.time_control).is_none() {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -798,6 +828,7 @@ async fn join_room(
     Json(body): Json<JoinRoom>,
 ) -> Result<Json<RoomView>, ApiError> {
     let guest = caller(&state, &headers)?;
+    require_flag(&state, crate::config::flag::ROOMS).await?;
     let room = store::claim_room(&state.db, body.code.trim(), guest)
         .await?
         .ok_or_else(|| {
@@ -927,6 +958,7 @@ async fn list_tournaments(
     headers: HeaderMap,
 ) -> Result<Json<Vec<TournamentView>>, ApiError> {
     caller(&state, &headers)?;
+    require_flag(&state, crate::config::flag::TOURNAMENTS).await?;
     let list = store::tournaments(&state.db).await?;
     Ok(Json(list.into_iter().map(Into::into).collect()))
 }
@@ -953,6 +985,7 @@ async fn create_tournament(
     Json(body): Json<CreateTournament>,
 ) -> Result<Json<TournamentView>, ApiError> {
     let creator = caller(&state, &headers)?;
+    require_flag(&state, crate::config::flag::TOURNAMENTS).await?;
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > 60 {
         return Err(ApiError::new(
@@ -1030,6 +1063,7 @@ async fn join_tournament(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     let user = caller(&state, &headers)?;
+    require_flag(&state, crate::config::flag::TOURNAMENTS).await?;
     if store::join_tournament(&state.db, id, user).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -1087,6 +1121,7 @@ async fn leaderboard(
     Query(query): Query<LeaderboardQuery>,
 ) -> Result<Json<LeaderboardView>, ApiError> {
     let caller_id = caller(&state, &headers)?;
+    require_flag(&state, crate::config::flag::LEADERBOARD).await?;
     // An unknown pool is a client typo, not a reason to fail: blitz is the one
     // most games are played at.
     let speed = query
@@ -1151,6 +1186,7 @@ async fn sync_local_games(
     Json(body): Json<SyncLocalGames>,
 ) -> Result<Json<SyncResult>, ApiError> {
     let user = caller(&state, &headers)?;
+    require_flag(&state, crate::config::flag::GAME_SYNC).await?;
     // A bound on the batch: this endpoint takes client-authored rows, so an
     // unbounded body is an invitation to fill the table from one request.
     if body.games.len() > 200 {
@@ -1232,6 +1268,7 @@ async fn register_push(
     Json(body): Json<RegisterPush>,
 ) -> Result<StatusCode, ApiError> {
     let user = caller(&state, &headers)?;
+    require_flag(&state, crate::config::flag::PUSH).await?;
     let platform = match body.platform.as_str() {
         p @ ("android" | "ios") => p,
         _ => {
@@ -1266,4 +1303,54 @@ async fn forget_push(
     caller(&state, &headers)?;
     store::forget_push_token(&state.db, &body.token).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ---- administration -------------------------------------------------------
+
+/// Replaces the served configuration.
+///
+/// Guarded by a shared secret from `ADMIN_TOKEN` rather than by an account
+/// role, because there is no admin role yet and inventing one to protect a
+/// single endpoint would be the wrong shape. With the variable unset the
+/// endpoint is not merely unauthenticated but absent: an unset secret must
+/// never mean "no check".
+///
+/// The whole document is replaced rather than patched. A partial update to a
+/// document that carries kill switches is how you turn off a feature and
+/// accidentally reset the minimum supported build.
+async fn put_config(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(document): Json<AppConfig>,
+) -> Result<Json<AppConfig>, ApiError> {
+    let Some(expected) = state.admin_token.as_deref() else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_enabled",
+            "configuration is not writable on this server",
+        ));
+    };
+    let offered = headers
+        .get("x-admin-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    // Constant-time compare: this is a bearer secret and a timing oracle on it
+    // is a real, if slow, way in.
+    let ok = offered.len() == expected.len()
+        && offered
+            .bytes()
+            .zip(expected.bytes())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0;
+    if !ok {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "bad_admin_token",
+            "wrong admin token",
+        ));
+    }
+
+    let saved = store::save_config(&state.db, &document).await?;
+    tracing::info!(version = saved.config_version, "configuration replaced");
+    Ok(Json(saved))
 }

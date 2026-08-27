@@ -1,4 +1,4 @@
-package com.chessmate.chessmate
+package vickapp.chessmate
 
 import io.flutter.embedding.android.FlutterActivity
 

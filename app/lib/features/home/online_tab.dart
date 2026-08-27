@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/auth/auth_client.dart';
+import '../../core/config/app_config.dart';
+import '../../core/config/config_client.dart';
 import '../../core/firebase/push_registration.dart';
 import '../../core/storage/game_sync.dart';
 import '../account/sign_in.dart';
@@ -31,11 +33,15 @@ class OnlineTab extends StatefulWidget {
     required this.auth,
     required this.apiBaseUrl,
     this.voiceTransport,
+    this.config,
   });
 
   final AuthClient auth;
   final String apiBaseUrl;
   final VoiceTransport? voiceTransport;
+
+  /// Which features are on. Null means everything.
+  final ConfigClient? config;
 
   @override
   State<OnlineTab> createState() => _OnlineTabState();
@@ -54,6 +60,13 @@ class _OnlineTabState extends State<OnlineTab> {
   /// Set while a game page is on top, so a match arriving for that game is not
   /// pushed a second time by this screen.
   bool _inGame = false;
+
+  bool _flag(String name) => widget.config?.config.flag(name) ?? true;
+
+  /// The time controls the server offers, so a new one needs no release.
+  List<String> get _timeControls =>
+      widget.config?.config.timeControls ??
+      const ['1+0', '3+2', '5+0', '10+0'];
 
   String get _api => widget.apiBaseUrl;
   String get _ws => _api.replaceFirst('http', 'ws');
@@ -93,7 +106,9 @@ class _OnlineTabState extends State<OnlineTab> {
     // Offline games are pushed up whenever there is an account to attach them
     // to. Failure is silent: a game that does not upload today uploads
     // tomorrow, and the local copy is the one that matters.
-    unawaited(GameSync(baseUrl: _api, accessToken: token).push());
+    if (_flag(Feature.gameSync)) {
+      unawaited(GameSync(baseUrl: _api, accessToken: token).push());
+    }
   }
 
   Future<void> _refresh() async {
@@ -101,8 +116,11 @@ class _OnlineTabState extends State<OnlineTab> {
     if (token == null) return;
     final profile =
         await ProfileClient(baseUrl: _api, accessToken: token).me();
-    final arenas =
-        await TournamentsClient(baseUrl: _api, accessToken: token).list();
+    // Not asked for at all when arenas are off: the endpoint would refuse, and
+    // a request made only to be refused is a request worth not making.
+    final arenas = _flag(Feature.tournaments)
+        ? await TournamentsClient(baseUrl: _api, accessToken: token).list()
+        : const <Tournament>[];
     if (!mounted) return;
     setState(() {
       _profile = profile;
@@ -219,7 +237,7 @@ class _OnlineTabState extends State<OnlineTab> {
     // that has not started is the one moment where being told later is
     // obviously useful, and a notification prompt before anything has happened
     // is how you get it refused for good.
-    if (!arena.isRunning) {
+    if (!arena.isRunning && _flag(Feature.push)) {
       unawaited(
         PushRegistration(baseUrl: _api, accessToken: token).enable(),
       );
@@ -272,85 +290,93 @@ class _OnlineTabState extends State<OnlineTab> {
             signedIn: widget.auth.isSignedIn,
             onTap: _openProfile,
           ),
-          const SizedBox(height: 12),
-          _BigAction(
-            icon: Icons.leaderboard_outlined,
-            label: 'Leaderboard',
-            onTap: _openLeaderboard,
-            wide: true,
-          ),
-          const SizedBox(height: 26),
-          const Eyebrow('Quick pair'),
-          const SizedBox(height: 6),
-          const Text(
-            'Rated. You are matched with somebody near your rating.',
-            style: TextStyle(color: muted, fontSize: 12.5, height: 1.35),
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final control in const ['1+0', '3+2', '5+0', '10+0'])
-                ChipButton(
-                  label: control,
-                  onTap: _signingIn ? null : () => _openGame(control),
-                ),
-            ],
-          ),
-          if (_signingIn)
-            const Padding(
-              padding: EdgeInsets.only(top: 12),
-              child: LinearProgressIndicator(
-                color: brass,
-                backgroundColor: hairline,
-              ),
+          if (_flag(Feature.leaderboard)) ...[
+            const SizedBox(height: 12),
+            _BigAction(
+              icon: Icons.leaderboard_outlined,
+              label: 'Leaderboard',
+              onTap: _openLeaderboard,
+              wide: true,
             ),
-          const SizedBox(height: 26),
-          const Eyebrow('Play a friend'),
-          const SizedBox(height: 6),
-          const Text(
-            'Share a five-character code. Unrated, so nobody is farming '
-            'anybody.',
-            style: TextStyle(color: muted, fontSize: 12.5, height: 1.35),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: _BigAction(
-                  icon: Icons.add_circle_outline,
-                  label: 'Create a room',
-                  onTap: _hostRoom,
+          ],
+          if (_flag(Feature.online)) ...[
+            const SizedBox(height: 26),
+            const Eyebrow('Quick pair'),
+            const SizedBox(height: 6),
+            const Text(
+              'Rated. You are matched with somebody near your rating.',
+              style: TextStyle(color: muted, fontSize: 12.5, height: 1.35),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final control in _timeControls)
+                  ChipButton(
+                    label: control,
+                    onTap: _signingIn ? null : () => _openGame(control),
+                  ),
+              ],
+            ),
+            if (_signingIn)
+              const Padding(
+                padding: EdgeInsets.only(top: 12),
+                child: LinearProgressIndicator(
+                  color: brass,
+                  backgroundColor: hairline,
                 ),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _BigAction(
-                  icon: Icons.login,
-                  label: 'Join with a code',
-                  onTap: _joinRoom,
+          ],
+          if (_flag(Feature.rooms)) ...[
+            const SizedBox(height: 26),
+            const Eyebrow('Play a friend'),
+            const SizedBox(height: 6),
+            const Text(
+              'Share a five-character code. Unrated, so nobody is farming '
+              'anybody.',
+              style: TextStyle(color: muted, fontSize: 12.5, height: 1.35),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: _BigAction(
+                    icon: Icons.add_circle_outline,
+                    label: 'Create a room',
+                    onTap: _hostRoom,
+                  ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 26),
-          Row(
-            children: [
-              const Expanded(child: Eyebrow('Arenas')),
-              TextButton(
-                onPressed: _createArena,
-                style: TextButton.styleFrom(foregroundColor: brass),
-                child: const Text('New arena'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 2),
-          _ArenaList(
-            arenas: _arenas,
-            onOpen: _openArena,
-            signedIn: widget.auth.isSignedIn,
-          ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _BigAction(
+                    icon: Icons.login,
+                    label: 'Join with a code',
+                    onTap: _joinRoom,
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (_flag(Feature.tournaments)) ...[
+            const SizedBox(height: 26),
+            Row(
+              children: [
+                const Expanded(child: Eyebrow('Arenas')),
+                TextButton(
+                  onPressed: _createArena,
+                  style: TextButton.styleFrom(foregroundColor: brass),
+                  child: const Text('New arena'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 2),
+            _ArenaList(
+              arenas: _arenas,
+              onOpen: _openArena,
+              signedIn: widget.auth.isSignedIn,
+            ),
+          ],
         ],
       ),
     );

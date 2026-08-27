@@ -11,6 +11,8 @@ import '../puzzles/puzzle.dart';
 import '../puzzles/puzzle_page.dart';
 import 'dart:async';
 
+import '../../core/config/app_config.dart';
+import '../../core/config/config_client.dart';
 import '../../core/settings.dart';
 import '../tutorial/lesson.dart';
 import '../tutorial/tutorial_page.dart';
@@ -21,18 +23,42 @@ import 'strength_ladder.dart';
 /// Everything that works with no server: the computer, puzzles, and two people
 /// on one phone.
 class OfflineTab extends StatefulWidget {
-  const OfflineTab({super.key});
+  const OfflineTab({super.key, this.config});
+
+  /// Which features are on. Null means everything, which is what a test and a
+  /// config outage both look like.
+  final ConfigClient? config;
 
   @override
   State<OfflineTab> createState() => _OfflineTabState();
 }
 
 class _OfflineTabState extends State<OfflineTab> {
-  final _ladder = DifficultyLadder.defaults();
+  /// The ladder as the server serves it, falling back to what shipped.
+  ///
+  /// This is the whole point of serving it: the rungs can be rebalanced from
+  /// telemetry without anybody installing anything. A config outage gives the
+  /// compiled-in ladder, which is why that is a real fallback and not dead
+  /// code.
+  late final DifficultyLadder _ladder = _resolveLadder();
+
+  DifficultyLadder _resolveLadder() {
+    final served = widget.config?.config.difficulty;
+    if (served == null || served.isEmpty) return DifficultyLadder.defaults();
+    try {
+      return DifficultyLadder.fromJson(served);
+    } on Object {
+      // A malformed ladder must not make the game unplayable.
+      return DifficultyLadder.defaults();
+    }
+  }
+
+  bool _flag(String name) => widget.config?.config.flag(name) ?? true;
 
   /// Opens on the level the player settled on last time, so somebody who has
   /// found their rung does not have to find it again.
-  late int _level = Settings.instance.defaultLevel;
+  late int _level = Settings.instance.defaultLevel
+      .clamp(1, _ladder.levels.length);
 
   /// Null means "let the computer decide", which is what most players want.
   Side? _preferredSide;
@@ -277,42 +303,48 @@ class _OfflineTabState extends State<OfflineTab> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Eyebrow('Learn'),
-            const SizedBox(height: 10),
-            ChipButton(
+            if (_flag(Feature.tutorial)) ...[
+              const Eyebrow('Learn'),
+              const SizedBox(height: 10),
+              ChipButton(
               label: TutorialProgress.instance.finished
                   ? 'How to play  ·  done'
                   : 'How to play'
                       '${TutorialProgress.instance.completed > 0 ? '  ·  '
                           '${TutorialProgress.instance.completed}'
                           '/${course.length}' : ''}',
-              onTap: _openTutorial,
-            ),
-            const SizedBox(height: 24),
-            const Eyebrow('Practise'),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                ChipButton(label: 'Daily puzzle', onTap: _openDaily),
-                ChipButton(
-                  label: savedPuzzles == 0
-                      ? 'Your mistakes'
-                      : 'Your mistakes ($savedPuzzles)',
-                  onTap: savedPuzzles == 0 ? null : _openMistakes,
-                ),
-              ],
-            ),
-            const SizedBox(height: 24),
-            const Eyebrow('Same phone'),
-            const SizedBox(height: 10),
-            ChipButton(
-              label: 'Two players',
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const HotSeatPage()),
+                onTap: _openTutorial,
               ),
-            ),
+              const SizedBox(height: 24),
+            ],
+            if (_flag(Feature.puzzles)) ...[
+              const Eyebrow('Practise'),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ChipButton(label: 'Daily puzzle', onTap: _openDaily),
+                  ChipButton(
+                    label: savedPuzzles == 0
+                        ? 'Your mistakes'
+                        : 'Your mistakes ($savedPuzzles)',
+                    onTap: savedPuzzles == 0 ? null : _openMistakes,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
+            ],
+            if (_flag(Feature.hotSeat)) ...[
+              const Eyebrow('Same phone'),
+              const SizedBox(height: 10),
+              ChipButton(
+                label: 'Two players',
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const HotSeatPage()),
+                ),
+              ),
+            ],
           ],
         ),
       );
