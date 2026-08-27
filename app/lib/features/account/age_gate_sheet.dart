@@ -12,11 +12,15 @@ import '../../core/auth/auth_client.dart';
 /// whether voice is allowed, not when somebody was born, and storing the second
 /// to answer the first creates an obligation we would then have to protect,
 /// justify and delete on request.
+/// What the sheet came back with: an age, or a request to sign back in.
+typedef AgeGateChoice = ({AgeBracket? bracket, bool returning});
+
 class AgeGateSheet extends StatelessWidget {
   const AgeGateSheet({super.key});
 
-  /// Returns the chosen bracket, or null if they backed out.
-  static Future<AgeBracket?> show(BuildContext context) => showModalBottomSheet<AgeBracket>(
+  /// Returns the choice, or null if they backed out.
+  static Future<AgeGateChoice?> show(BuildContext context) =>
+      showModalBottomSheet<AgeGateChoice>(
         context: context,
         isScrollControlled: true,
         showDragHandle: true,
@@ -56,9 +60,24 @@ class AgeGateSheet extends StatelessWidget {
                 child: _Choice(
                   title: choice.$2,
                   detail: choice.$3,
-                  onTap: () => Navigator.of(context).pop(choice.$1),
+                  onTap: () => Navigator.of(context)
+                      .pop((bracket: choice.$1, returning: false)),
                 ),
               ),
+            const SizedBox(height: 4),
+            const Divider(),
+            const SizedBox(height: 4),
+            // For somebody who has played before. Signing back in must not ask
+            // the age question again: that answer governs whether voice is
+            // available, and making it re-answerable on a new phone would make
+            // the gate pointless.
+            Center(
+              child: TextButton(
+                onPressed: () => Navigator.of(context)
+                    .pop((bracket: null, returning: true)),
+                child: const Text('I already have an account'),
+              ),
+            ),
           ],
         ),
       ),

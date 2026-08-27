@@ -1176,3 +1176,184 @@ async fn somebody_in_a_live_game_cannot_walk_out_of_it_through_a_room() {
 
     server.cleanup().await;
 }
+
+/// A device account, as the app makes one on first launch.
+async fn fresh_session(server: &TestServer, device: &str) -> serde_json::Value {
+    let (status, session) = server
+        .request(
+            "POST",
+            "/v1/auth/exchange",
+            "",
+            serde_json::json!({
+                "provider": "device",
+                "token": device,
+                "age_bracket": "adult"
+            }),
+        )
+        .await;
+    assert_eq!(status, 200, "{session}");
+    session
+}
+
+#[tokio::test]
+async fn an_account_is_real_from_the_first_launch() {
+    // "Guest" was never true of the account, only of how it started. It has a
+    // name, an id and a rating from the moment it exists.
+    let server = start().await;
+    let session = fresh_session(&server, "first-launch-0123456789abcdef").await;
+    let user = &session["user"];
+
+    assert!(!user["display_name"].as_str().unwrap().is_empty());
+    assert_ne!(user["display_name"], "Player", "not a placeholder name");
+    assert_eq!(user["public_id"].as_str().unwrap().len(), 6);
+    assert_eq!(
+        user["linked_providers"].as_array().unwrap().len(),
+        0,
+        "nothing linked yet, which is the only thing that is actually missing"
+    );
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn linking_an_email_lets_the_same_account_be_reached_again() {
+    let server = start().await;
+    let session = fresh_session(&server, "email-link-0123456789abcdef").await;
+    let token = session["access_token"].as_str().unwrap().to_owned();
+    let original_id = session["user"]["id"].as_str().unwrap().to_owned();
+    let original_public = session["user"]["public_id"].as_str().unwrap().to_owned();
+
+    // Rename first, so we can tell it is the same account and not a new one.
+    server
+        .request(
+            "POST",
+            "/v1/me/name",
+            &token,
+            serde_json::json!({"display_name": "Recognisable"}),
+        )
+        .await;
+
+    let (status, linked) = server
+        .request(
+            "POST",
+            "/v1/auth/email/link",
+            &token,
+            serde_json::json!({"email": "Vicky@Example.COM", "password": "correct horse"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{linked}");
+    assert_eq!(
+        linked["linked_providers"].as_array().unwrap(),
+        &vec![serde_json::json!("email")]
+    );
+
+    // A different device signs in with the address, in a different case.
+    let (status, back) = server
+        .request(
+            "POST",
+            "/v1/auth/email/sign-in",
+            "",
+            serde_json::json!({"email": "vicky@example.com", "password": "correct horse"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{back}");
+    assert_eq!(
+        back["user"]["id"], original_id,
+        "it must be the SAME account, not a new one"
+    );
+    assert_eq!(back["user"]["public_id"], original_public);
+    assert_eq!(back["user"]["display_name"], "Recognisable");
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_wrong_password_and_an_unknown_address_are_indistinguishable() {
+    // Telling them apart lets anybody test whether an address has an account
+    // here, and the person actually typing cannot act on the difference.
+    let server = start().await;
+    let session = fresh_session(&server, "enumeration-0123456789abcd").await;
+    server
+        .request(
+            "POST",
+            "/v1/auth/email/link",
+            session["access_token"].as_str().unwrap(),
+            serde_json::json!({"email": "real@example.com", "password": "correct horse"}),
+        )
+        .await;
+
+    let (wrong_password, a) = server
+        .request(
+            "POST",
+            "/v1/auth/email/sign-in",
+            "",
+            serde_json::json!({"email": "real@example.com", "password": "not it at all"}),
+        )
+        .await;
+    let (unknown_address, b) = server
+        .request(
+            "POST",
+            "/v1/auth/email/sign-in",
+            "",
+            serde_json::json!({"email": "nobody@example.com", "password": "not it at all"}),
+        )
+        .await;
+
+    assert_eq!(wrong_password, 401);
+    assert_eq!(unknown_address, 401);
+    assert_eq!(a["error"], b["error"], "the same error");
+    assert_eq!(a["message"], b["message"], "and the same wording");
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn an_email_cannot_be_linked_to_two_accounts() {
+    // The second person is told to sign in rather than having the address
+    // quietly moved: taking a rating history away from whoever had it is not
+    // something to do silently.
+    let server = start().await;
+    let first = fresh_session(&server, "taken-one-0123456789abcdef").await;
+    let second = fresh_session(&server, "taken-two-0123456789abcdef").await;
+
+    let (status, _) = server
+        .request(
+            "POST",
+            "/v1/auth/email/link",
+            first["access_token"].as_str().unwrap(),
+            serde_json::json!({"email": "shared@example.com", "password": "correct horse"}),
+        )
+        .await;
+    assert_eq!(status, 200);
+
+    let (status, body) = server
+        .request(
+            "POST",
+            "/v1/auth/email/link",
+            second["access_token"].as_str().unwrap(),
+            serde_json::json!({"email": "shared@example.com", "password": "different one"}),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], "email_taken");
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_short_password_is_refused_before_it_is_stored() {
+    let server = start().await;
+    let session = fresh_session(&server, "weak-pass-0123456789abcdef").await;
+    let (status, body) = server
+        .request(
+            "POST",
+            "/v1/auth/email/link",
+            session["access_token"].as_str().unwrap(),
+            serde_json::json!({"email": "short@example.com", "password": "abc"}),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"], "weak_password");
+
+    server.cleanup().await;
+}

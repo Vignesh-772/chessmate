@@ -95,7 +95,7 @@ class Profile {
     required this.id,
     required this.publicId,
     required this.displayName,
-    required this.isGuest,
+    required this.linkedProviders,
     required this.ratings,
     required this.wins,
     required this.draws,
@@ -111,7 +111,18 @@ class Profile {
   /// an alphabet with no 0/O or 1/I/L, because it gets typed by hand.
   final String publicId;
   final String displayName;
-  final bool isGuest;
+
+  /// Everything this account can be reached by, other than the device it was
+  /// made on. Empty means it lives on this phone and nowhere else.
+  ///
+  /// Deliberately not "is guest". The account has been real since first
+  /// launch — it has a name, an id, a rating and a game history. What it may
+  /// not have is a way back to it from a second phone, and that is a different
+  /// and much more useful thing to tell somebody.
+  final List<String> linkedProviders;
+
+  bool get isRecoverable => linkedProviders.isNotEmpty;
+  bool get hasEmail => linkedProviders.contains('email');
   final List<RatingEntry> ratings;
   final int wins;
   final int draws;
@@ -131,7 +142,10 @@ class Profile {
       id: user['id'] as String? ?? '',
       publicId: user['public_id'] as String? ?? '',
       displayName: user['display_name'] as String? ?? 'Player',
-      isGuest: user['is_guest'] as bool? ?? true,
+      linkedProviders: [
+        for (final p in (user['linked_providers'] as List<dynamic>? ?? const []))
+          p as String,
+      ],
       ratings: [
         for (final r in (json['ratings'] as List<dynamic>? ?? const []))
           RatingEntry.fromJson(r as Map<String, dynamic>),
@@ -221,20 +235,34 @@ class ProfileClient {
     }
   }
 
+  /// Attaches an email and password to this account.
+  ///
+  /// Not a sign-up: the account already exists and is holding the player's
+  /// rating. This is how they get back to it from another phone.
+  Future<String?> linkEmail(String email, String password) =>
+      _authPost('/v1/auth/email/link', {
+        'email': email,
+        'password': password,
+      });
+
   /// Attaches a Google or Apple identity to this account.
   ///
   /// Returns the server's message, or null on success. Until this deployment
   /// has OAuth credentials the server says so plainly, which is the honest
   /// thing to show rather than a button that appears to do nothing.
-  Future<String?> link(String provider, String token) async {
+  Future<String?> link(String provider, String token) =>
+      _authPost('/v1/auth/link', {'provider': provider, 'token': token});
+
+  /// Returns the server's complaint, or null on success.
+  Future<String?> _authPost(String path, Map<String, dynamic> body) async {
     try {
       final response = await _http
           .post(
-            Uri.parse('$baseUrl/v1/auth/link'),
+            Uri.parse('$baseUrl$path'),
             headers: {..._headers, 'content-type': 'application/json'},
-            body: jsonEncode({'provider': provider, 'token': token}),
+            body: jsonEncode(body),
           )
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 15));
       if (response.statusCode < 300) return null;
       final json = jsonDecode(response.body) as Map<String, dynamic>;
       return json['message'] as String? ?? 'That did not work.';

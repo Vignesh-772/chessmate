@@ -1636,3 +1636,205 @@ pub async fn rename_user(pool: &PgPool, id: Uuid, name: &str) -> Result<(), Stor
         .await?;
     Ok(())
 }
+
+// ---- email identities ------------------------------------------------------
+
+/// Normalises an address for storage and lookup.
+///
+/// Lower-cased and trimmed, and nothing else. Stripping dots or `+tags` is a
+/// Gmail convention, not a rule, and applying it to every provider silently
+/// merges addresses that really are different people.
+#[must_use]
+pub fn normalise_email(email: &str) -> String {
+    email.trim().to_lowercase()
+}
+
+/// Whether an address looks like one at all.
+///
+/// Deliberately loose. The only real test of an address is sending to it, and
+/// a strict regex here rejects valid addresses far more often than it catches
+/// invalid ones.
+#[must_use]
+pub fn looks_like_email(email: &str) -> bool {
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && email.len() <= 254
+        && !email.chars().any(char::is_whitespace)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EmailError {
+    #[error("that email is already linked to another account")]
+    Taken,
+    #[error("database error: {0}")]
+    Store(#[from] StoreError),
+}
+
+/// Attaches an email and password to an existing account.
+///
+/// The password is hashed with Argon2id and a fresh salt. The PHC string it
+/// produces carries its own parameters, so raising the cost later does not
+/// invalidate hashes made today.
+pub async fn link_email(
+    pool: &PgPool,
+    user_id: Uuid,
+    email: &str,
+    password: &str,
+) -> Result<(), EmailError> {
+    use argon2::password_hash::{PasswordHasher, SaltString, rand_core::OsRng};
+
+    let email = normalise_email(email);
+    let salt = SaltString::generate(&mut OsRng);
+    let hash = argon2::Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|e| StoreError::Corrupt(format!("hashing password: {e}")))?
+        .to_string();
+
+    let result = sqlx::query(
+        "insert into identities (id, user_id, provider, subject, secret_hash) \
+         values ($1, $2, 'email', $3, $4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(user_id)
+    .bind(&email)
+    .bind(&hash)
+    .execute(pool)
+    .await;
+
+    match result {
+        Ok(_) => Ok(()),
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Err(EmailError::Taken),
+        Err(e) => Err(EmailError::Store(e.into())),
+    }
+}
+
+/// The account this email and password belong to, if the password is right.
+///
+/// Returns None for both "no such email" and "wrong password", deliberately:
+/// telling them apart is an account-enumeration oracle, and the person typing
+/// cannot act on the difference anyway.
+pub async fn user_for_email(
+    pool: &PgPool,
+    email: &str,
+    password: &str,
+) -> Result<Option<User>, StoreError> {
+    use argon2::password_hash::{PasswordHash, PasswordVerifier};
+
+    let email = normalise_email(email);
+    let row: Option<(Uuid, String)> = sqlx::query_as(
+        "select user_id, secret_hash from identities \
+         where provider = 'email' and lower(subject) = $1 and secret_hash is not null",
+    )
+    .bind(&email)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some((user_id, stored)) = row else {
+        // Hash anyway so a missing address does not answer faster than a wrong
+        // password. The work is the point; the result is discarded.
+        let _ = argon2::Argon2::default().verify_password(
+            password.as_bytes(),
+            &PasswordHash::new(DUMMY_HASH).expect("static hash parses"),
+        );
+        return Ok(None);
+    };
+
+    let Ok(parsed) = PasswordHash::new(&stored) else {
+        return Err(StoreError::Corrupt("unreadable password hash".to_owned()));
+    };
+    if argon2::Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_err()
+    {
+        return Ok(None);
+    }
+    user(pool, user_id).await
+}
+
+/// A real Argon2id hash of a value nobody knows, so the no-such-account path
+/// costs the same as the wrong-password one.
+const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$\
+                          c29tZXNhbHRzb21lc2FsdA$\
+                          8bJ8bCTNJ0nWFYVWJ0z6MJz1lqZ1zJx1lqZ1zJx1lqY";
+
+/// Which providers this account can be reached by, other than the device it
+/// was made on.
+pub async fn linked_providers(pool: &PgPool, user_id: Uuid) -> Result<Vec<String>, StoreError> {
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "select distinct provider from identities \
+         where user_id = $1 and provider <> 'device' order by provider",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(p,)| p).collect())
+}
+
+#[cfg(test)]
+mod email_tests {
+    use super::{looks_like_email, normalise_email};
+
+    #[test]
+    fn normalising_only_lowercases_and_trims() {
+        assert_eq!(normalise_email("  Vicky@Example.COM "), "vicky@example.com");
+        // Dots and +tags are a Gmail convention, not a rule. Stripping them
+        // everywhere silently merges addresses belonging to different people.
+        assert_eq!(
+            normalise_email("a.b+chess@example.com"),
+            "a.b+chess@example.com"
+        );
+    }
+
+    #[test]
+    fn accepts_addresses_people_actually_have() {
+        for good in [
+            "vicky@example.com",
+            "a.b+chess@sub.example.co.uk",
+            "x@y.io",
+            "vignesh_srinivasan@example.org",
+        ] {
+            assert!(looks_like_email(good), "{good} should be accepted");
+        }
+    }
+
+    #[test]
+    fn rejects_things_that_are_not_addresses() {
+        for bad in [
+            "",
+            "vicky",
+            "@example.com",
+            "vicky@",
+            "vicky@localhost",
+            "vicky @example.com",
+            "vicky@.com",
+            "vicky@com.",
+        ] {
+            assert!(!looks_like_email(bad), "{bad} should be rejected");
+        }
+    }
+}
+
+#[cfg(test)]
+mod dummy_hash_tests {
+    use super::DUMMY_HASH;
+    use argon2::password_hash::{PasswordHash, PasswordVerifier};
+
+    #[test]
+    fn the_timing_decoy_hash_actually_parses() {
+        // It is behind an .expect() on the no-such-email path, so if it does
+        // not parse the server panics for exactly the input an attacker would
+        // send: an address that does not exist.
+        let parsed = PasswordHash::new(DUMMY_HASH).expect("the decoy hash must parse");
+        assert!(
+            argon2::Argon2::default()
+                .verify_password(b"anything at all", &parsed)
+                .is_err(),
+            "and must not match a password"
+        );
+    }
+}

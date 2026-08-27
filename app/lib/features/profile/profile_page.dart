@@ -129,6 +129,36 @@ class _ProfilePageState extends State<ProfilePage> {
     await _load();
   }
 
+  /// Adds an email and password to this account.
+  ///
+  /// Not a sign-up screen, and worded so: the account already exists and is
+  /// holding their rating. This is only about being able to reach it again.
+  Future<void> _linkEmail(Profile profile) async {
+    final result = await showModalBottomSheet<({String email, String password})>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: _raised,
+      builder: (_) => const _EmailSheet(),
+    );
+    if (result == null || !mounted) return;
+
+    final complaint =
+        await widget.client.linkEmail(result.email, result.password);
+    if (!mounted) return;
+    if (complaint != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(complaint)));
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Email added. Your games will follow you now.'),
+      ),
+    );
+    await _load();
+  }
+
   /// Links a platform account.
   ///
   /// There is no Google or Apple SDK wired up yet, so this asks the server and
@@ -176,7 +206,11 @@ class _ProfilePageState extends State<ProfilePage> {
                     onRename: () => _rename(p),
                   ),
                   const SizedBox(height: 18),
-                  _AccountCard(profile: p, onLink: _link),
+                  _AccountCard(
+                    profile: p,
+                    onLink: _link,
+                    onLinkEmail: () => _linkEmail(p),
+                  ),
                   const SizedBox(height: 24),
                   _Ratings(ratings: p.ratings),
                   const SizedBox(height: 22),
@@ -252,7 +286,10 @@ class _Unavailable extends StatelessWidget {
 
 class _Identity extends StatelessWidget {
   const _Identity({required this.profile, this.onRename});
+
   final Profile profile;
+
+  /// Null on somebody else's profile: renaming another player is not a thing.
   final VoidCallback? onRename;
 
   @override
@@ -274,29 +311,41 @@ class _Identity extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                profile.displayName,
-                style: const TextStyle(
-                  color: _buff,
-                  fontSize: 23,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.5,
-                ),
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      profile.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _buff,
+                        fontSize: 23,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.5,
+                      ),
+                    ),
+                  ),
+                  if (onRename != null)
+                    IconButton(
+                      tooltip: 'Change your name',
+                      onPressed: onRename,
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.edit_outlined,
+                          size: 16, color: _muted),
+                    ),
+                ],
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 2),
+              // No "guest" anywhere. The account has been real since first
+              // launch; what it may lack is a way back to it from another
+              // phone, and that belongs on the account card below rather than
+              // as a label on the person.
               Text(
-                profile.isGuest
-                    ? 'Guest account'
-                    : '${profile.gamesPlayed} games played',
+                '${profile.gamesPlayed} '
+                '${profile.gamesPlayed == 1 ? 'game' : 'games'} played',
                 style: const TextStyle(color: _muted, fontSize: 13),
               ),
-              if (profile.isGuest) ...[
-                const SizedBox(height: 6),
-                const Text(
-                  'Sign in to keep your rating on a new phone.',
-                  style: TextStyle(color: _brass, fontSize: 12.5),
-                ),
-              ],
             ],
           ),
         ),
@@ -308,15 +357,21 @@ class _Identity extends StatelessWidget {
 /// The account: who you are to the server, and how to reach it from a second
 /// device.
 ///
-/// This replaces a line that said "sign in to keep your rating" with no way to
-/// do it. The account is already real — everybody gets one on first launch —
-/// so the actual missing piece is linking it to something that survives losing
-/// the phone, which is what this offers.
+/// There is no "guest" state here, because there never really was one. The
+/// account is created on first launch with a name, an id and a rating, and it
+/// stays the same account forever. The only thing it can be missing is a way
+/// back to it if this phone is lost — which is what linking is for, and what
+/// this card is about.
 class _AccountCard extends StatelessWidget {
-  const _AccountCard({required this.profile, required this.onLink});
+  const _AccountCard({
+    required this.profile,
+    required this.onLink,
+    required this.onLinkEmail,
+  });
 
   final Profile profile;
   final void Function(String provider) onLink;
+  final VoidCallback onLinkEmail;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -360,19 +415,53 @@ class _AccountCard extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 2),
             const Text(
               'This is how other players find you. It never changes.',
               style: TextStyle(color: _muted, fontSize: 12, height: 1.35),
             ),
-            if (profile.isGuest) ...[
-              const SizedBox(height: 16),
+            const SizedBox(height: 18),
+            const _Eyebrow('Getting back in'),
+            const SizedBox(height: 8),
+            if (profile.isRecoverable)
+              Row(
+                children: [
+                  const Icon(Icons.check_circle_outline,
+                      size: 16, color: _win),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Linked to ${profile.linkedProviders.map(_providerName).join(' and ')}. '
+                      'Sign in with it on a new phone and everything follows.',
+                      style: const TextStyle(
+                        color: _muted,
+                        fontSize: 12.5,
+                        height: 1.4,
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            else ...[
               const Text(
-                'Your rating and games live on this device only. Link an '
-                'account and they follow you to a new phone.',
+                'Your rating and games are on this phone only. Add an email '
+                'and they follow you to the next one.',
                 style: TextStyle(color: _muted, fontSize: 12.5, height: 1.4),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: onLinkEmail,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _brass,
+                    foregroundColor: _ground,
+                  ),
+                  icon: const Icon(Icons.mail_outline, size: 18),
+                  label: const Text('Add an email'),
+                ),
+              ),
+              const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(
@@ -382,7 +471,7 @@ class _AccountCard extends StatelessWidget {
                         foregroundColor: _buff,
                         side: const BorderSide(color: _hairline),
                       ),
-                      child: const Text('Link Google'),
+                      child: const Text('Google'),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -393,7 +482,7 @@ class _AccountCard extends StatelessWidget {
                         foregroundColor: _buff,
                         side: const BorderSide(color: _hairline),
                       ),
-                      child: const Text('Link Apple'),
+                      child: const Text('Apple'),
                     ),
                   ),
                 ],
@@ -402,6 +491,15 @@ class _AccountCard extends StatelessWidget {
           ],
         ),
       );
+
+  static String _providerName(String provider) => switch (provider) {
+        'email' => 'an email',
+        'google' => 'Google',
+        'apple' => 'Apple',
+        'play_games' => 'Play Games',
+        'game_center' => 'Game Center',
+        _ => provider,
+      };
 }
 
 /// A rating maps onto the offline ladder so the profile piece means something.
@@ -667,6 +765,148 @@ class _Eyebrow extends StatelessWidget {
           fontSize: 10.5,
           fontWeight: FontWeight.w700,
           letterSpacing: 1.6,
+        ),
+      );
+}
+
+
+/// Collects an email and a password.
+///
+/// One password field, not two. A confirmation field is a habit from an era
+/// before password managers and reveal buttons; it catches almost nothing and
+/// annoys everybody, and getting it wrong here is recoverable anyway.
+class _EmailSheet extends StatefulWidget {
+  const _EmailSheet();
+
+  @override
+  State<_EmailSheet> createState() => _EmailSheetState();
+}
+
+class _EmailSheetState extends State<_EmailSheet> {
+  final _email = TextEditingController();
+  final _password = TextEditingController();
+  bool _reveal = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final email = _email.text.trim();
+    final password = _password.text;
+    if (!email.contains('@') || !email.contains('.')) {
+      setState(() => _error = 'That does not look like an email address.');
+      return;
+    }
+    if (password.length < 8) {
+      setState(() => _error = 'Use at least 8 characters.');
+      return;
+    }
+    Navigator.of(context).pop((email: email, password: password));
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          24,
+          4,
+          24,
+          24 + MediaQuery.of(context).viewInsets.bottom,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Add an email',
+              style: TextStyle(
+                color: _buff,
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Your account and rating already exist — this is how you get '
+              'back to them on a new phone.',
+              style: TextStyle(color: _muted, fontSize: 13, height: 1.4),
+            ),
+            const SizedBox(height: 18),
+            TextField(
+              controller: _email,
+              autofocus: true,
+              keyboardType: TextInputType.emailAddress,
+              autofillHints: const [AutofillHints.email],
+              textInputAction: TextInputAction.next,
+              style: const TextStyle(color: _buff),
+              decoration: const InputDecoration(
+                labelText: 'Email',
+                labelStyle: TextStyle(color: _muted),
+                enabledBorder: OutlineInputBorder(
+                  borderSide: BorderSide(color: _hairline),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderSide: BorderSide(color: _brass),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _password,
+              obscureText: !_reveal,
+              autofillHints: const [AutofillHints.newPassword],
+              onSubmitted: (_) => _submit(),
+              style: const TextStyle(color: _buff),
+              decoration: InputDecoration(
+                labelText: 'Password',
+                labelStyle: const TextStyle(color: _muted),
+                helperText: 'At least 8 characters.',
+                helperStyle: const TextStyle(color: _muted, fontSize: 11.5),
+                suffixIcon: IconButton(
+                  tooltip: _reveal ? 'Hide' : 'Show',
+                  icon: Icon(
+                    _reveal ? Icons.visibility_off : Icons.visibility,
+                    size: 18,
+                    color: _muted,
+                  ),
+                  onPressed: () => setState(() => _reveal = !_reveal),
+                ),
+                enabledBorder: const OutlineInputBorder(
+                  borderSide: BorderSide(color: _hairline),
+                ),
+                focusedBorder: const OutlineInputBorder(
+                  borderSide: BorderSide(color: _brass),
+                ),
+              ),
+            ),
+            if (_error case final message?) ...[
+              const SizedBox(height: 12),
+              Text(
+                message,
+                style: const TextStyle(color: _loss, fontSize: 13),
+              ),
+            ],
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: FilledButton(
+                onPressed: _submit,
+                style: FilledButton.styleFrom(
+                  backgroundColor: _brass,
+                  foregroundColor: _ground,
+                ),
+                child: const Text(
+                  'Add email',
+                  style: TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+            ),
+          ],
         ),
       );
 }

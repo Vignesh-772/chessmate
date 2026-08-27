@@ -74,6 +74,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/auth/refresh", post(refresh))
         .route("/v1/me", get(me))
         .route("/v1/auth/link", post(link_account))
+        .route("/v1/auth/email/link", post(link_email))
+        .route("/v1/auth/email/sign-in", post(sign_in_with_email))
         .route("/v1/me/name", post(rename_account))
         .route("/v1/profile/me", get(my_profile))
         .route("/v1/profile/{id}", get(profile))
@@ -294,7 +296,15 @@ pub struct UserView {
     pub public_id: String,
     pub display_name: String,
     pub age_bracket: String,
+    /// How this account started. Kept for the record; it is NOT the account's
+    /// status, and nothing should present it as one — an account made on a
+    /// device is every bit as real as one made any other way, and this stays
+    /// true forever even after an email is linked.
     pub is_guest: bool,
+    /// Everything this account can be reached by, other than the device it was
+    /// made on. Empty means it lives on this phone and nowhere else, which is
+    /// the thing worth telling somebody about.
+    pub linked_providers: Vec<String>,
     /// Derived here rather than by the client, so an old build cannot decide
     /// for itself that a thirteen-year-old may use voice.
     pub may_use_voice: bool,
@@ -306,6 +316,7 @@ impl From<store::User> for UserView {
             id: user.id,
             public_id: user.public_id,
             display_name: user.display_name,
+            linked_providers: Vec::new(),
             age_bracket: user.age_bracket.as_str().to_owned(),
             is_guest: user.is_guest,
             may_use_voice: user.age_bracket.may_use_voice(),
@@ -407,11 +418,12 @@ async fn refresh(
                 .map_err(|e| {
                     ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string())
                 })?;
+            let view = view_of(&state, user).await?;
             Ok(Json(Session {
                 access_token: access,
                 refresh_token: token,
                 expires_in: ACCESS_TOKEN_TTL.num_seconds(),
-                user: user.into(),
+                user: view,
             }))
         }
     }
@@ -425,12 +437,13 @@ async fn issue_session(state: &AppState, user: store::User) -> Result<Json<Sessi
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()))?;
     let refresh = RefreshToken::generate(now);
     store::store_refresh(&state.db, user.id, &refresh).await?;
+    let view = view_of(state, user).await?;
 
     Ok(Json(Session {
         access_token: access,
         refresh_token: refresh.secret,
         expires_in: ACCESS_TOKEN_TTL.num_seconds(),
-        user: user.into(),
+        user: view,
     }))
 }
 
@@ -629,12 +642,20 @@ async fn require_flag(state: &AppState, name: &'static str) -> Result<(), ApiErr
     ))
 }
 
+/// A user with its linked providers filled in.
+async fn view_of(state: &AppState, user: store::User) -> Result<UserView, ApiError> {
+    let providers = store::linked_providers(&state.db, user.id).await?;
+    let mut view: UserView = user.into();
+    view.linked_providers = providers;
+    Ok(view)
+}
+
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<UserView>, ApiError> {
     let caller_id = caller(&state, &headers)?;
     let user = store::user(&state.db, caller_id).await?.ok_or_else(|| {
         ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "unknown account")
     })?;
-    Ok(Json(user.into()))
+    Ok(Json(view_of(&state, user).await?))
 }
 
 // ---- profiles -----------------------------------------------------------
@@ -706,7 +727,7 @@ async fn build_profile(state: &AppState, id: Uuid) -> Result<ProfileView, ApiErr
     let recent = store::recent_games(&state.db, id, 20).await?;
 
     Ok(ProfileView {
-        user: user.into(),
+        user: view_of(state, user).await?,
         ratings: ratings
             .into_iter()
             .map(|r| RatingView {
@@ -1462,7 +1483,7 @@ async fn link_account(
     let user = store::user(&state.db, me).await?.ok_or_else(|| {
         ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "unknown account")
     })?;
-    Ok(Json(user.into()))
+    Ok(Json(view_of(&state, user).await?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1500,5 +1521,92 @@ async fn rename_account(
     let user = store::user(&state.db, me).await?.ok_or_else(|| {
         ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "unknown account")
     })?;
-    Ok(Json(user.into()))
+    Ok(Json(view_of(&state, user).await?))
+}
+
+// ---- email sign-in ---------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct EmailCredentials {
+    pub email: String,
+    pub password: String,
+}
+
+/// The shortest password we will store.
+///
+/// A length floor and nothing else. Composition rules ("one capital, one
+/// symbol") measurably push people towards `Password1!` and are no longer
+/// recommended by anybody who has measured it; length is the property that
+/// actually helps.
+const MIN_PASSWORD: usize = 8;
+
+fn check_credentials(body: &EmailCredentials) -> Result<(), ApiError> {
+    if !store::looks_like_email(&store::normalise_email(&body.email)) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_email",
+            "that does not look like an email address",
+        ));
+    }
+    if body.password.chars().count() < MIN_PASSWORD {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "weak_password",
+            format!("use at least {MIN_PASSWORD} characters"),
+        ));
+    }
+    Ok(())
+}
+
+/// Attaches an email and password to the account already signed in.
+///
+/// This does not create an account — there already is one, made on first
+/// launch with a generated name, and it is holding the player's rating and
+/// games. Linking is about being able to reach that account from a second
+/// phone, which is the only thing it has ever been missing.
+async fn link_email(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<EmailCredentials>,
+) -> Result<Json<UserView>, ApiError> {
+    let me = caller(&state, &headers)?;
+    check_credentials(&body)?;
+
+    store::link_email(&state.db, me, &body.email, &body.password)
+        .await
+        .map_err(|e| match e {
+            store::EmailError::Taken => ApiError::new(
+                StatusCode::CONFLICT,
+                "email_taken",
+                "that email is already linked to another account — sign in with \
+                 it instead",
+            ),
+            store::EmailError::Store(inner) => inner.into(),
+        })?;
+
+    let user = store::user(&state.db, me).await?.ok_or_else(|| {
+        ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "unknown account")
+    })?;
+    Ok(Json(view_of(&state, user).await?))
+}
+
+/// Signs in to an existing account from a new device.
+///
+/// A wrong password and an unknown address give the same answer on purpose:
+/// telling them apart lets anybody test whether an address has an account
+/// here, and the person actually typing cannot act on the difference anyway.
+async fn sign_in_with_email(
+    State(state): State<AppState>,
+    Json(body): Json<EmailCredentials>,
+) -> Result<Json<Session>, ApiError> {
+    let user = store::user_for_email(&state.db, &body.email, &body.password)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "bad_credentials",
+                "that email and password do not match an account",
+            )
+        })?;
+    issue_session(&state, user).await
 }
