@@ -148,6 +148,14 @@ class GameOver extends ServerEvent {
   final String result;
   final String reason;
 
+  /// "win" | "loss" | "draw", from this player's point of view.
+  String outcomeFor(Side you) {
+    if (result == 'draw') return 'draw';
+    final youWon = (result == 'white_wins' && you == Side.white) ||
+        (result == 'black_wins' && you == Side.black);
+    return youWon ? 'win' : 'loss';
+  }
+
   /// A sentence a player would actually say.
   String describe(Side you) {
     final youWon = (result == 'white_wins' && you == Side.white) ||

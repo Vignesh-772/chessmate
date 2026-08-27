@@ -7,6 +7,7 @@ import '../../core/auth/auth_client.dart';
 import '../../core/config/app_config.dart';
 import '../../core/config/config_client.dart';
 import '../../core/firebase/push_registration.dart';
+import '../../core/firebase/telemetry.dart';
 import '../../core/storage/game_sync.dart';
 import '../account/sign_in.dart';
 import '../play_online/match_client.dart';
@@ -282,6 +283,7 @@ class _OnlineTabState extends State<OnlineTab> {
       ),
     );
     if (!mounted || made == null) return;
+    unawaited(Telemetry.log(Telemetry.arenaJoined, {'created': 'true'}));
     unawaited(_refresh());
     await _openArena(made);
   }

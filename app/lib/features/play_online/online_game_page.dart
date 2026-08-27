@@ -7,6 +7,10 @@ import '../../core/haptics.dart';
 import '../../core/settings.dart';
 import '../../core/sound.dart';
 import '../../core/chess/moves.dart';
+import '../../core/firebase/telemetry.dart';
+import '../analysis/analysis_page.dart';
+import '../result/result_card.dart';
+import '../result/result_sheet.dart';
 import '../board/chess_board.dart';
 import '../board/game_stage.dart';
 import '../voice/moderation_client.dart';
@@ -53,6 +57,9 @@ class OnlineGamePage extends StatefulWidget {
 class _OnlineGamePageState extends State<OnlineGamePage> {
   StreamSubscription<ServerEvent>? _events;
   Timer? _tick;
+
+  /// Held so it can be cancelled; a timer outliving the page is a leak.
+  Timer? _celebration;
 
   String? _gameId;
   Side _colour = Side.white;
@@ -121,6 +128,11 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
       transport: widget.voiceTransport,
     );
     _opponentId = match.opponent;
+    unawaited(Telemetry.startedGame(
+      kind: 'online',
+      timeControl: match.timeControl,
+      hasClock: true,
+    ));
     setState(() {
       _gameId = match.gameId;
       _colour = match.yourColour;
@@ -146,6 +158,59 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
     final ply = _previewPly;
     if (ply == null) return _lastMove;
     return ply < _movesPlayed.length ? _movesPlayed[ply] : _lastMove;
+  }
+
+  /// Shows the result a beat after the game ends.
+  ///
+  /// Waits a moment longer than the offline one: the rating change arrives
+  /// separately, just after the result, and a card that appears without it and
+  /// then has to be re-read is worse than one that arrives whole.
+  void _celebrate(GameOver event) {
+    _celebration?.cancel();
+    _celebration = Timer(const Duration(milliseconds: 1100), () {
+      if (!mounted) return;
+      final outcome = event.outcomeFor(_colour);
+      final change = _ratingChange;
+      ResultSheet.show(
+        context,
+        GameResult(
+          verdict: switch (outcome) {
+            'win' => Verdict.won,
+            'loss' => Verdict.lost,
+            _ => Verdict.drawn,
+          },
+          headline: switch (outcome) {
+            'win' => 'You won',
+            'loss' => 'You lost',
+            _ => 'Draw',
+          },
+          detail: event.describe(_colour),
+          opponent: 'your opponent',
+          finalPosition: _position,
+          orientation: _colour,
+          moveCount: (_sanHistory.length + 1) ~/ 2,
+          ratingLine: change == null
+              ? null
+              : '${change.speed} ${change.label}',
+        ),
+        onReview: _sanHistory.isEmpty ? null : _review,
+      );
+    });
+  }
+
+  /// Opens the finished game in the review screen.
+  void _review() {
+    final replayed = replayUci([for (final m in _movesPlayed) m.uci]);
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AnalysisPage(
+          positions: replayed.positions,
+          moves: replayed.moves,
+          sans: replayed.sans,
+          orientation: _colour,
+        ),
+      ),
+    );
   }
 
   Future<void> _block() async {
@@ -196,6 +261,7 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
   void dispose() {
     _voice?.dispose();
     _tick?.cancel();
+    _celebration?.cancel();
     _events?.cancel();
     widget.client.removeListener(_onConnectionChanged);
     // Deliberately NOT closing the client: the screen that opened this one owns
@@ -312,11 +378,18 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
         });
 
       case GameOver():
+        unawaited(Telemetry.finishedGame(
+          kind: 'online',
+          outcome: event.outcomeFor(_colour),
+          termination: event.reason,
+          plyCount: _sanHistory.length,
+        ));
         setState(() {
           _finished = event.describe(_colour);
           _pending = null;
         });
         Sounds.instance.play(Sfx.gameEnd);
+        _celebrate(event);
 
       case RatingUpdate():
         setState(() => _ratingChange = event);

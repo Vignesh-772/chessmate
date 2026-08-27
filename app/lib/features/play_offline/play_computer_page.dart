@@ -11,6 +11,9 @@ import '../analysis/analysis_page.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/chess/clock.dart';
+import '../../core/firebase/telemetry.dart';
+import '../result/result_card.dart';
+import '../result/result_sheet.dart';
 import '../../core/storage/game_store.dart';
 import '../board/chess_board.dart';
 import '../board/game_stage.dart';
@@ -104,6 +107,11 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
   GameClock? _clock;
   Timer? _tick;
 
+  /// Held so it can be cancelled: a pending timer that outlives the page is a
+  /// leak, and flutter_test fails the test that leaves one behind — which is
+  /// how this was found.
+  Timer? _celebration;
+
   /// A paused game accepts no moves and the computer stops thinking.
   ///
   /// Offline only. There is no equivalent online, where the clock is the
@@ -166,6 +174,12 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
     if (control != null) {
       _clock = GameClock.parse(control, startedAt: widget.now());
     }
+    unawaited(Telemetry.startedGame(
+      kind: 'computer',
+      level: widget.level.level,
+      timeControl: widget.timeControl,
+      hasClock: widget.timeControl != null,
+    ));
     if (widget.resumeMoves.isNotEmpty) _replay(widget.resumeMoves);
     if (_clock != null) {
       _tick = Timer.periodic(const Duration(milliseconds: 200), (_) {
@@ -180,6 +194,7 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
   @override
   void dispose() {
     _tick?.cancel();
+    _celebration?.cancel();
     _engine.dispose();
     super.dispose();
   }
@@ -238,6 +253,24 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
                     ? 'win'
                     : 'loss');
 
+    final termination = _flagged != null
+        ? 'timeout'
+        : _resigned
+            ? 'resignation'
+            : _position.isCheckmate
+                ? 'checkmate'
+                : _position.isStalemate
+                    ? 'stalemate'
+                    : 'insufficient_material';
+
+    unawaited(Telemetry.finishedGame(
+      kind: 'computer',
+      outcome: outcome,
+      termination: termination,
+      plyCount: _history.length,
+      level: widget.level.level,
+    ));
+    _celebrate(outcome, termination);
     unawaited(
       GameStore.instance.recordFinished(
         LocalGame(
@@ -245,13 +278,7 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
           opponent: 'computer',
           level: widget.level.level,
           outcome: outcome,
-          termination: _resigned
-              ? 'resignation'
-              : _position.isCheckmate
-                  ? 'checkmate'
-                  : _position.isStalemate
-                      ? 'stalemate'
-                      : 'insufficient_material',
+          termination: termination,
           moves: [for (final ply in _history) ply.move.uci],
           playedWhite: widget.playerSide == Side.white,
           playedAt: widget.now(),
@@ -274,6 +301,39 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
     Sounds.instance.play(Sfx.gameEnd);
     Haptics.heavy();
     _recordResult();
+  }
+
+  /// Shows the result, once, a beat after the last move lands.
+  ///
+  /// The delay is deliberate: opening a sheet in the same frame as the move
+  /// that ended the game means nobody sees the move.
+  void _celebrate(String outcome, String termination) {
+    _celebration?.cancel();
+    _celebration = Timer(const Duration(milliseconds: 700), () {
+      if (!mounted) return;
+      ResultSheet.show(
+        context,
+        GameResult(
+          verdict: switch (outcome) {
+            'win' => Verdict.won,
+            'loss' => Verdict.lost,
+            _ => Verdict.drawn,
+          },
+          headline: switch (outcome) {
+            'win' => 'You won',
+            'loss' => 'You lost',
+            _ => 'Draw',
+          },
+          detail: _statusLine,
+          opponent: '${widget.level.name} · around ${widget.level.targetElo}',
+          finalPosition: _position,
+          orientation: widget.playerSide,
+          moveCount: (_history.length + 1) ~/ 2,
+        ),
+        onReview: _history.isEmpty ? null : _review,
+        onPlayAgain: _newGame,
+      );
+    });
   }
 
   void _apply(NormalMove move) {

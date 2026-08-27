@@ -56,6 +56,7 @@ Future<void> waitUntil(
 void main() {
   moveRailTests();
   clockTests();
+  resultSheetTests();
   pauseTests();
 
   testWidgets('the computer replies to the player\'s move', (tester) async {
@@ -104,7 +105,7 @@ void main() {
     await tester.pump();
 
     bool interactive() =>
-        tester.widget<ChessBoard>(find.byType(ChessBoard)).interactive;
+        tester.widget<ChessBoard>(find.byType(ChessBoard).first).interactive;
 
     expect(interactive(), isFalse,
         reason: 'the computer is on move, so the player must not be able to drag');
@@ -128,7 +129,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('You resigned'), findsOneWidget);
-    expect(tester.widget<ChessBoard>(find.byType(ChessBoard)).interactive, isFalse);
+    expect(tester.widget<ChessBoard>(find.byType(ChessBoard).first).interactive, isFalse);
   });
 
   testWidgets('takeback returns the move to the player', (tester) async {
@@ -256,7 +257,7 @@ void pauseTests() {
     await tester.pumpAndSettle();
     expect(find.text('Paused'), findsOneWidget);
 
-    final board = tester.widget<ChessBoard>(find.byType(ChessBoard));
+    final board = tester.widget<ChessBoard>(find.byType(ChessBoard).first);
     expect(board.interactive, isFalse,
         reason: 'a paused game must not accept moves');
   });
@@ -272,7 +273,7 @@ void pauseTests() {
 
     expect(find.text('Paused'), findsNothing);
     expect(find.text('Your move'), findsOneWidget);
-    final board = tester.widget<ChessBoard>(find.byType(ChessBoard));
+    final board = tester.widget<ChessBoard>(find.byType(ChessBoard).first);
     expect(board.interactive, isTrue);
   });
 }
@@ -357,7 +358,54 @@ void clockTests() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('You lost on time'), findsOneWidget);
-    final board = tester.widget<ChessBoard>(find.byType(ChessBoard));
+    final board = tester.widget<ChessBoard>(find.byType(ChessBoard).first);
     expect(board.interactive, isFalse);
+  });
+}
+
+/// What happens the moment a game ends.
+void resultSheetTests() {
+  testWidgets('the result turns up a beat after the game ends, not with it',
+      (tester) async {
+    // Opening it in the same frame as the final move means nobody sees the
+    // move that ended the game.
+    await tester.pumpWidget(page(Side.white));
+    await tester.pumpAndSettle();
+
+    await tester.tapAt(centreOf(tester, 'e2', Side.white));
+    await tester.pumpAndSettle();
+    await tester.tapAt(centreOf(tester, 'e4', Side.white));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Resign'));
+    await tester.pump();
+    expect(find.text('You lost'), findsNothing, reason: 'not immediately');
+
+    await tester.pump(const Duration(milliseconds: 900));
+    await tester.pumpAndSettle();
+    // Twice: once on the sheet, once on the shareable card that is laid out
+    // off-screen so it can be rasterised at a fixed size.
+    expect(find.text('You lost'), findsNWidgets(2));
+    expect(find.text('Share'), findsOneWidget);
+    expect(find.text('Review'), findsOneWidget);
+  });
+
+  testWidgets('a loss is encouraging rather than commiserating',
+      (tester) async {
+    // Somebody who has just lost is not in the mood for a joke, and the one
+    // thing they might want is another game.
+    await tester.pumpWidget(page(Side.white));
+    await tester.pumpAndSettle();
+    await tester.tapAt(centreOf(tester, 'e2', Side.white));
+    await tester.pumpAndSettle();
+    await tester.tapAt(centreOf(tester, 'e4', Side.white));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Resign'));
+    await tester.pump(const Duration(milliseconds: 900));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Play again'), findsOneWidget);
+    expect(find.textContaining('next one'), findsOneWidget);
   });
 }
