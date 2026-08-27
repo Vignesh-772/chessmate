@@ -31,6 +31,10 @@ class FirebaseServices {
   /// The FCM registration token, once push has been granted. Null otherwise.
   String? get pushToken => _pushToken;
 
+  /// The Remote Config handle, for reading the whole configuration document
+  /// rather than a single flag. Null when Firebase is not configured.
+  FirebaseRemoteConfig? get remoteConfig => _remoteConfig;
+
   /// Initialises whatever is configured. Never throws.
   ///
   /// Called during startup, so a Firebase outage, a bad config file or a

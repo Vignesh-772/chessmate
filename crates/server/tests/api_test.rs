@@ -64,7 +64,7 @@ impl TestDb {
 
 fn state(pool: PgPool) -> AppState {
     AppState {
-        db: pool,
+        db: pool.clone(),
         cache: redis::Client::open("redis://localhost:6379").unwrap(),
         jwt: Jwt::new(b"test-secret"),
         verifiers: Arc::new(Verifiers {
@@ -76,6 +76,12 @@ fn state(pool: PgPool) -> AppState {
         livekit: Arc::new(None),
         livekit_url: String::new(),
         admin_token: Some("test-admin-token-0123456789".to_owned()),
+        // No cache in tests: a test that writes config and immediately reads
+        // it back must not have to wait out a TTL to see its own write.
+        config: std::sync::Arc::new(
+            server::config_source::ConfigService::database(pool.clone())
+                .with_ttl(std::time::Duration::ZERO),
+        ),
     }
 }
 

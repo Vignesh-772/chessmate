@@ -70,6 +70,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    // Chosen by CONFIG_SOURCE: the database, or Firebase Remote Config.
+    let config_service = server::config_source::from_env(db.clone());
+
     let state = AppState {
         db,
         cache: redis::Client::open(valkey_url)?,
@@ -85,6 +88,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Absent unless deliberately set. Configuration stays read-only on any
         // server that has not been given a secret for it.
         admin_token: std::env::var("ADMIN_TOKEN").ok().filter(|t| t.len() >= 16),
+        config: config_service,
         livekit: Arc::new(livekit),
         livekit_url,
     };

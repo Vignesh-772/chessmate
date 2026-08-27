@@ -84,5 +84,41 @@ sources of truth is a kill-switch nobody trusts. Remote Config is for the
 softer client-only choices — whether to nudge somebody towards the tutorial,
 whether a new screen is on — where being an hour stale costs nothing.
 
-If you would rather have one system, move the *flags* out of `/v1/app-config`
-into Remote Config and leave the gates where they are. Do not move the gates.
+## Serving the whole configuration from Remote Config
+
+The server can read its entire `/v1/app-config` document from Remote Config
+instead of Postgres, which is what makes the console the place you turn things
+on and off. See ADR 0009 for the reasoning and the parameter table.
+
+1. **Service account.** Firebase console → Project settings → Service accounts
+   → Generate new private key. Put the JSON on the server (not in the repo) and
+   point `FIREBASE_SERVICE_ACCOUNT_FILE` at it. A file rather than an inline
+   variable keeps a multi-line private key out of the process environment,
+   where anything that dumps `environ` would pick it up.
+
+2. **Set the parameters** in Remote Config. One boolean `flag_<feature>` per
+   feature, plus the JSON values in the ADR's table. Anything you do not set
+   falls back to the compiled-in default, and any flag you do not set is ON.
+
+3. **Switch the source:**
+
+   ```sh
+   CONFIG_SOURCE=firebase
+   CONFIG_TTL_SECONDS=60          # optional; 60 is the default
+   FIREBASE_SERVICE_ACCOUNT_FILE=/opt/chessmate/service-account.json
+   ```
+
+   The startup log says which source is live. `CONFIG_SOURCE=firebase` with no
+   usable service account falls back to Postgres and logs an error rather than
+   starting a server that cannot read its own configuration.
+
+**On cost.** Remote Config is metered per fetch, and a flag is checked on
+nearly every request this server handles. The `ConfigService` cache is what
+makes that one fetch a minute for the whole server rather than one per request.
+Do not remove it, and think twice before setting `CONFIG_TTL_SECONDS` very low.
+
+The app itself defaults to reading `/v1/app-config` rather than Remote Config
+directly, for the same reason: one server-side fetch serves every install.
+`--dart-define=CHESSMATE_CONFIG_SOURCE=firebase` swaps it, at a fetch per
+install per interval, and buys one thing — the app keeps working to a fresh
+configuration when our server is unreachable.

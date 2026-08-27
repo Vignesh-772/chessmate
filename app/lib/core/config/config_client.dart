@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_config.dart';
+import 'remote_config_source.dart';
 
 /// Fetches and caches the server's config document.
 ///
@@ -14,12 +15,27 @@ import 'app_config.dart';
 /// values compiled into the binary — never to an error screen. That is safe
 /// precisely because enforcement lives on the server: a client that carries on
 /// with stale config still gets refused by the API if it is genuinely too old.
+/// Where the app reads its configuration from.
+enum ConfigSource {
+  /// `GET /v1/app-config`. The default, and the cheaper one: whatever the
+  /// SERVER reads from — its database or Remote Config — reaches every install
+  /// through one server-side fetch rather than one per device.
+  server,
+
+  /// Firebase Remote Config, read directly on the device. Keeps working to a
+  /// fresh config with the server unreachable, at the cost of a fetch per
+  /// install per interval, which is what Firebase bills for.
+  firebase,
+}
+
 class ConfigClient extends ChangeNotifier {
   ConfigClient({
     required this.baseUrl,
     required this.buildNumber,
     http.Client? httpClient,
     TargetPlatformKind? platform,
+    this.source = ConfigSource.server,
+    this.remote,
   })  : _http = httpClient ?? http.Client(),
         platform = platform ??
             (Platform.isAndroid
@@ -32,7 +48,12 @@ class ConfigClient extends ChangeNotifier {
   final String baseUrl;
   final int buildNumber;
   final TargetPlatformKind platform;
+  final ConfigSource source;
   final http.Client _http;
+
+  /// Only used when [source] is [ConfigSource.firebase]. Public because a
+  /// private field cannot be a named parameter in Dart.
+  final RemoteConfigSource? remote;
 
   AppConfig _config = AppConfig.fallback;
   GateDecision _gate = GateDecision.allowed;
@@ -64,6 +85,10 @@ class ConfigClient extends ChangeNotifier {
   ///
   /// Never throws. A failure leaves the previous configuration in place.
   Future<void> refresh() async {
+    if (source == ConfigSource.firebase) {
+      await _refreshFromRemoteConfig();
+      return;
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       final etag = prefs.getString(_etagKey);
@@ -106,6 +131,26 @@ class ConfigClient extends ChangeNotifier {
     } on Object {
       // Deliberately silent. See the class comment: config is not allowed to
       // be the reason somebody cannot play.
+    }
+    notifyListeners();
+  }
+
+  /// The Remote Config path.
+  ///
+  /// Cached to disk like the server path, so a cold start with no network
+  /// still has the last document rather than the compiled-in one.
+  Future<void> _refreshFromRemoteConfig() async {
+    try {
+      final fetched = await remote?.fetch();
+      if (fetched != null) {
+        _config = fetched;
+        _gate = gateFor(_config, platform, buildNumber);
+        _everFetched = true;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_cacheKey, jsonEncode(_config.toJson()));
+      }
+    } on Object {
+      // Same rule: keep what we have.
     }
     notifyListeners();
   }

@@ -273,7 +273,7 @@ pub async fn handler(
         connect.platform.as_deref().and_then(Platform::parse),
         connect.build,
     ) {
-        let document = store::load_config(&state.db).await.unwrap_or_default();
+        let document = state.config.current().await;
         if config::gate(&document, platform, build) == Gate::UpdateRequired {
             return ws.on_upgrade(move |socket| async move {
                 close_with(socket, close_code::PROTOCOL_TOO_OLD, "update required").await;
@@ -471,9 +471,11 @@ async fn settle_finished(state: &AppState) {
     }
     // Read once per drain rather than per game. Failing open matters here as
     // much as anywhere: a config outage must not stop games being recorded.
-    let ratings_on = store::load_config(&state.db)
+    let ratings_on = state
+        .config
+        .current()
         .await
-        .map_or(true, |document| document.flag(crate::config::flag::RATINGS));
+        .flag(crate::config::flag::RATINGS);
 
     for game in finished {
         let speed = crate::rating::speed(&game.time_control);
@@ -518,9 +520,11 @@ async fn handle(state: &AppState, player: Uuid, inbound: Inbound) -> Vec<Outboun
     // Queueing is refused outright when online play is switched off. The
     // client hides the button, but an old build has never heard of the flag.
     if matches!(inbound, Inbound::QueueJoin { .. })
-        && !store::load_config(&state.db)
+        && !state
+            .config
+            .current()
             .await
-            .map_or(true, |document| document.flag(crate::config::flag::ONLINE))
+            .flag(crate::config::flag::ONLINE)
     {
         return Vec::new();
     }

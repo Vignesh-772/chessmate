@@ -60,6 +60,10 @@ pub struct AppState {
     /// Shared secret for `PUT /v1/app-config`. None disables the endpoint
     /// outright — an unset secret must never mean "no check".
     pub admin_token: Option<String>,
+    /// The served configuration, cached. Read through this rather than from
+    /// the database directly: a flag check happens on nearly every request,
+    /// and against Remote Config each one would be a billed fetch.
+    pub config: std::sync::Arc<crate::config_source::ConfigService>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -219,7 +223,7 @@ async fn app_config(
     Query(query): Query<ConfigQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let document = store::load_config(&state.db).await?;
+    let document = state.config.current().await;
 
     if let (Some(platform), Some(build)) = (
         query.platform.as_deref().and_then(Platform::parse),
@@ -527,7 +531,7 @@ async fn voice_token(
         ));
     };
 
-    let config = store::load_config(&state.db).await.unwrap_or_default();
+    let config = state.config.current().await;
 
     let token = livekit
         .token(
@@ -609,11 +613,7 @@ fn caller(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError> {
 /// blip switches the whole product off, which is a far worse outage than
 /// briefly serving a feature somebody meant to disable.
 async fn require_flag(state: &AppState, name: &'static str) -> Result<(), ApiError> {
-    let document = match store::load_config(&state.db).await {
-        Ok(document) => document,
-        Err(_) => return Ok(()),
-    };
-    if document.flag(name) {
+    if state.config.current().await.flag(name) {
         return Ok(());
     }
     Err(ApiError::new(
@@ -1351,6 +1351,9 @@ async fn put_config(
     }
 
     let saved = store::save_config(&state.db, &document).await?;
+    // Otherwise the write is invisible here for up to a cache TTL, which looks
+    // exactly like it did not take.
+    state.config.invalidate().await;
     tracing::info!(version = saved.config_version, "configuration replaced");
     Ok(Json(saved))
 }

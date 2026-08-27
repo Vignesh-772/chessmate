@@ -24,6 +24,29 @@ abstract final class Feature {
   static const premove = 'premove';
 }
 
+/// Every feature name, so a source that has to enumerate them can.
+///
+/// Kept beside the constants rather than derived, because Dart has no
+/// reflection over a class of statics and a list that can drift from the
+/// constants is exactly the bug the constants exist to prevent — so a test
+/// checks this against the server's list.
+const knownFeatures = <String>[
+  Feature.online,
+  Feature.rooms,
+  Feature.tournaments,
+  Feature.leaderboard,
+  Feature.voice,
+  Feature.ratings,
+  Feature.gameSync,
+  Feature.push,
+  Feature.puzzles,
+  Feature.tutorial,
+  Feature.analysis,
+  Feature.hotSeat,
+  Feature.offline,
+  Feature.premove,
+];
+
 /// The document served by `GET /v1/app-config`.
 ///
 /// Mirrors `crates/server/src/config.rs`. Hand-written rather than generated

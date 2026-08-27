@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:chessmate/core/auth/auth_client.dart';
 import 'package:chessmate/core/config/app_config.dart';
 import 'package:chessmate/core/config/config_client.dart';
+import 'package:chessmate/core/config/remote_config_source.dart';
 import 'package:chessmate/features/engine/difficulty.dart';
 import 'package:chessmate/features/home/home_page.dart';
 import 'package:flutter/material.dart';
@@ -59,6 +60,7 @@ Future<void> pumpHome(WidgetTester tester, ConfigClient config) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   ladderRoundTripTests();
+  remoteConfigSourceTests();
 
   group('the flag contract', () {
     test('an unknown flag is on', () {
@@ -72,22 +74,9 @@ void main() {
     test('the client and server name the same features', () {
       // Both lists are hand-written, in different languages. This is the only
       // thing standing between them and a flag that silently does nothing.
-      const clientNames = {
-        Feature.online,
-        Feature.rooms,
-        Feature.tournaments,
-        Feature.leaderboard,
-        Feature.voice,
-        Feature.ratings,
-        Feature.gameSync,
-        Feature.push,
-        Feature.puzzles,
-        Feature.tutorial,
-        Feature.analysis,
-        Feature.hotSeat,
-        Feature.offline,
-        Feature.premove,
-      };
+      // `knownFeatures` is what the Remote Config source enumerates, so a
+      // name missing from it is a switch that silently does nothing.
+      final clientNames = knownFeatures.toSet();
       // Mirrors `flag::ALL` in crates/server/src/config.rs.
       const serverNames = {
         'online',
@@ -235,5 +224,49 @@ void ladderRoundTripTests() {
       expect(b.minThinkTime, a.minThinkTime);
       expect(b.maxThinkTime, a.maxThinkTime);
     }
+  });
+}
+
+/// Reading configuration straight from Firebase rather than from the server.
+void remoteConfigSourceTests() {
+  group('the Remote Config source', () {
+    test('names every feature it has to enumerate', () {
+      // A feature missing from knownFeatures gets no `flag_` parameter read,
+      // so its console switch would silently do nothing.
+      expect(knownFeatures.toSet().length, knownFeatures.length,
+          reason: 'no duplicates');
+      expect(knownFeatures, contains(Feature.rooms));
+      expect(knownFeatures, contains(Feature.premove));
+    });
+
+    test('is not the default, because it costs a fetch per install', () {
+      // The server path gets the same values through one server-side fetch for
+      // the whole userbase; this one is per device per interval.
+      final client = ConfigClient(
+        baseUrl: 'https://example.invalid',
+        buildNumber: 1,
+        platform: TargetPlatformKind.android,
+        httpClient: MockClient((_) async => throw Exception('offline')),
+      );
+      expect(client.source, ConfigSource.server);
+    });
+
+    test('with Firebase absent it keeps whatever it already had', () async {
+      // Remote Config not being available must not empty the document.
+      SharedPreferences.setMockInitialValues({});
+      final client = ConfigClient(
+        baseUrl: 'https://example.invalid',
+        buildNumber: 1,
+        platform: TargetPlatformKind.android,
+        source: ConfigSource.firebase,
+        remote: RemoteConfigSource(),
+        httpClient: MockClient((_) async => throw Exception('offline')),
+      );
+      await client.refresh();
+
+      expect(client.config.flag(Feature.rooms), isTrue);
+      expect(client.gate, GateDecision.allowed,
+          reason: 'a config outage must never lock anybody out');
+    });
   });
 }

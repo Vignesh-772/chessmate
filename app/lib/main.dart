@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'core/config/config_client.dart';
+import 'core/config/remote_config_source.dart';
 import 'core/firebase/firebase_services.dart';
 import 'core/settings.dart';
 import 'features/puzzles/puzzle.dart';
@@ -26,12 +27,28 @@ Future<void> main() async {
   // Read the cached config before the first frame, then refresh in the
   // background. The app must never wait on the network to start: config is a
   // steering wheel, not an ignition key.
+  // Where configuration comes from. The server by default, and deliberately:
+  // whatever the SERVER reads from reaches every install through one fetch a
+  // minute, where reading Remote Config on the device is a fetch per install.
+  // Build with --dart-define=CHESSMATE_CONFIG_SOURCE=firebase to swap.
+  const sourceName = String.fromEnvironment(
+    'CHESSMATE_CONFIG_SOURCE',
+    defaultValue: 'server',
+  );
+  final source = sourceName == 'firebase'
+      ? ConfigSource.firebase
+      : ConfigSource.server;
+
   final config = ConfigClient(
     baseUrl: const String.fromEnvironment(
       'CHESSMATE_API',
       defaultValue: 'http://localhost:8080',
     ),
     buildNumber: const int.fromEnvironment('CHESSMATE_BUILD', defaultValue: 1),
+    source: source,
+    remote: source == ConfigSource.firebase
+        ? RemoteConfigSource(remoteConfig: FirebaseServices.instance.remoteConfig)
+        : null,
   );
   await config.loadCache();
   unawaited(config.refresh());

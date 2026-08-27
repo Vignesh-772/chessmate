@@ -57,6 +57,12 @@ async fn start() -> TestServer {
         livekit: Arc::new(None),
         livekit_url: String::new(),
         admin_token: Some("test-admin-token-0123456789".to_owned()),
+        // No cache in tests: a test that writes config and immediately reads
+        // it back must not have to wait out a TTL to see its own write.
+        config: std::sync::Arc::new(
+            server::config_source::ConfigService::database(pool.clone())
+                .with_ttl(std::time::Duration::ZERO),
+        ),
     };
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -981,6 +987,77 @@ async fn configuration_is_writable_only_with_the_admin_token() {
         .request("PUT", "/v1/app-config", "", document.clone())
         .await;
     assert_eq!(status, 401, "an unauthenticated write must be refused");
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn configuration_is_cached_and_a_write_is_visible_at_once() {
+    // The cache is not an optimisation. Every flag check reads config, so
+    // against Remote Config an uncached read is a billed fetch per request.
+    // This proves the cache holds, and that writing through the admin endpoint
+    // still takes effect immediately on the server that accepted it — a write
+    // that appears not to have worked for a minute is a write nobody trusts.
+    let server = start().await;
+    let service = std::sync::Arc::new(
+        server::config_source::ConfigService::database(server.pool.clone())
+            .with_ttl(std::time::Duration::from_secs(300)),
+    );
+
+    // Nothing stored yet: the compiled-in default, every flag on.
+    assert!(service.current().await.flag("rooms"));
+
+    let mut document = server::config::AppConfig::default();
+    document.flags.insert("rooms".to_owned(), false);
+    server::store::save_config(&server.pool, &document)
+        .await
+        .expect("save");
+
+    assert!(
+        service.current().await.flag("rooms"),
+        "the cached document must still be served inside its TTL"
+    );
+
+    service.invalidate().await;
+    assert!(
+        !service.current().await.flag("rooms"),
+        "and the new one after the cache is dropped"
+    );
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn an_unreachable_config_source_serves_the_last_good_document() {
+    // Failing open is the whole point: a configuration outage must not be able
+    // to switch the product off, which is far worse than briefly serving
+    // something somebody meant to disable.
+    let server = start().await;
+    let service = server::config_source::ConfigService::database(server.pool.clone())
+        .with_ttl(std::time::Duration::ZERO);
+
+    let mut document = server::config::AppConfig::default();
+    document.flags.insert("voice".to_owned(), false);
+    document.config_version = 99;
+    // save_config assigns the next version itself, so the stored one is not
+    // necessarily the one handed in.
+    let saved = server::store::save_config(&server.pool, &document)
+        .await
+        .expect("save");
+
+    let loaded = service.current().await;
+    assert_eq!(loaded.config_version, saved.config_version);
+    assert!(!loaded.flag("voice"));
+
+    // Take the database away underneath it.
+    server.pool.close().await;
+
+    let stale = service.current().await;
+    assert_eq!(
+        stale.config_version, saved.config_version,
+        "the last good document must survive the source going away"
+    );
+    assert!(!stale.flag("voice"));
 
     server.cleanup().await;
 }
