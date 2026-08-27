@@ -32,3 +32,10 @@ infra/.env
 .idea/
 .vscode/*
 !.vscode/settings.json
+
+# Release signing — the upload key and its passwords never enter the repo.
+# The keystore lives outside the working tree; CI writes both from secrets.
+app/android/key.properties
+*.jks
+*.keystore
+play-service-account.json
