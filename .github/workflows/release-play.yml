@@ -81,12 +81,25 @@ jobs:
     runs-on: ubuntu-latest
     needs: resolve
     if: ${{ !inputs.dry_run }}
+    # A cold build of the engine is ~20 minutes. Anything past this is wedged,
+    # and failing at an hour beats discovering it after six.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           # The version code is the commit count, so the full history has to be
           # here — a shallow clone would silently produce versionCode 1.
           fetch-depth: 0
+
+      # Stockfish is compiled for every ABI, which is heavy on both axes.
+      # Reclaiming the toolchains this build never touches keeps the disk from
+      # being the thing that fails, and the figures are logged so a future
+      # failure can be read rather than guessed at.
+      - name: Make room on the runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/share/swift || true
+          echo "--- disk ---"; df -h /
+          echo "--- memory ---"; free -h
 
       - uses: actions/setup-java@v4
         with:
@@ -151,6 +164,25 @@ jobs:
           keyAlias=$KEY_ALIAS
           storeFile=$RUNNER_TEMP/upload.jks
           EOF
+
+      # app/android/gradle.properties asks for -Xmx8G plus 4G of metaspace. That
+      # is tuned for a developer machine; on a 16 GB runner it leaves nothing
+      # for the Kotlin daemon and the per-ABI clang processes, and the whole job
+      # is OOM-killed mid-build — which surfaces as Gradle exit 143 and a bare
+      # "The operation was canceled", naming neither memory nor Gradle. A later
+      # key in gradle.properties wins, so appending is enough to override.
+      - name: Fit Gradle inside the runner
+        run: |
+          set -euo pipefail
+          cat >> app/android/gradle.properties <<'EOF'
+
+          # --- appended by .github/workflows/release-play.yml, CI only ---
+          org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -XX:ReservedCodeCacheSize=256m -XX:+HeapDumpOnOutOfMemoryError
+          kotlin.daemon.jvmargs=-Xmx2g
+          org.gradle.daemon=false
+          org.gradle.parallel=false
+          EOF
+          tail -8 app/android/gradle.properties
 
       - name: Build app bundle
         working-directory: app
