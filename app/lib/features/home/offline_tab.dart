@@ -63,6 +63,11 @@ class _OfflineTabState extends State<OfflineTab> {
   /// Null means "let the computer decide", which is what most players want.
   Side? _preferredSide;
 
+  /// Null is an untimed game, and is the default: most people playing the
+  /// computer on a phone are doing it in gaps, and a clock turns that into a
+  /// game you lose by putting your phone down.
+  String? _timeControl;
+
   DifficultyLevel get _opponent => _ladder.byLevel(_level);
 
   SavedGame? _resumable;
@@ -109,7 +114,11 @@ class _OfflineTabState extends State<OfflineTab> {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) =>
-            PlayComputerPage(level: _opponent, playerSide: _resolveSide()),
+            PlayComputerPage(
+              level: _opponent,
+              playerSide: _resolveSide(),
+              timeControl: _timeControl,
+            ),
       ),
     ).then((_) {
       if (mounted) _loadResumable();
@@ -270,7 +279,26 @@ class _OfflineTabState extends State<OfflineTab> {
         child: Column(
           children: [
             PrimaryButton(label: 'Play', onPressed: _play),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Text('Clock  ',
+                    style: TextStyle(color: muted, fontSize: 13)),
+                for (final option in const [
+                  (null, 'None'),
+                  ('3+2', '3+2'),
+                  ('5+0', '5+0'),
+                  ('10+0', '10+0'),
+                ])
+                  _SideChoice(
+                    label: option.$2,
+                    selected: _timeControl == option.$1,
+                    onTap: () => setState(() => _timeControl = option.$1),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [

@@ -36,7 +36,8 @@ void main() {
     await tapSquare(tester, 'e2');
     await tapSquare(tester, 'e4');
 
-    expect(find.text('e4'), findsOneWidget, reason: 'SAN should appear in the move list');
+    expect(find.textContaining('e4'), findsOneWidget,
+        reason: 'SAN should appear in the move overlay');
     expect(find.text('Black to move'), findsOneWidget);
     expect(find.text('1 ply'), findsOneWidget);
   });
@@ -56,7 +57,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Nf3'), findsOneWidget, reason: 'the knight should have moved');
+    expect(find.textContaining('Nf3'), findsOneWidget,
+        reason: 'the knight should have moved');
     expect(find.text('g3'), findsNothing, reason: 'the g2 pawn must not have moved');
     expect(find.text('g4'), findsNothing, reason: 'the g2 pawn must not have moved');
     expect(find.text('Black to move'), findsOneWidget);
@@ -85,7 +87,7 @@ void main() {
 
     expect(find.text('0 ply'), findsOneWidget);
     expect(find.text('White to move'), findsOneWidget);
-    expect(find.text('e4'), findsNothing);
+    expect(find.textContaining('e4'), findsNothing);
   });
 
   testWidgets('fool\'s mate ends the game and locks the board', (tester) async {

@@ -1061,3 +1061,118 @@ async fn an_unreachable_config_source_serves_the_last_good_document() {
 
     server.cleanup().await;
 }
+
+#[tokio::test]
+async fn leaving_a_game_does_not_lock_you_out_of_the_next_room() {
+    // The bug this guards: somebody plays a room game, closes the app, and is
+    // then told they are "already in a game" for the whole abandonment grace.
+    // They are manifestly not, and the message reads as the product being
+    // broken rather than as a grace period doing its job.
+    let server = start().await;
+    let host = account(&server, "Host").await;
+    let guest = account(&server, "Guest").await;
+
+    let mut host_socket = connect(&server, host).await;
+    let guest_socket = connect(&server, guest).await;
+
+    let (_, room) = server
+        .request(
+            "POST",
+            "/v1/rooms",
+            &server.token_for(host),
+            serde_json::json!({"time_control": "5+0"}),
+        )
+        .await;
+    let (status, _) = server
+        .request(
+            "POST",
+            "/v1/rooms/join",
+            &server.token_for(guest),
+            serde_json::json!({"code": room["code"].as_str().unwrap()}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    expect_message(&mut host_socket, "match_found").await;
+
+    // The guest closes the app mid-game and does not come back.
+    drop(guest_socket);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    // The HOST is the one who gets stuck: still connected, still nominally in
+    // a game, and told they are already playing for the whole grace period
+    // while staring at an empty board.
+    let (status, made) = server
+        .request(
+            "POST",
+            "/v1/rooms",
+            &server.token_for(host),
+            serde_json::json!({"time_control": "5+0"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{made}");
+
+    let third = account(&server, "Third").await;
+    let mut third_socket = connect(&server, third).await;
+    let (status, joined) = server
+        .request(
+            "POST",
+            "/v1/rooms/join",
+            &server.token_for(third),
+            serde_json::json!({"code": made["code"].as_str().unwrap()}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "an opponent who left must not lock the player who stayed out of the \
+         next game: {joined}"
+    );
+    expect_message(&mut host_socket, "match_found").await;
+    expect_message(&mut third_socket, "match_found").await;
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn somebody_in_a_live_game_cannot_walk_out_of_it_through_a_room() {
+    // The other half of the same rule. Releasing a game because the player has
+    // gone must not become a way to abandon a game you are sitting in.
+    let server = start().await;
+    let a = account(&server, "Playing").await;
+    let b = account(&server, "Opponent").await;
+    let mut a_socket = connect(&server, a).await;
+    let mut b_socket = connect(&server, b).await;
+
+    for socket in [&mut a_socket, &mut b_socket] {
+        send(
+            socket,
+            serde_json::json!({"t": "queue_join", "time_control": "5+0"}),
+        )
+        .await;
+    }
+    expect_message(&mut a_socket, "match_found").await;
+    expect_message(&mut b_socket, "match_found").await;
+
+    // A is still connected and still in the game.
+    let (_, made) = server
+        .request(
+            "POST",
+            "/v1/rooms",
+            &server.token_for(a),
+            serde_json::json!({"time_control": "5+0"}),
+        )
+        .await;
+    let third = account(&server, "Third").await;
+    let _third_socket = connect(&server, third).await;
+    let (status, body) = server
+        .request(
+            "POST",
+            "/v1/rooms/join",
+            &server.token_for(third),
+            serde_json::json!({"code": made["code"].as_str().unwrap()}),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], "already_playing");
+
+    server.cleanup().await;
+}

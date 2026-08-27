@@ -1559,3 +1559,80 @@ pub async fn push_tokens_for(pool: &PgPool, user_id: Uuid) -> Result<Vec<String>
         .await?;
     Ok(rows.into_iter().map(|(t,)| t).collect())
 }
+
+// ---- display names --------------------------------------------------------
+
+/// Chess-flavoured words, paired to make a name somebody can live with.
+///
+/// Every account used to be called "Player", which is worse than it sounds:
+/// a leaderboard and a game history full of identical names is unreadable, and
+/// it makes the account feel like a placeholder rather than yours. The public
+/// id is what actually distinguishes people, so these do not need to be unique
+/// — only distinct enough to be worth keeping.
+const NAME_ADJECTIVES: [&str; 24] = [
+    "Swift", "Quiet", "Bold", "Sharp", "Steady", "Clever", "Calm", "Bright", "Brave", "Keen",
+    "Nimble", "Patient", "Rapid", "Silent", "Stubborn", "Sly", "Daring", "Deft", "Wily",
+    "Fearless", "Gentle", "Iron", "Lucky", "Noble",
+];
+
+const NAME_NOUNS: [&str; 16] = [
+    "Knight",
+    "Bishop",
+    "Rook",
+    "Pawn",
+    "Castle",
+    "Gambit",
+    "Opening",
+    "Endgame",
+    "Tempo",
+    "Fork",
+    "Pin",
+    "Skewer",
+    "Zugzwang",
+    "Fianchetto",
+    "Blitz",
+    "Cadence",
+];
+
+/// A name for a brand-new account.
+#[must_use]
+pub fn generated_display_name(rng: &mut impl rand::Rng) -> String {
+    let adjective = NAME_ADJECTIVES[rng.random_range(0..NAME_ADJECTIVES.len())];
+    let noun = NAME_NOUNS[rng.random_range(0..NAME_NOUNS.len())];
+    format!("{adjective} {noun}")
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::generated_display_name;
+
+    #[test]
+    fn a_new_account_is_not_called_player() {
+        let mut rng = rand::rng();
+        for _ in 0..50 {
+            let name = generated_display_name(&mut rng);
+            assert_ne!(name, "Player");
+            assert!(name.contains(' '), "{name} should be two words");
+            assert!(name.len() >= 7 && name.len() <= 24, "{name}");
+        }
+    }
+
+    #[test]
+    fn there_are_enough_of_them_to_be_worth_generating() {
+        // Not unique, and not meant to be — the public id does that. But a
+        // handful of names would be no better than one.
+        let mut rng = rand::rng();
+        let seen: std::collections::HashSet<String> =
+            (0..400).map(|_| generated_display_name(&mut rng)).collect();
+        assert!(seen.len() > 100, "only {} distinct names", seen.len());
+    }
+}
+
+pub async fn rename_user(pool: &PgPool, id: Uuid, name: &str) -> Result<(), StoreError> {
+    sqlx::query("update users set display_name = $2 where id = $1")
+        .bind(id)
+        .bind(name)
+        .execute(pool)
+        .await?;
+    Ok(())
+}

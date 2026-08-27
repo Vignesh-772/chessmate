@@ -157,7 +157,7 @@ void main() {
       expect(find.text('Turn on voice chat'), findsOneWidget);
     });
 
-    testWidgets('shows hold-to-talk once connected', (tester) async {
+    testWidgets('shows the microphone toggle once connected', (tester) async {
       final voice = controllerFor(
         200,
         body: '{"url":"w","token":"t","room":"r","starts_enabled":false}',
@@ -166,8 +166,31 @@ void main() {
       await voice.join();
       await tester.pumpWidget(wrap(voice));
       await tester.pumpAndSettle();
-      expect(find.text('Hold to talk'), findsOneWidget);
+      expect(find.text('Mic off'), findsOneWidget);
       expect(find.text('Opponent'), findsOneWidget);
+    });
+
+    testWidgets('the microphone latches on and off rather than being held',
+        (tester) async {
+      // Holding a button down is fine when talking is all your hand is doing.
+      // Here the same hand has to drag pieces, and it cannot do both.
+      final voice = controllerFor(
+        200,
+        body: '{"url":"w","token":"t","room":"r","starts_enabled":false}',
+        transport: FakeTransport(),
+      );
+      await voice.join();
+      await tester.pumpWidget(wrap(voice));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Mic off'));
+      await tester.pumpAndSettle();
+      expect(find.text('Mic on'), findsOneWidget,
+          reason: 'a tap should leave it on, not need holding');
+
+      await tester.tap(find.text('Mic on'));
+      await tester.pumpAndSettle();
+      expect(find.text('Mic off'), findsOneWidget);
     });
 
     testWidgets('explains itself instead of showing a dead button',
@@ -178,7 +201,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('age group'), findsOneWidget);
-      expect(find.text('Hold to talk'), findsNothing);
+      expect(find.text('Mic off'), findsNothing);
     });
 
     testWidgets('block and report are available even without voice',

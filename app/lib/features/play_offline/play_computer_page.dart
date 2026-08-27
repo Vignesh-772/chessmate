@@ -10,6 +10,7 @@ import '../../core/sound.dart';
 import '../analysis/analysis_page.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../core/chess/clock.dart';
 import '../../core/storage/game_store.dart';
 import '../board/chess_board.dart';
 import '../board/game_stage.dart';
@@ -26,6 +27,8 @@ class PlayComputerPage extends StatefulWidget {
     this.engine,
     this.humanLikePacing = true,
     this.resumeMoves = const [],
+    this.timeControl,
+    this.now = DateTime.now,
   });
 
   final DifficultyLevel level;
@@ -50,6 +53,20 @@ class PlayComputerPage extends StatefulWidget {
   /// Moves to replay before handing the board over, so a game that was left
   /// unfinished is picked up exactly where it stopped.
   final List<String> resumeMoves;
+
+  /// `"5+3"`, or null for an untimed game. Offline clocks are a local
+  /// convenience with nothing riding on them — no rating, no server — which is
+  /// why pausing one is allowed and pausing an online game is not.
+  final String? timeControl;
+
+  /// Where the time comes from.
+  ///
+  /// Injected for the same reason `chess-core` never calls `Instant::now()`:
+  /// a clock that reads the wall clock itself can only be tested by waiting.
+  /// Worse here than on the server — `flutter_test` runs `pump(duration)` on a
+  /// fake clock while `DateTime.now()` keeps returning real time, so a clock
+  /// wired to the latter simply never appears to move in a test.
+  final DateTime Function() now;
 
   @override
   State<PlayComputerPage> createState() => _PlayComputerPageState();
@@ -84,6 +101,9 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
   /// needs no undo.
   int? _previewPly;
 
+  GameClock? _clock;
+  Timer? _tick;
+
   /// A paused game accepts no moves and the computer stops thinking.
   ///
   /// Offline only. There is no equivalent online, where the clock is the
@@ -96,7 +116,11 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
   int _generation = 0;
 
   bool get _playerToMove => _position.turn == widget.playerSide;
-  bool get _isOver => _resigned || _terminationLabel(_position) != null;
+  /// Whose flag fell, if anybody's.
+  Side? _flagged;
+
+  bool get _isOver =>
+      _resigned || _flagged != null || _terminationLabel(_position) != null;
   bool get _previewing => _previewPly != null;
 
   /// What the board shows: the live position, or the one being looked back at.
@@ -123,6 +147,11 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
         // was already being computed cannot land on a paused board.
         _generation++;
         _thinking = false;
+        // Otherwise pausing is a way to think for free, or a way to come back
+        // to a game you have already lost on time.
+        _clock?.pause(widget.now());
+      } else {
+        _clock?.resume(widget.now());
       }
     });
     // Coming back therefore has to start a fresh search rather than wait for
@@ -133,12 +162,24 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
   @override
   void initState() {
     super.initState();
+    final control = widget.timeControl;
+    if (control != null) {
+      _clock = GameClock.parse(control, startedAt: widget.now());
+    }
     if (widget.resumeMoves.isNotEmpty) _replay(widget.resumeMoves);
+    if (_clock != null) {
+      _tick = Timer.periodic(const Duration(milliseconds: 200), (_) {
+        if (!mounted) return;
+        _checkFlag();
+        if (!_isOver && !_paused) setState(() {});
+      });
+    }
     if (!_playerToMove) _letComputerMove();
   }
 
   @override
   void dispose() {
+    _tick?.cancel();
     _engine.dispose();
     super.dispose();
   }
@@ -177,7 +218,7 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
           level: widget.level.level,
           playedWhite: widget.playerSide == Side.white,
           moves: [for (final ply in _history) ply.move.uci],
-          savedAt: DateTime.now(),
+          savedAt: widget.now(),
         ),
       ),
     );
@@ -213,15 +254,32 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
                       : 'insufficient_material',
           moves: [for (final ply in _history) ply.move.uci],
           playedWhite: widget.playerSide == Side.white,
-          playedAt: DateTime.now(),
+          playedAt: widget.now(),
         ),
       ),
     );
   }
 
+  /// Ends the game when somebody's clock runs out.
+  ///
+  /// Checked on the display tick rather than only after a move, because the
+  /// whole point of a clock is that it can end a game while nothing is
+  /// happening.
+  void _checkFlag() {
+    final clock = _clock;
+    if (clock == null || _isOver || _paused) return;
+    final fallen = clock.flagged(widget.now());
+    if (fallen == null) return;
+    setState(() => _flagged = fallen);
+    Sounds.instance.play(Sfx.gameEnd);
+    Haptics.heavy();
+    _recordResult();
+  }
+
   void _apply(NormalMove move) {
     final before = _position;
     final (next, san) = before.makeSan(move);
+    _clock?.onMove(widget.now());
     setState(() {
       _position = next;
       _history.add((before: before, move: move, san: san));
@@ -295,7 +353,12 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
   }
 
   void _newGame() {
+    final control = widget.timeControl;
     setState(() {
+      _flagged = null;
+      _clock = control == null
+          ? null
+          : GameClock.parse(control, startedAt: widget.now());
       _generation++;
       _position = Chess.initial;
       _history.clear();
@@ -358,7 +421,7 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
           result: _resigned
               ? (playerIsWhite ? '0-1' : '1-0')
               : pgnResult(_position),
-          playedOn: DateTime.now(),
+          playedOn: widget.now(),
           event: 'vs ${widget.level.name}',
           white: playerIsWhite ? 'Player' : 'ChessMate ${widget.level.name}',
           black: playerIsWhite ? 'ChessMate ${widget.level.name}' : 'Player',
@@ -371,6 +434,11 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
   }
 
   String get _statusLine {
+    if (_flagged != null) {
+      return _flagged == widget.playerSide
+          ? 'You lost on time'
+          : '${widget.level.name} lost on time';
+    }
     if (_resigned) return 'You resigned';
     final over = _terminationLabel(_position);
     if (over != null) return over;
@@ -436,6 +504,12 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
                 ],
               ),
             ),
+            if (_clock case final clock?)
+              _ClockRow(
+                label: widget.level.name,
+                left: clock.remaining(widget.playerSide.opposite, widget.now()),
+                running: !_playerToMove && !_isOver && !_paused,
+              ),
             Expanded(
               child: GameStage(
                 sans: [for (final ply in _history) ply.san],
@@ -459,6 +533,12 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
                 ),
               ),
             ),
+            if (_clock case final clock?)
+              _ClockRow(
+                label: 'You',
+                left: clock.remaining(widget.playerSide, widget.now()),
+                running: _playerToMove && !_isOver && !_paused,
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
               child: _isOver
@@ -527,3 +607,52 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
   }
 }
 
+
+
+/// One side's clock.
+class _ClockRow extends StatelessWidget {
+  const _ClockRow({
+    required this.label,
+    required this.left,
+    required this.running,
+  });
+
+  final String label;
+  final Duration left;
+
+  /// Whose clock is actually counting down. Shown, because a clock that looks
+  /// the same whether or not it is running is a clock you have to think about.
+  final bool running;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    // Under ten seconds it stops being information and starts being a warning.
+    final urgent = left.inSeconds < 10;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+      color: running
+          ? theme.colorScheme.primary.withValues(alpha: 0.10)
+          : Colors.transparent,
+      child: Row(
+        children: [
+          Text(
+            label,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const Spacer(),
+          Text(
+            formatClock(left),
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: running ? FontWeight.w800 : FontWeight.w500,
+              color: urgent && running ? theme.colorScheme.error : null,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

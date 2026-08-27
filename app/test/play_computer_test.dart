@@ -55,6 +55,7 @@ Future<void> waitUntil(
 
 void main() {
   moveRailTests();
+  clockTests();
   pauseTests();
 
   testWidgets('the computer replies to the player\'s move', (tester) async {
@@ -159,21 +160,34 @@ Future<void> playOneMoveEach(WidgetTester tester) async {
 }
 
 void moveRailTests() {
-  testWidgets('a move in the rail can be looked back at, then left',
-      (tester) async {
+  testWidgets('stepping back and forward through the moves', (tester) async {
     await tester.pumpWidget(page(Side.white));
     await tester.pumpAndSettle();
     await playOneMoveEach(tester);
 
     expect(find.text('2 ply'), findsOneWidget);
-    expect(find.text('e4'), findsOneWidget, reason: 'the rail shows SAN');
 
-    // Looking back at White's first move.
-    await tester.tap(find.text('e4'));
+    await tester.tap(find.byTooltip('Previous move'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Looking back'), findsOneWidget);
 
-    await tester.tap(find.text('Back to live'));
+    await tester.tap(find.text('Live'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Looking back'), findsNothing);
+  });
+
+  testWidgets('stepping forward onto the last move catches up with the game',
+      (tester) async {
+    await tester.pumpWidget(page(Side.white));
+    await tester.pumpAndSettle();
+    await playOneMoveEach(tester);
+
+    await tester.tap(find.byTooltip('Previous move'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Looking back'), findsOneWidget);
+
+    // Forward onto the present is being live, not previewing the present.
+    await tester.tap(find.byTooltip('Next move'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Looking back'), findsNothing);
   });
@@ -185,22 +199,48 @@ void moveRailTests() {
     await tester.pumpAndSettle();
     await playOneMoveEach(tester);
 
-    await tester.tap(find.text('e4'));
+    await tester.tap(find.byTooltip('Previous move'));
     await tester.pumpAndSettle();
     expect(find.text('2 ply'), findsOneWidget,
         reason: 'the game still has both moves while being looked at');
 
-    await tester.tap(find.text('Back to live'));
+    await tester.tap(find.text('Live'));
     await tester.pumpAndSettle();
     expect(find.text('2 ply'), findsOneWidget);
   });
 
-  testWidgets('the whole move list opens from the rail', (tester) async {
+  testWidgets('the move overlay never takes a tap away from the board',
+      (tester) async {
+    // It sits over the corner of a board somebody is playing on. With it
+    // hit-testable, a8, b8, a7 and b7 were untappable and a rook could not
+    // leave the corner.
     await tester.pumpWidget(page(Side.white));
     await tester.pumpAndSettle();
     await playOneMoveEach(tester);
 
-    await tester.tap(find.text('MOVES'));
+    // The panel exists, and is wrapped so it cannot receive pointers.
+    expect(find.textContaining('/2'), findsOneWidget, reason: 'the panel');
+    // Flutter inserts IgnorePointers of its own during transitions, so the
+    // assertion is that one of them is actually ignoring, not merely present.
+    final ignorers = tester.widgetList<IgnorePointer>(
+      find.ancestor(
+        of: find.textContaining('/2'),
+        matching: find.byType(IgnorePointer),
+      ),
+    );
+    expect(
+      ignorers.any((widget) => widget.ignoring),
+      isTrue,
+      reason: 'the overlay must not be able to take a tap from the board',
+    );
+  });
+
+  testWidgets('the whole move list opens from under the board', (tester) async {
+    await tester.pumpWidget(page(Side.white));
+    await tester.pumpAndSettle();
+    await playOneMoveEach(tester);
+
+    await tester.tap(find.byTooltip('All moves'));
     await tester.pumpAndSettle();
     expect(find.text('Moves'), findsOneWidget, reason: 'the full list screen');
     expect(find.text('1.'), findsOneWidget);
@@ -234,5 +274,90 @@ void pauseTests() {
     expect(find.text('Your move'), findsOneWidget);
     final board = tester.widget<ChessBoard>(find.byType(ChessBoard));
     expect(board.interactive, isTrue);
+  });
+}
+
+/// A clock on an offline game.
+void clockTests() {
+  /// A clock the test moves by hand.
+  ///
+  /// `pump(duration)` advances flutter_test's fake clock, not the wall clock,
+  /// so a page reading DateTime.now() would never appear to tick here.
+  late DateTime fakeNow;
+
+  Widget timedPage() {
+    fakeNow = DateTime(2026, 5, 1, 12);
+    return MaterialApp(
+      home: PlayComputerPage(
+        level: fastLevel,
+        playerSide: Side.white,
+        engine: DartEngine(),
+        humanLikePacing: false,
+        timeControl: '3+2',
+        now: () => fakeNow,
+      ),
+    );
+  }
+
+  testWidgets('an untimed game shows no clock at all', (tester) async {
+    await tester.pumpWidget(page(Side.white));
+    await tester.pumpAndSettle();
+    expect(find.text('3:00'), findsNothing);
+    expect(find.text('You'), findsNothing);
+  });
+
+  /// Every clock-shaped label on screen, in order.
+  List<String> clocksOn(WidgetTester tester) => tester
+      .widgetList<Text>(find.byType(Text))
+      .map((t) => t.data ?? '')
+      .where((text) => RegExp(r'^\d+:\d\d$').hasMatch(text))
+      .toList();
+
+  testWidgets('a timed game shows both clocks', (tester) async {
+    await tester.pumpWidget(timedPage());
+    await tester.pump();
+    expect(find.text('You'), findsOneWidget);
+    expect(clocksOn(tester), ['3:00', '3:00']);
+  });
+
+  testWidgets('pausing stops the clock', (tester) async {
+    // Otherwise pausing is a way to think for free, or a way to come back to a
+    // game you have already lost on time.
+    await tester.pumpWidget(timedPage());
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('Pause'));
+    await tester.pump();
+    expect(find.text('Paused'), findsOneWidget);
+    final atPause = clocksOn(tester);
+
+    // A long way past where the clock would otherwise be.
+    fakeNow = fakeNow.add(const Duration(seconds: 30));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(clocksOn(tester), atPause,
+        reason: 'neither clock may move while the game is paused');
+  });
+
+  testWidgets('the clock runs down while it is your move', (tester) async {
+    await tester.pumpWidget(timedPage());
+    await tester.pump();
+    expect(clocksOn(tester), ['3:00', '3:00']);
+
+    fakeNow = fakeNow.add(const Duration(seconds: 5));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(clocksOn(tester), ['3:00', '2:55'],
+        reason: 'only the side to move is charged');
+  });
+
+  testWidgets('running out of time ends the game', (tester) async {
+    await tester.pumpWidget(timedPage());
+    await tester.pump();
+
+    fakeNow = fakeNow.add(const Duration(minutes: 4));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('You lost on time'), findsOneWidget);
+    final board = tester.widget<ChessBoard>(find.byType(ChessBoard));
+    expect(board.interactive, isFalse);
   });
 }

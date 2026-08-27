@@ -445,6 +445,31 @@ impl Hub {
     }
 
     /// Awards games whose absent player never came back.
+    /// Ends the game this player is in, right now, as an abandonment.
+    ///
+    /// The grace period exists so a train tunnel does not cost somebody a
+    /// game. It should not also mean that a player who has plainly gone —
+    /// closed the app, no socket — blocks themselves out of starting anything
+    /// else for a minute, which is how "you are already in a game" ends up in
+    /// front of somebody who is manifestly not.
+    ///
+    /// Callers must establish that the player is actually away. The hub does
+    /// not know about sockets.
+    pub fn forfeit(&mut self, player: Uuid) -> Vec<Outbound> {
+        self.disconnected_at_ms.remove(&player);
+        let Some(&game_id) = self.playing.get(&player) else {
+            return Vec::new();
+        };
+        let Some(room) = self.rooms.get_mut(&game_id) else {
+            return Vec::new();
+        };
+        let (white, black) = (room.white, room.black);
+        match room.abandon(player) {
+            Ok(result) => self.finish(game_id, result, white, black),
+            Err(_) => Vec::new(),
+        }
+    }
+
     pub fn sweep_abandoned(&mut self, now_ms: u64) -> Vec<Outbound> {
         let gone: Vec<Uuid> = self
             .disconnected_at_ms

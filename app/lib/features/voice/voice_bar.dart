@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
+import '../../core/haptics.dart';
 import 'voice_controller.dart';
 
 /// The voice controls for a game.
@@ -93,6 +93,12 @@ class VoiceBar extends StatelessWidget {
   }
 }
 
+/// The microphone button.
+///
+/// A toggle, not push-to-talk. Holding a button down is fine when talking is
+/// the only thing your hand is doing; here the same hand has to drag pieces
+/// around a board, and you cannot do both. Chess is slow enough that leaving
+/// the microphone open between moves is the normal way to play it.
 class _PushToTalk extends StatelessWidget {
   const _PushToTalk({required this.controller});
   final VoiceController controller;
@@ -103,15 +109,14 @@ class _PushToTalk extends StatelessWidget {
     final live = controller.state == VoiceState.transmitting;
     return Semantics(
       button: true,
-      label: 'Hold to talk',
-      value: live ? 'Microphone open' : 'Microphone closed',
+      toggled: live,
+      label: 'Microphone',
+      value: live ? 'On' : 'Off',
       child: GestureDetector(
-        onTapDown: (_) {
-          HapticFeedback.selectionClick();
-          controller.setTransmitting(true);
+        onTap: () {
+          Haptics.selection();
+          controller.setTransmitting(!live);
         },
-        onTapUp: (_) => controller.setTransmitting(false),
-        onTapCancel: () => controller.setTransmitting(false),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
@@ -131,7 +136,7 @@ class _PushToTalk extends StatelessWidget {
                       : theme.colorScheme.onSurface),
               const SizedBox(width: 8),
               Text(
-                live ? 'Live' : 'Hold to talk',
+                live ? 'Mic on' : 'Mic off',
                 style: theme.textTheme.labelLarge?.copyWith(
                   color: live
                       ? theme.colorScheme.onPrimary

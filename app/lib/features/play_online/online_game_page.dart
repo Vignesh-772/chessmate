@@ -153,8 +153,10 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
     if (id == null) return;
     await _moderation.block(id);
     if (!mounted) return;
-    setState(() => _notice =
-        'Blocked. You will not be matched with this player again.');
+    setState(
+      () =>
+          _notice = 'Blocked. You will not be matched with this player again.',
+    );
   }
 
   Future<void> _report() async {
@@ -184,8 +186,10 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
     if (reason == null || !mounted) return;
     await _moderation.report(id, reason, gameId: _gameId);
     if (!mounted) return;
-    setState(() => _notice =
-        'Thanks — reported and blocked. We look at repeat reports.');
+    setState(
+      () =>
+          _notice = 'Thanks — reported and blocked. We look at repeat reports.',
+    );
   }
 
   @override
@@ -194,8 +198,45 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
     _tick?.cancel();
     _events?.cancel();
     widget.client.removeListener(_onConnectionChanged);
-    unawaited(widget.client.close());
+    // Deliberately NOT closing the client: the screen that opened this one owns
+    // the socket and is still using it. Closing it here killed the connection
+    // the moment anybody backed out of a game, after which no room or arena
+    // pairing could reach them again.
     super.dispose();
+  }
+
+  /// Leaving a game in progress is a resignation, and says so first.
+  ///
+  /// Without this the server keeps you in the game for the full abandonment
+  /// grace, so the next thing you try -- creating a room, joining a friend's --
+  /// is refused because you are still, as far as it knows, playing.
+  Future<bool> _confirmLeave() async {
+    if (_gameId == null || _finished != null) return true;
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Leave this game?'),
+        content: const Text(
+          'It counts as a resignation, and your opponent is told straight '
+          'away rather than waiting to see whether you come back.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Keep playing'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Leave'),
+          ),
+        ],
+      ),
+    );
+    if (leave ?? false) {
+      widget.client.resign(_gameId!);
+      return true;
+    }
+    return false;
   }
 
   void _onConnectionChanged() {
@@ -281,15 +322,19 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
         setState(() => _ratingChange = event);
 
       case OpponentDisconnected():
-        setState(() => _notice =
-            'Your opponent disconnected. They have ${event.graceSeconds}s to return.');
+        setState(
+          () => _notice =
+              'Your opponent disconnected. They have ${event.graceSeconds}s to return.',
+        );
 
       case OpponentReconnected():
         setState(() => _notice = null);
 
       case OfferBotGame():
-        setState(() =>
-            _notice = 'Nobody is around right now. Try the computer instead?');
+        setState(
+          () =>
+              _notice = 'Nobody is around right now. Try the computer instead?',
+        );
 
       case Pong():
         break;
@@ -358,110 +403,128 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
     final waiting = _gameId == null;
     final yourTurn = !waiting && _finished == null && _position.turn == _colour;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(waiting ? 'Finding a game' : widget.timeControl),
-        actions: [
-          if (!waiting && _finished == null)
-            TextButton(
-              onPressed: () => widget.client.resign(_gameId!),
-              child: const Text('Resign'),
-            ),
-        ],
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            if (_notice != null)
-              Container(
-                width: double.infinity,
-                color: theme.colorScheme.secondaryContainer,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: Text(_notice!,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSecondaryContainer)),
+    return PopScope(
+      canPop: _gameId == null || _finished != null,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        // Captured before the await, so the dialog's own context going away
+        // cannot leave us holding a stale one.
+        final navigator = Navigator.of(context);
+        if (await _confirmLeave()) navigator.pop();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(waiting ? 'Finding a game' : widget.timeControl),
+          actions: [
+            if (!waiting && _finished == null)
+              TextButton(
+                onPressed: () => widget.client.resign(_gameId!),
+                child: const Text('Resign'),
               ),
-            if (waiting)
-              const Expanded(
-                child: Center(
+          ],
+        ),
+        body: SafeArea(
+          child: Column(
+            children: [
+              if (_notice != null)
+                Container(
+                  width: double.infinity,
+                  color: theme.colorScheme.secondaryContainer,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  child: Text(
+                    _notice!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSecondaryContainer,
+                    ),
+                  ),
+                ),
+              if (waiting)
+                const Expanded(
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircularProgressIndicator(),
+                        SizedBox(height: 16),
+                        Text('Looking for an opponent…'),
+                      ],
+                    ),
+                  ),
+                )
+              else ...[
+                _ClockRow(
+                  label: 'Opponent',
+                  time: _formatClock(
+                    _displayed(_colour == Side.white ? Side.black : Side.white),
+                  ),
+                  active: !yourTurn && _finished == null,
+                ),
+                Expanded(
+                  child: GameStage(
+                    sans: _sanHistory,
+                    previewPly: _previewPly,
+                    onSeek: (ply) => setState(() => _previewPly = ply),
+                    board: ChessBoard(
+                      position: _shownPosition,
+                      orientation: _colour,
+                      lastMove: _shownLastMove,
+                      palette: Settings.instance.palette,
+                      interactive:
+                          yourTurn && _pending == null && _previewPly == null,
+                      onMove: _onMove,
+                    ),
+                  ),
+                ),
+                _ClockRow(
+                  label: 'You',
+                  time: _formatClock(_displayed(_colour)),
+                  active: yourTurn,
+                ),
+                if (_voice != null)
+                  VoiceBar(
+                    controller: _voice!,
+                    onBlock: _block,
+                    onReport: _report,
+                  ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      CircularProgressIndicator(),
-                      SizedBox(height: 16),
-                      Text('Looking for an opponent…'),
-                    ],
-                  ),
-                ),
-              )
-            else ...[
-              _ClockRow(
-                label: 'Opponent',
-                time: _formatClock(
-                    _displayed(_colour == Side.white ? Side.black : Side.white)),
-                active: !yourTurn && _finished == null,
-              ),
-              Expanded(
-                child: GameStage(
-                  sans: _sanHistory,
-                  previewPly: _previewPly,
-                  onSeek: (ply) => setState(() => _previewPly = ply),
-                  board: ChessBoard(
-                    position: _shownPosition,
-                    orientation: _colour,
-                    lastMove: _shownLastMove,
-                    palette: Settings.instance.palette,
-                    interactive:
-                        yourTurn && _pending == null && _previewPly == null,
-                    onMove: _onMove,
-                  ),
-                ),
-              ),
-              _ClockRow(
-                label: 'You',
-                time: _formatClock(_displayed(_colour)),
-                active: yourTurn,
-              ),
-              if (_voice != null)
-                VoiceBar(
-                  controller: _voice!,
-                  onBlock: _block,
-                  onReport: _report,
-                ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      _finished ?? (yourTurn ? 'Your move' : 'Waiting…'),
-                      style: theme.textTheme.titleMedium?.copyWith(
+                      Text(
+                        _finished ?? (yourTurn ? 'Your move' : 'Waiting…'),
+                        style: theme.textTheme.titleMedium?.copyWith(
                           fontWeight: _finished != null
                               ? FontWeight.w700
-                              : FontWeight.w500),
-                    ),
-                    // Absent for an unrated game, and for the moment between
-                    // the result and the write. Neither is worth a placeholder.
-                    if (_ratingChange case final change?) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        '${change.speed} ${change.label}',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: change.delta > 0
-                              ? const Color(0xFF1F8A5C)
-                              : (change.delta < 0
-                                  ? const Color(0xFFC0392B)
-                                  : theme.colorScheme.onSurfaceVariant),
-                          fontWeight: FontWeight.w600,
-                          fontFeatures: const [FontFeature.tabularFigures()],
+                              : FontWeight.w500,
                         ),
                       ),
+                      // Absent for an unrated game, and for the moment between
+                      // the result and the write. Neither is worth a placeholder.
+                      if (_ratingChange case final change?) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          '${change.speed} ${change.label}',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: change.delta > 0
+                                ? const Color(0xFF1F8A5C)
+                                : (change.delta < 0
+                                      ? const Color(0xFFC0392B)
+                                      : theme.colorScheme.onSurfaceVariant),
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );

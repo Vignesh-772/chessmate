@@ -73,6 +73,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/auth/exchange", post(exchange))
         .route("/v1/auth/refresh", post(refresh))
         .route("/v1/me", get(me))
+        .route("/v1/auth/link", post(link_account))
+        .route("/v1/me/name", post(rename_account))
         .route("/v1/profile/me", get(my_profile))
         .route("/v1/profile/{id}", get(profile))
         .route("/v1/games/{id}", get(game_detail))
@@ -347,11 +349,15 @@ async fn exchange(
                     )
                 })?;
 
+            // A generated name rather than "Player". A leaderboard and a game
+            // history full of identical names is unreadable, and it makes the
+            // account read as a placeholder rather than as yours.
             let name = request
                 .display_name
                 .clone()
+                .filter(|n| !n.trim().is_empty())
                 .or_else(|| identity.display_name.clone())
-                .unwrap_or_else(|| "Player".to_owned());
+                .unwrap_or_else(|| store::generated_display_name(&mut rand::rng()));
 
             store::create_user_with_identity(
                 &state.db,
@@ -847,6 +853,12 @@ async fn join_room(
         ));
     }
 
+    // Either of them may be stuck in a game they have plainly left — app
+    // closed, no socket — which would otherwise refuse this room for the rest
+    // of the abandonment grace.
+    release_stalled_game(&state, room.host_id).await;
+    release_stalled_game(&state, guest).await;
+
     // Colour is a coin flip, not host-takes-white: an invitation that always
     // hands the sender the first move is an invitation worth declining.
     let (white, black) = if rand::random::<bool>() {
@@ -883,6 +895,51 @@ async fn join_room(
     state.live.connections.deliver(started).await;
 
     Ok(Json(RoomView::from(room, true)))
+}
+
+/// Ends this player's current game if either side of it has gone.
+///
+/// The grace period exists so a tunnel does not cost somebody a game. It must
+/// not also mean that the player who *stayed* is locked out of starting
+/// anything for a minute because their opponent closed the app — which is the
+/// case that actually reaches people, and reads as "you are already in a game"
+/// in front of somebody staring at an empty board.
+///
+/// A game with a missing player is over; this only declines to wait out the
+/// grace before saying so. Somebody sitting in a live game with a present
+/// opponent is left exactly where they are, which is what stops this becoming
+/// a way to walk out of a game you are losing.
+async fn release_stalled_game(state: &AppState, player: Uuid) {
+    let participants = {
+        let hub = state.live.hub.lock().await;
+        hub.game_of(player)
+            .and_then(|game_id| hub.room(game_id))
+            .map(|room| (room.white, room.black))
+    };
+    let Some((white, black)) = participants else {
+        return;
+    };
+
+    let mut absent = Vec::new();
+    for side in [white, black] {
+        if !state.live.connections.is_connected(side).await {
+            absent.push(side);
+        }
+    }
+    if absent.is_empty() {
+        return;
+    }
+
+    let mut freed = Vec::new();
+    {
+        let mut hub = state.live.hub.lock().await;
+        for side in absent {
+            freed.extend(hub.forfeit(side));
+        }
+    }
+    if !freed.is_empty() {
+        state.live.connections.deliver(freed).await;
+    }
 }
 
 async fn cancel_room(
@@ -1356,4 +1413,92 @@ async fn put_config(
     state.config.invalidate().await;
     tracing::info!(version = saved.config_version, "configuration replaced");
     Ok(Json(saved))
+}
+
+// ---- account ---------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct LinkAccount {
+    /// "google" | "apple" | "play_games"
+    pub provider: String,
+    /// The identity token from that provider's SDK.
+    pub token: String,
+}
+
+/// Attaches a platform identity to the signed-in account.
+///
+/// The account already exists — everybody gets a real one on first launch, not
+/// a placeholder that becomes real later. Linking is about reaching it from a
+/// second device, so nothing here creates or replaces an account, and a token
+/// that already belongs to somebody else is refused rather than moved: taking
+/// a rating history away from whoever had it is not a thing to do quietly.
+async fn link_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<LinkAccount>,
+) -> Result<Json<UserView>, ApiError> {
+    let me = caller(&state, &headers)?;
+
+    let identity = state
+        .verifiers
+        .verify(&body.provider, &body.token)
+        .map_err(|e| match e {
+            // The provider is real but this deployment has no credentials for
+            // it. Say that, rather than implying the token was bad.
+            VerifyError::UnknownProvider(name) => ApiError::new(
+                StatusCode::NOT_IMPLEMENTED,
+                "provider_not_configured",
+                format!("{name} sign-in is not set up on this server yet"),
+            ),
+            other => ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "bad_identity_token",
+                other.to_string(),
+            ),
+        })?;
+
+    store::link_identity(&state.db, me, &identity.provider, &identity.subject).await?;
+
+    let user = store::user(&state.db, me).await?.ok_or_else(|| {
+        ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "unknown account")
+    })?;
+    Ok(Json(user.into()))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RenameAccount {
+    pub display_name: String,
+}
+
+/// Changes the name shown on the leaderboard and in game histories.
+async fn rename_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<RenameAccount>,
+) -> Result<Json<UserView>, ApiError> {
+    let me = caller(&state, &headers)?;
+    let name = body.display_name.trim();
+
+    // Bounds rather than a policy: this is shown next to other people's names,
+    // and a 400-character one would break every list it appears in.
+    if name.chars().count() < 2 || name.chars().count() > 24 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_name",
+            "a name is between 2 and 24 characters",
+        ));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_name",
+            "that name contains characters that will not display",
+        ));
+    }
+
+    store::rename_user(&state.db, me, name).await?;
+    let user = store::user(&state.db, me).await?.ok_or_else(|| {
+        ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "unknown account")
+    })?;
+    Ok(Json(user.into()))
 }

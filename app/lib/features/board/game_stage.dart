@@ -1,23 +1,23 @@
 import 'package:flutter/material.dart';
 
-/// The board, centred, with the game's moves in a rail beside it.
+/// The board, with the game's moves floating over its top-left corner.
 ///
-/// The move list used to sit under the board, which cost the board a third of
-/// the screen on a phone and still only showed four moves. A vertical rail
-/// costs it about fifty logical pixels of width, shows twice as many moves, and
-/// leaves the board square and central where the eye expects it.
+/// The move list has been under the board and beside it. Under, it cost a
+/// third of a phone screen to show four moves; beside, it took width off the
+/// board on every screen even when nobody was reading it. Over the corner it
+/// costs nothing until you look at it — and the top-left corner of a chess
+/// board is the emptiest part of it for most of a game, because that is where
+/// the pieces have left.
 ///
-/// Tapping a move in the rail steps the board back to that position. That is
-/// the same gesture as scrubbing a video and needs no explaining, which is why
-/// there is no button for it.
-class GameStage extends StatefulWidget {
+/// The panel is deliberately translucent. Squares underneath stay legible, so
+/// it never hides something you needed to see.
+class GameStage extends StatelessWidget {
   const GameStage({
     super.key,
     required this.board,
     required this.sans,
     required this.previewPly,
     required this.onSeek,
-    this.railTitle = 'Moves',
   });
 
   /// The configured board. The stage does not know about chess.
@@ -29,274 +29,191 @@ class GameStage extends StatefulWidget {
   /// Null while following the live game; otherwise the ply being shown.
   final int? previewPly;
 
-  /// Called with a ply to preview, or null to return to the live position.
+  /// Called with a ply to look at, or null to return to the live position.
   final ValueChanged<int?> onSeek;
 
-  final String railTitle;
-
   @override
-  State<GameStage> createState() => _GameStageState();
-}
-
-class _GameStageState extends State<GameStage> {
-  final _railScroll = ScrollController();
-
-  @override
-  void didUpdateWidget(GameStage old) {
-    super.didUpdateWidget(old);
-    // Follow the game as it is played, but not while somebody is reading back
-    // through it -- yanking the list away mid-scroll is the whole reason
-    // auto-scrolling gets a bad name.
-    if (widget.sans.length != old.sans.length && widget.previewPly == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _toEnd());
-    }
-  }
-
-  void _toEnd() {
-    if (!_railScroll.hasClients) return;
-    _railScroll.animateTo(
-      _railScroll.position.maxScrollExtent,
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOut,
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Center(
+              child: AspectRatio(
+                aspectRatio: 1,
+                child: Stack(
+                  children: [
+                    Positioned.fill(child: board),
+                    if (sans.isNotEmpty)
+                      // Display only. The panel sits over the corner of a
+                      // board somebody is playing on, so it must not take
+                      // pointers: with it hit-testable, a8, b8, a7 and b7 were
+                      // untappable and a rook could not leave the corner.
+                      // The controls live under the board instead, where they
+                      // cannot cover a square.
+                      Positioned(
+                        top: 8,
+                        left: 8,
+                        child: IgnorePointer(
+                          child: _MoveOverlay(
+                            sans: sans,
+                            previewPly: previewPly,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (sans.isNotEmpty)
+          _MoveControls(sans: sans, previewPly: previewPly, onSeek: onSeek),
+      ],
     );
   }
+}
 
-  @override
-  void dispose() {
-    _railScroll.dispose();
-    super.dispose();
+/// Step back and forward, under the board.
+class _MoveControls extends StatelessWidget {
+  const _MoveControls({
+    required this.sans,
+    required this.previewPly,
+    required this.onSeek,
+  });
+
+  final List<String> sans;
+  final int? previewPly;
+  final ValueChanged<int?> onSeek;
+
+  int get _cursor => previewPly ?? sans.length - 1;
+
+  void _step(int by) {
+    final next = (_cursor + by).clamp(0, sans.length - 1);
+    // Stepping forward onto the last move means catching up with the game,
+    // which is "back to live" rather than a preview of the present.
+    onSeek(next == sans.length - 1 ? null : next);
   }
 
-  Future<void> _openFullList() async {
+  Future<void> _openFullList(BuildContext context) async {
     final chosen = await Navigator.of(context).push<int>(
       MaterialPageRoute<int>(
-        builder: (_) => MoveListPage(
-          sans: widget.sans,
-          selected: widget.previewPly,
-        ),
+        builder: (_) => MoveListPage(sans: sans, selected: previewPly),
       ),
     );
-    if (chosen != null) widget.onSeek(chosen);
+    if (chosen != null) onSeek(chosen);
   }
-
-  @override
-  Widget build(BuildContext context) {
-    final previewing = widget.previewPly != null;
-    return Column(
-      children: [
-        Expanded(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: Center(
-                    child: AspectRatio(aspectRatio: 1, child: widget.board),
-                  ),
-                ),
-              ),
-              SizedBox(
-                width: 60,
-                child: _Rail(
-                  scroll: _railScroll,
-                  sans: widget.sans,
-                  selected: widget.previewPly,
-                  title: widget.railTitle,
-                  onTapMove: widget.onSeek,
-                  onExpand: widget.sans.isEmpty ? null : _openFullList,
-                ),
-              ),
-            ],
-          ),
-        ),
-        if (previewing) _PreviewBar(onReturn: () => widget.onSeek(null)),
-      ],
-    );
-  }
-}
-
-class _Rail extends StatelessWidget {
-  const _Rail({
-    required this.scroll,
-    required this.sans,
-    required this.selected,
-    required this.title,
-    required this.onTapMove,
-    required this.onExpand,
-  });
-
-  final ScrollController scroll;
-  final List<String> sans;
-  final int? selected;
-  final String title;
-  final ValueChanged<int?> onTapMove;
-  final VoidCallback? onExpand;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Column(
-      children: [
-        InkWell(
-          onTap: onExpand,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6),
-            child: Column(
-              children: [
-                Text(
-                  title.toUpperCase(),
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    fontSize: 8.5,
-                    letterSpacing: 1.1,
-                    fontWeight: FontWeight.w700,
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                if (onExpand != null)
-                  Icon(
-                    Icons.open_in_full,
-                    size: 11,
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-              ],
-            ),
-          ),
-        ),
-        Expanded(
-          child: sans.isEmpty
-              ? Center(
-                  child: Text(
-                    '—',
-                    style: TextStyle(color: theme.colorScheme.outline),
-                  ),
-                )
-              : ListView.builder(
-                  controller: scroll,
-                  padding: const EdgeInsets.only(bottom: 8),
-                  itemCount: (sans.length + 1) ~/ 2,
-                  itemBuilder: (context, row) => _RailRow(
-                    number: row + 1,
-                    white: sans[row * 2],
-                    black: row * 2 + 1 < sans.length ? sans[row * 2 + 1] : null,
-                    whiteSelected: selected == row * 2,
-                    blackSelected: selected == row * 2 + 1,
-                    onTapWhite: () => onTapMove(row * 2),
-                    onTapBlack: () => onTapMove(row * 2 + 1),
-                  ),
-                ),
-        ),
-      ],
-    );
-  }
-}
-
-class _RailRow extends StatelessWidget {
-  const _RailRow({
-    required this.number,
-    required this.white,
-    required this.black,
-    required this.whiteSelected,
-    required this.blackSelected,
-    required this.onTapWhite,
-    required this.onTapBlack,
-  });
-
-  final int number;
-  final String white;
-  final String? black;
-  final bool whiteSelected;
-  final bool blackSelected;
-  final VoidCallback onTapWhite;
-  final VoidCallback onTapBlack;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    Widget cell(String san, bool selected, VoidCallback onTap) => InkWell(
-          onTap: onTap,
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 3),
-            decoration: BoxDecoration(
-              color: selected
-                  ? theme.colorScheme.primary.withValues(alpha: 0.18)
-                  : null,
-              borderRadius: BorderRadius.circular(3),
-            ),
-            child: Text(
-              san,
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.clip,
-              style: theme.textTheme.bodySmall?.copyWith(
-                fontSize: 11,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              ),
-            ),
-          ),
-        );
-
+    final previewing = previewPly != null;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
-      child: Column(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+      child: Row(
         children: [
-          Text(
-            '$number',
-            style: theme.textTheme.labelSmall?.copyWith(
-              fontSize: 8.5,
-              color: theme.colorScheme.outline,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
+          IconButton(
+            tooltip: 'Previous move',
+            onPressed: _cursor > 0 ? () => _step(-1) : null,
+            icon: const Icon(Icons.chevron_left),
           ),
-          cell(white, whiteSelected, onTapWhite),
-          if (black != null) cell(black!, blackSelected, onTapBlack),
+          IconButton(
+            tooltip: 'Next move',
+            onPressed: previewing ? () => _step(1) : null,
+            icon: const Icon(Icons.chevron_right),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: previewing
+                ? Text(
+                    'Looking back — the game is still going',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.primary,
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+          if (previewing)
+            TextButton(
+              onPressed: () => onSeek(null),
+              child: const Text('Live'),
+            ),
+          IconButton(
+            tooltip: 'All moves',
+            onPressed: () => _openFullList(context),
+            icon: const Icon(Icons.list_alt, size: 20),
+          ),
         ],
       ),
     );
   }
 }
 
-class _PreviewBar extends StatelessWidget {
-  const _PreviewBar({required this.onReturn});
-  final VoidCallback onReturn;
+/// The translucent square in the corner. Shows where you are; does not steer.
+class _MoveOverlay extends StatelessWidget {
+  const _MoveOverlay({required this.sans, required this.previewPly});
+
+  final List<String> sans;
+  final int? previewPly;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Material(
-      color: theme.colorScheme.secondaryContainer,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-        child: Row(
-          children: [
-            Icon(
-              Icons.history,
-              size: 17,
-              color: theme.colorScheme.onSecondaryContainer,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                'Looking back. The game is still going.',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSecondaryContainer,
+    final cursor = previewPly ?? sans.length - 1;
+    final moveNumber = (cursor ~/ 2) + 1;
+    final byWhite = cursor.isEven;
+    final previewing = previewPly != null;
+
+    return SizedBox(
+      width: 104,
+      child: DecoratedBox(
+        // Half-transparent on purpose: the squares underneath stay readable,
+        // so the panel can never be hiding the thing you were looking for.
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.5),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    '${cursor + 1}/${sans.length}',
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.4,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '$moveNumber${byWhite ? '.' : '…'} ${sans[cursor]}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: previewing ? const Color(0xFFE8C766) : Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
-            ),
-            TextButton(
-              onPressed: onReturn,
-              child: const Text('Back to live'),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// The whole move list, for when the rail is too narrow to read.
+/// The whole move list, for when the corner panel is too small to read.
 class MoveListPage extends StatelessWidget {
   const MoveListPage({super.key, required this.sans, this.selected});
 
@@ -317,11 +234,13 @@ class MoveListPage extends StatelessWidget {
                 itemCount: (sans.length + 1) ~/ 2,
                 itemBuilder: (context, row) {
                   Widget cell(int ply) {
-                    if (ply >= sans.length) return const Expanded(child: SizedBox());
+                    if (ply >= sans.length) {
+                      return const Expanded(child: SizedBox());
+                    }
                     return Expanded(
                       child: InkWell(
-                        // Popping with the ply is what lets the caller decide
-                        // what "go to this move" means for its own game.
+                        // Popping with the ply lets the caller decide what
+                        // "go to this move" means for its own game.
                         onTap: () => Navigator.of(context).pop(ply),
                         child: Container(
                           padding: const EdgeInsets.symmetric(
@@ -330,8 +249,9 @@ class MoveListPage extends StatelessWidget {
                           ),
                           decoration: BoxDecoration(
                             color: selected == ply
-                                ? theme.colorScheme.primary
-                                    .withValues(alpha: 0.14)
+                                ? theme.colorScheme.primary.withValues(
+                                    alpha: 0.14,
+                                  )
                                 : null,
                             borderRadius: BorderRadius.circular(6),
                           ),
@@ -349,8 +269,10 @@ class MoveListPage extends StatelessWidget {
                   }
 
                   return Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 16, vertical: 1),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 1,
+                    ),
                     child: Row(
                       children: [
                         SizedBox(
@@ -359,7 +281,9 @@ class MoveListPage extends StatelessWidget {
                             '${row + 1}.',
                             style: theme.textTheme.bodyMedium?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
-                              fontFeatures: const [FontFeature.tabularFigures()],
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
                           ),
                         ),
