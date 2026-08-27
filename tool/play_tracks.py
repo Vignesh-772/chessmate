@@ -86,7 +86,11 @@ def main() -> None:
     # Listing tracks needs an edit to hang off, even though nothing is changed.
     # It is abandoned implicitly: an edit that is never committed expires.
     edit = _call("POST", f"{BASE}/{package}/edits", token, body={})
-    tracks = _call("GET", f"{BASE}/{package}/edits/{edit['id']}/tracks", token).get("track", [])
+    # TracksListResponse nests the array under "tracks"; each element's own
+    # "track" field is the API name. Reading the singular here returns nothing
+    # and looks exactly like an app with no tracks.
+    resp = _call("GET", f"{BASE}/{package}/edits/{edit['id']}/tracks", token)
+    tracks = resp.get("tracks", [])
 
     print(f"tracks on {package}:")
     for t in tracks:
