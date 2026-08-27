@@ -25,6 +25,7 @@ class ProfilePage extends StatefulWidget {
     required this.client,
     this.playerId,
     this.title,
+    this.onOpenHistory,
   });
 
   final ProfileClient client;
@@ -32,6 +33,10 @@ class ProfilePage extends StatefulWidget {
   /// Null shows the signed-in player.
   final String? playerId;
   final String? title;
+
+  /// Opens the full games list. Null on somebody else's profile — their game
+  /// history is theirs.
+  final VoidCallback? onOpenHistory;
 
   @override
   State<ProfilePage> createState() => _ProfilePageState();
@@ -215,6 +220,11 @@ class _ProfilePageState extends State<ProfilePage> {
                   _Ratings(ratings: p.ratings),
                   const SizedBox(height: 22),
                   _Record(profile: p),
+                  const SizedBox(height: 18),
+                  _AllGamesButton(
+                    total: p.allGamesPlayed,
+                    onTap: widget.onOpenHistory,
+                  ),
                   const SizedBox(height: 22),
                   _Wallet(points: p.points, coins: p.coins),
                   const SizedBox(height: 26),
@@ -341,9 +351,13 @@ class _Identity extends StatelessWidget {
               // launch; what it may lack is a way back to it from another
               // phone, and that belongs on the account card below rather than
               // as a label on the person.
+              // Every game counts here, however it was played. Offline games
+              // used to be counted nowhere at all, so twenty against the
+              // computer still read as "no games played".
               Text(
-                '${profile.gamesPlayed} '
-                '${profile.gamesPlayed == 1 ? 'game' : 'games'} played',
+                '${profile.allGamesPlayed} '
+                '${profile.allGamesPlayed == 1 ? 'game' : 'games'} played'
+                '${profile.offlineGamesPlayed > 0 ? '  ·  ${profile.offlineGamesPlayed} offline' : ''}',
                 style: const TextStyle(color: _muted, fontSize: 13),
               ),
             ],
@@ -909,4 +923,46 @@ class _EmailSheetState extends State<_EmailSheet> {
           ],
         ),
       );
+}
+
+
+/// The way through to every game, online and offline.
+class _AllGamesButton extends StatelessWidget {
+  const _AllGamesButton({required this.total, required this.onTap});
+
+  final int total;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    if (onTap == null) return const SizedBox.shrink();
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: _hairline),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.history, color: _brass, size: 19),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                total == 0 ? 'Your games' : 'All $total games',
+                style: const TextStyle(
+                  color: _buff,
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const Icon(Icons.chevron_right, color: _muted, size: 18),
+          ],
+        ),
+      ),
+    );
+  }
 }

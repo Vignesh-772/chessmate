@@ -1838,3 +1838,126 @@ mod dummy_hash_tests {
         );
     }
 }
+
+// ---- one history, both kinds ----------------------------------------------
+
+/// A game somebody played, wherever it was played.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryEntry {
+    pub id: Uuid,
+    /// "online" | "computer" | "hot_seat"
+    pub kind: String,
+    pub opponent: String,
+    /// From this player's point of view.
+    pub outcome: String,
+    pub termination: String,
+    pub time_control: Option<String>,
+    pub level: Option<i32>,
+    pub rating_delta: Option<i32>,
+    pub played_white: bool,
+    pub ply_count: i32,
+    pub moves: String,
+    pub played_at: DateTime<Utc>,
+}
+
+#[derive(sqlx::FromRow)]
+struct HistoryRow {
+    id: Uuid,
+    kind: String,
+    opponent: String,
+    outcome: String,
+    termination: String,
+    time_control: Option<String>,
+    level: Option<i32>,
+    rating_delta: Option<i32>,
+    played_white: bool,
+    ply_count: i32,
+    moves: String,
+    played_at: DateTime<Utc>,
+}
+
+/// Every game this player has, online and offline, newest first.
+///
+/// One query over both tables rather than two lists stitched together on the
+/// client, because "newest first" across two sources is not something a client
+/// can do without fetching all of both. The tables stay separate — see
+/// migration 0004 for why — and only this view joins them.
+pub async fn history(
+    pool: &PgPool,
+    user_id: Uuid,
+    limit: i64,
+) -> Result<Vec<HistoryEntry>, StoreError> {
+    let rows: Vec<HistoryRow> = sqlx::query_as(
+        "select g.id, \
+                'online' as kind, \
+                u.display_name as opponent, \
+                case when g.result = 'draw' then 'draw' \
+                     when (g.white_id = $1) = (g.result = 'white_wins') then 'win' \
+                     else 'loss' end as outcome, \
+                g.termination, \
+                g.time_control as time_control, \
+                null::int as level, \
+                case when g.white_id = $1 then g.white_rating_after - g.white_rating_before \
+                     else g.black_rating_after - g.black_rating_before end as rating_delta, \
+                (g.white_id = $1) as played_white, \
+                g.ply_count, g.moves, g.finished_at as played_at \
+         from games g \
+         join users u on u.id = case when g.white_id = $1 then g.black_id else g.white_id end \
+         where g.white_id = $1 or g.black_id = $1 \
+         \
+         union all \
+         \
+         select l.id, \
+                l.opponent as kind, \
+                case when l.opponent = 'hot_seat' then 'Two players' \
+                     else coalesce('Level ' || l.level, 'Computer') end as opponent, \
+                l.outcome, l.termination, \
+                null as time_control, \
+                l.level, \
+                null::int as rating_delta, \
+                l.played_white, l.ply_count, l.moves, l.played_at \
+         from local_games l where l.user_id = $1 \
+         \
+         order by played_at desc limit $2",
+    )
+    .bind(user_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| HistoryEntry {
+            id: r.id,
+            kind: r.kind,
+            opponent: r.opponent,
+            outcome: r.outcome,
+            termination: r.termination,
+            time_control: r.time_control,
+            level: r.level,
+            rating_delta: r.rating_delta,
+            played_white: r.played_white,
+            ply_count: r.ply_count,
+            moves: r.moves,
+            played_at: r.played_at,
+        })
+        .collect())
+}
+
+/// Win, draw and loss counts for games played away from the server.
+///
+/// Separate from `record_of` on purpose: an offline result is client-reported
+/// and unrated, and adding it to the same total as an adjudicated one would
+/// make the rated record unreadable. The profile shows both, labelled.
+pub async fn offline_record(pool: &PgPool, user_id: Uuid) -> Result<(i64, i64, i64), StoreError> {
+    let row: (i64, i64, i64) = sqlx::query_as(
+        "select count(*) filter (where outcome = 'win'), \
+                count(*) filter (where outcome = 'draw'), \
+                count(*) filter (where outcome = 'loss') \
+         from local_games where user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(row)
+}

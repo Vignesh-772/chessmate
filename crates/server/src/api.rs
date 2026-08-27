@@ -80,6 +80,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/profile/me", get(my_profile))
         .route("/v1/profile/{id}", get(profile))
         .route("/v1/games/{id}", get(game_detail))
+        .route("/v1/history", get(history))
         .route("/v1/rooms", post(create_room))
         .route("/v1/rooms/join", post(join_room))
         .route("/v1/rooms/{id}", axum::routing::delete(cancel_room))
@@ -688,9 +689,16 @@ pub struct GameSummaryView {
 pub struct ProfileView {
     pub user: UserView,
     pub ratings: Vec<RatingView>,
+    /// Rated games only — those the server adjudicated.
     pub wins: i64,
     pub draws: i64,
     pub losses: i64,
+    /// Games played away from the server. Counted separately because they are
+    /// client-reported and unrated, and folding them into the rated record
+    /// would make that record mean nothing.
+    pub offline_wins: i64,
+    pub offline_draws: i64,
+    pub offline_losses: i64,
     /// Reserved: points and coins are not awarded yet, and the client draws
     /// them from here so that turning them on is a server change rather than a
     /// release.
@@ -724,6 +732,8 @@ async fn build_profile(state: &AppState, id: Uuid) -> Result<ProfileView, ApiErr
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no_such_user", "unknown account"))?;
     let ratings = store::ratings_of(&state.db, id).await?;
     let (wins, draws, losses) = store::record_of(&state.db, id).await?;
+    let (offline_wins, offline_draws, offline_losses) =
+        store::offline_record(&state.db, id).await?;
     let recent = store::recent_games(&state.db, id, 20).await?;
 
     Ok(ProfileView {
@@ -740,6 +750,9 @@ async fn build_profile(state: &AppState, id: Uuid) -> Result<ProfileView, ApiErr
         wins,
         draws,
         losses,
+        offline_wins,
+        offline_draws,
+        offline_losses,
         points: 0,
         coins: 0,
         recent_games: recent
@@ -1609,4 +1622,51 @@ async fn sign_in_with_email(
             )
         })?;
     issue_session(&state, user).await
+}
+
+// ---- history ---------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct HistoryEntryView {
+    pub id: Uuid,
+    /// "online" | "computer" | "hot_seat" — what the client tags the row with.
+    pub kind: String,
+    pub opponent: String,
+    pub outcome: String,
+    pub termination: String,
+    pub time_control: Option<String>,
+    pub level: Option<i32>,
+    pub rating_delta: Option<i32>,
+    pub played_white: bool,
+    pub ply_count: i32,
+    /// UCI, so a row can be opened for review without a second request.
+    pub moves: String,
+    pub played_at: String,
+}
+
+async fn history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<HistoryEntryView>>, ApiError> {
+    let me = caller(&state, &headers)?;
+    let games = store::history(&state.db, me, 200).await?;
+    Ok(Json(
+        games
+            .into_iter()
+            .map(|g| HistoryEntryView {
+                id: g.id,
+                kind: g.kind,
+                opponent: g.opponent,
+                outcome: g.outcome,
+                termination: g.termination,
+                time_control: g.time_control,
+                level: g.level,
+                rating_delta: g.rating_delta,
+                played_white: g.played_white,
+                ply_count: g.ply_count,
+                moves: g.moves,
+                played_at: g.played_at.to_rfc3339(),
+            })
+            .collect(),
+    ))
 }

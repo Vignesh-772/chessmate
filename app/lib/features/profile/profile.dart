@@ -100,6 +100,9 @@ class Profile {
     required this.wins,
     required this.draws,
     required this.losses,
+    required this.offlineWins,
+    required this.offlineDraws,
+    required this.offlineLosses,
     required this.points,
     required this.coins,
     required this.recentGames,
@@ -124,9 +127,20 @@ class Profile {
   bool get isRecoverable => linkedProviders.isNotEmpty;
   bool get hasEmail => linkedProviders.contains('email');
   final List<RatingEntry> ratings;
+  /// Rated games only — the ones the server adjudicated.
   final int wins;
   final int draws;
   final int losses;
+
+  /// Games played away from the server. Counted apart because they are
+  /// client-reported and unrated, and folding them into the rated record would
+  /// make that record mean nothing.
+  final int offlineWins;
+  final int offlineDraws;
+  final int offlineLosses;
+
+  int get offlineGamesPlayed => offlineWins + offlineDraws + offlineLosses;
+  int get allGamesPlayed => gamesPlayed + offlineGamesPlayed;
 
   /// Not awarded yet. Read from the server so switching them on is a server
   /// change rather than a release.
@@ -153,6 +167,9 @@ class Profile {
       wins: json['wins'] as int? ?? 0,
       draws: json['draws'] as int? ?? 0,
       losses: json['losses'] as int? ?? 0,
+      offlineWins: json['offline_wins'] as int? ?? 0,
+      offlineDraws: json['offline_draws'] as int? ?? 0,
+      offlineLosses: json['offline_losses'] as int? ?? 0,
       points: json['points'] as int? ?? 0,
       coins: json['coins'] as int? ?? 0,
       recentGames: [

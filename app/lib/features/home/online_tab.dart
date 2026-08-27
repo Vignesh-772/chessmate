@@ -12,6 +12,8 @@ import '../account/sign_in.dart';
 import '../play_online/match_client.dart';
 import '../play_online/match_protocol.dart';
 import '../play_online/online_game_page.dart';
+import '../history/history.dart';
+import '../history/history_page.dart';
 import '../leaderboard/leaderboard.dart';
 import '../leaderboard/leaderboard_page.dart';
 import '../profile/profile.dart';
@@ -179,6 +181,7 @@ class _OnlineTabState extends State<OnlineTab> {
       MaterialPageRoute<void>(
         builder: (_) => ProfilePage(
           client: ProfileClient(baseUrl: _api, accessToken: token),
+          onOpenHistory: () => _openHistory(token),
         ),
       ),
     );
@@ -195,6 +198,17 @@ class _OnlineTabState extends State<OnlineTab> {
           client: LeaderboardClient(baseUrl: _api, accessToken: token),
           profiles: ProfileClient(baseUrl: _api, accessToken: token),
           speed: _profile?.headline.speed ?? 'blitz',
+        ),
+      ),
+    );
+  }
+
+  /// Every game this player has, online and offline.
+  void _openHistory(String token) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => HistoryPage(
+          client: HistoryClient(baseUrl: _api, accessToken: token),
         ),
       ),
     );

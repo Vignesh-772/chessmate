@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:dartchess/dartchess.dart';
+import 'package:uuid/uuid.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -6,6 +9,7 @@ import '../../core/haptics.dart';
 import '../../core/settings.dart';
 import '../../core/sound.dart';
 import '../analysis/analysis_page.dart';
+import '../../core/storage/game_store.dart';
 import '../board/chess_board.dart';
 import '../board/game_stage.dart';
 import 'pgn_export.dart';
@@ -70,6 +74,7 @@ class _HotSeatPageState extends State<HotSeatPage> {
     // Sound and haptics carry the same three-way distinction, so the game is
     // legible with either one switched off.
     if (_terminationLabel(next) != null) {
+      _recordResult(next);
       Haptics.heavy();
       Sounds.instance.play(Sfx.gameEnd);
     } else if (next.isCheck) {
@@ -128,6 +133,37 @@ class _HotSeatPageState extends State<HotSeatPage> {
 
   /// Null while the game is live. Mirrors the server's precedence:
   /// checkmate and stalemate before insufficient material.
+  /// Files the finished game.
+  ///
+  /// Hot-seat games were recorded nowhere at all: two people play a game on
+  /// one phone and it left no trace, which is a strange thing for a game to do.
+  /// Recorded from White's point of view, since there is no "you" here — both
+  /// players are sitting at the same device.
+  void _recordResult(Position finished) {
+    if (_history.isEmpty) return;
+    final outcome = finished.isCheckmate
+        ? (finished.turn == Side.white ? 'loss' : 'win')
+        : 'draw';
+    unawaited(
+      GameStore.instance.recordFinished(
+        LocalGame(
+          id: const Uuid().v4(),
+          opponent: 'hot_seat',
+          level: null,
+          outcome: outcome,
+          termination: finished.isCheckmate
+              ? 'checkmate'
+              : finished.isStalemate
+                  ? 'stalemate'
+                  : 'insufficient_material',
+          moves: [for (final ply in _history) ply.move.uci],
+          playedWhite: true,
+          playedAt: DateTime.now(),
+        ),
+      ),
+    );
+  }
+
   static String? _terminationLabel(Position p) {
     if (p.isCheckmate) {
       return '${p.turn == Side.white ? 'Black' : 'White'} wins by checkmate';

@@ -1357,3 +1357,97 @@ async fn a_short_password_is_refused_before_it_is_stored() {
 
     server.cleanup().await;
 }
+
+#[tokio::test]
+async fn history_holds_online_and_offline_games_in_one_list() {
+    // Offline games were counted nowhere: twenty games against the computer
+    // and the profile still said none played. They are still recorded
+    // separately from rated games — a client-reported result must not be
+    // mistaken for an adjudicated one — but a player has one history.
+    let server = start().await;
+    let me = account(&server, "Historian").await;
+    let opponent = account(&server, "Rival").await;
+    let token = server.token_for(me);
+
+    // One online game, played and resigned.
+    let mut a = connect(&server, me).await;
+    let mut b = connect(&server, opponent).await;
+    for socket in [&mut a, &mut b] {
+        send(
+            socket,
+            serde_json::json!({"t": "queue_join", "time_control": "3+2"}),
+        )
+        .await;
+    }
+    let found = expect_message(&mut a, "match_found").await;
+    expect_message(&mut b, "match_found").await;
+    send(
+        &mut a,
+        serde_json::json!({"t": "resign", "game_id": found["game_id"].as_str().unwrap()}),
+    )
+    .await;
+    expect_message(&mut a, "game_over").await;
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+
+    // And two offline ones, uploaded the way the app does it.
+    let (status, _) = server
+        .request(
+            "POST",
+            "/v1/local-games",
+            &token,
+            serde_json::json!({"games": [
+                {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "opponent": "computer", "level": 3, "outcome": "win",
+                    "termination": "checkmate", "moves": "e2e4 e7e5",
+                    "ply_count": 2, "played_white": true,
+                    "played_at": "2026-08-27T06:00:00Z"
+                },
+                {
+                    "id": "22222222-2222-2222-2222-222222222222",
+                    "opponent": "hot_seat", "level": null, "outcome": "draw",
+                    "termination": "stalemate", "moves": "d2d4",
+                    "ply_count": 1, "played_white": false,
+                    "played_at": "2026-08-27T07:00:00Z"
+                }
+            ]}),
+        )
+        .await;
+    assert_eq!(status, 200);
+
+    let (status, history) = server
+        .request("GET", "/v1/history", &token, serde_json::Value::Null)
+        .await;
+    assert_eq!(status, 200, "{history}");
+    let rows = history.as_array().unwrap();
+    assert_eq!(rows.len(), 3, "one online and two offline: {history}");
+
+    let kinds: Vec<&str> = rows.iter().map(|r| r["kind"].as_str().unwrap()).collect();
+    assert!(kinds.contains(&"online"));
+    assert!(kinds.contains(&"computer"));
+    assert!(kinds.contains(&"hot_seat"));
+
+    // Newest first, across both sources — which is the whole reason this is
+    // one query rather than two lists stitched together on the client.
+    let times: Vec<&str> = rows
+        .iter()
+        .map(|r| r["played_at"].as_str().unwrap())
+        .collect();
+    let mut sorted = times.clone();
+    sorted.sort_by(|a, b| b.cmp(a));
+    assert_eq!(times, sorted, "must be newest first: {times:?}");
+
+    // The rated record stays rated; offline is counted apart.
+    let (_, profile) = server
+        .request("GET", "/v1/profile/me", &token, serde_json::Value::Null)
+        .await;
+    assert_eq!(profile["losses"], 1, "the resigned online game");
+    assert_eq!(profile["offline_wins"], 1);
+    assert_eq!(profile["offline_draws"], 1);
+    assert_eq!(
+        profile["wins"], 0,
+        "an offline win must not appear in the rated record"
+    );
+
+    server.cleanup().await;
+}
