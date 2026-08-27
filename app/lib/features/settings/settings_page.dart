@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/settings.dart';
 import '../../core/theme.dart';
+import '../about/about_page.dart';
 import '../board/chess_board.dart';
 import '../pieces/piece_set.dart';
 import '../engine/difficulty.dart';
@@ -103,6 +104,16 @@ class SettingsPage extends StatelessWidget {
               subtitle: const Text(
                 'Shade every square your opponent attacks. You can still '
                 'toggle it during a game.',
+              ),
+            ),
+            const Divider(height: 24),
+            ListTile(
+              leading: const Icon(Icons.info_outline),
+              title: const Text('About ChessMate'),
+              subtitle: const Text('Version, and what it is built on'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const AboutPage()),
               ),
             ),
             const Divider(height: 24),

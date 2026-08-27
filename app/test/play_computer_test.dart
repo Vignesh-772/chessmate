@@ -210,30 +210,50 @@ void moveRailTests() {
     expect(find.text('2 ply'), findsOneWidget);
   });
 
-  testWidgets('the move overlay never takes a tap away from the board',
+  testWidgets('the timeline shows the game and marks where you are',
       (tester) async {
-    // It sits over the corner of a board somebody is playing on. With it
-    // hit-testable, a8, b8, a7 and b7 were untappable and a rook could not
-    // leave the corner.
     await tester.pumpWidget(page(Side.white));
     await tester.pumpAndSettle();
     await playOneMoveEach(tester);
 
-    // The panel exists, and is wrapped so it cannot receive pointers.
-    expect(find.textContaining('/2'), findsOneWidget, reason: 'the panel');
-    // Flutter inserts IgnorePointers of its own during transitions, so the
-    // assertion is that one of them is actually ignoring, not merely present.
-    final ignorers = tester.widgetList<IgnorePointer>(
-      find.ancestor(
-        of: find.textContaining('/2'),
-        matching: find.byType(IgnorePointer),
-      ),
-    );
+    // Both plies are on the strip, as their own cells.
+    expect(find.text('e4'), findsOneWidget);
+    expect(find.text('1'), findsOneWidget, reason: 'the move number');
+
+    // The board is not overlapped by any of it, which is what the panel it
+    // replaced got wrong.
+    final board = tester.getRect(find.byType(ChessBoard));
+    final strip = tester.getRect(find.text('e4'));
     expect(
-      ignorers.any((widget) => widget.ignoring),
+      strip.top >= board.bottom || strip.bottom <= board.top,
       isTrue,
-      reason: 'the overlay must not be able to take a tap from the board',
+      reason: 'the moves must not sit on the board',
     );
+  });
+
+  testWidgets('tapping a move on the timeline goes straight to it',
+      (tester) async {
+    // The point of a strip over a stepper: eleven moves back is one tap.
+    await tester.pumpWidget(page(Side.white));
+    await tester.pumpAndSettle();
+    await playOneMoveEach(tester);
+
+    await tester.tap(find.text('e4'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Looking back'), findsOneWidget);
+
+    // And tapping the last move is being live again, not previewing the
+    // present.
+    final sans = tester
+        .widgetList<Text>(find.byType(Text))
+        .map((t) => t.data)
+        .whereType<String>()
+        .toList();
+    expect(sans, contains('e4'));
+
+    await tester.tap(find.text('Live'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Looking back'), findsNothing);
   });
 
   testWidgets('the whole move list opens from under the board', (tester) async {

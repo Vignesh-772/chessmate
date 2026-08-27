@@ -1,15 +1,17 @@
 import 'package:flutter/material.dart';
 
-/// The board, with the game's moves in a panel above it.
+/// The board, with the game's moves as a strip beneath it.
 ///
-/// The move list has been under the board, beside it, and over its top-left
-/// corner. Over the board it was never quite right: even display-only and half
-/// transparent, a panel sitting on a8 is a panel sitting on part of the game,
-/// and it made the corner harder to read exactly when a rook or a queen was
-/// working there. Above the board it costs a strip of empty screen instead,
-/// which is the cheapest thing on the page.
+/// The move list has been under the board, beside it, over its top-left
+/// corner, and in a panel above it. Each was wrong for its own reason: under
+/// it as a list it cost a third of the screen to show four moves; beside it,
+/// width on every screen even when nobody was reading; over the corner, it sat
+/// on part of the game; in a panel, it showed one move and told you nothing
+/// about where that was.
 ///
-/// Still translucent and still square, so it reads as the same object it was.
+/// A horizontal strip is the answer to all four. It costs one row, shows the
+/// shape of the game, and can be scrubbed straight to a move instead of
+/// stepping back eleven times.
 class GameStage extends StatelessWidget {
   const GameStage({
     super.key,
@@ -35,19 +37,6 @@ class GameStage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(
       children: [
-        if (sans.isNotEmpty)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
-              // Display only: it says where you are, the controls under the
-              // board do the steering. Left-aligned so it sits over the same
-              // corner it used to, without being on it.
-              child: IgnorePointer(
-                child: _MoveOverlay(sans: sans, previewPly: previewPly),
-              ),
-            ),
-          ),
         Expanded(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -63,8 +52,13 @@ class GameStage extends StatelessWidget {
   }
 }
 
-/// Step back and forward, under the board.
-class _MoveControls extends StatelessWidget {
+/// The game as a strip you can scrub, with the stepper under it.
+///
+/// A timeline rather than a single move: one move at a time told you where you
+/// were and nothing about where that was in the game. A strip shows the shape
+/// of it — how far in you are, what came just before — and can be tapped
+/// directly, which is faster than stepping back eleven times.
+class _MoveControls extends StatefulWidget {
   const _MoveControls({
     required this.sans,
     required this.previewPly,
@@ -75,136 +69,237 @@ class _MoveControls extends StatelessWidget {
   final int? previewPly;
   final ValueChanged<int?> onSeek;
 
-  int get _cursor => previewPly ?? sans.length - 1;
+  @override
+  State<_MoveControls> createState() => _MoveControlsState();
+}
 
-  void _step(int by) {
-    final next = (_cursor + by).clamp(0, sans.length - 1);
-    // Stepping forward onto the last move means catching up with the game,
-    // which is "back to live" rather than a preview of the present.
-    onSeek(next == sans.length - 1 ? null : next);
+class _MoveControlsState extends State<_MoveControls> {
+  final _scroll = ScrollController();
+
+  /// Every cell the same width, so the strip reads as evenly spaced ticks and
+  /// so scrolling to one is arithmetic rather than a search through the tree.
+  static const _cellWidth = 58.0;
+  static const _cellGap = 4.0;
+  static const _stride = _cellWidth + _cellGap;
+
+  int get _cursor => widget.previewPly ?? widget.sans.length - 1;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _reveal(jump: true));
   }
 
-  Future<void> _openFullList(BuildContext context) async {
+  @override
+  void didUpdateWidget(_MoveControls old) {
+    super.didUpdateWidget(old);
+    if (widget.sans.length != old.sans.length ||
+        widget.previewPly != old.previewPly) {
+      _reveal();
+    }
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// Keeps the focused move on screen.
+  ///
+  /// Centred rather than merely visible, so the moves either side of it are
+  /// there too — the point of a timeline is the context, not the one cell.
+  void _reveal({bool jump = false}) {
+    if (!_scroll.hasClients || widget.sans.isEmpty) return;
+    final viewport = _scroll.position.viewportDimension;
+    final target = (_cursor * _stride) - (viewport / 2) + (_cellWidth / 2);
+    final clamped = target.clamp(0.0, _scroll.position.maxScrollExtent);
+    if (jump) {
+      _scroll.jumpTo(clamped);
+    } else {
+      _scroll.animateTo(
+        clamped,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      );
+    }
+  }
+
+  void _step(int by) {
+    final next = (_cursor + by).clamp(0, widget.sans.length - 1);
+    // Stepping forward onto the last move means catching up with the game,
+    // which is being live rather than previewing the present.
+    widget.onSeek(next == widget.sans.length - 1 ? null : next);
+  }
+
+  void _tap(int ply) =>
+      widget.onSeek(ply == widget.sans.length - 1 ? null : ply);
+
+  Future<void> _openFullList() async {
     final chosen = await Navigator.of(context).push<int>(
       MaterialPageRoute<int>(
-        builder: (_) => MoveListPage(sans: sans, selected: previewPly),
+        builder: (_) => MoveListPage(
+          sans: widget.sans,
+          selected: widget.previewPly,
+        ),
       ),
     );
-    if (chosen != null) onSeek(chosen);
+    if (chosen != null) _tap(chosen);
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final previewing = previewPly != null;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
-      child: Row(
-        children: [
-          IconButton(
-            tooltip: 'Previous move',
-            onPressed: _cursor > 0 ? () => _step(-1) : null,
-            icon: const Icon(Icons.chevron_left),
-          ),
-          IconButton(
-            tooltip: 'Next move',
-            onPressed: previewing ? () => _step(1) : null,
-            icon: const Icon(Icons.chevron_right),
-          ),
-          const SizedBox(width: 4),
-          Expanded(
-            child: previewing
-                ? Text(
-                    'Looking back — the game is still going',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.primary,
-                    ),
-                  )
-                : const SizedBox.shrink(),
-          ),
-          if (previewing)
-            TextButton(
-              onPressed: () => onSeek(null),
-              child: const Text('Live'),
+    final previewing = widget.previewPly != null;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          height: 44,
+          child: ListView.builder(
+            controller: _scroll,
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            itemCount: widget.sans.length,
+            itemExtent: _stride,
+            itemBuilder: (context, ply) => Padding(
+              padding: const EdgeInsets.only(right: _cellGap),
+              child: _MoveCell(
+                san: widget.sans[ply],
+                // Move numbers on White's ply only, the way they are written.
+                number: ply.isEven ? (ply ~/ 2) + 1 : null,
+                focused: ply == _cursor,
+                // Everything after the focused move is still to come from the
+                // reader's point of view, and dimming it is what makes the
+                // strip read as a position in the game rather than a list.
+                ahead: ply > _cursor,
+                onTap: () => _tap(ply),
+              ),
             ),
-          IconButton(
-            tooltip: 'All moves',
-            onPressed: () => _openFullList(context),
-            icon: const Icon(Icons.list_alt, size: 20),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// The translucent square in the corner. Shows where you are; does not steer.
-class _MoveOverlay extends StatelessWidget {
-  const _MoveOverlay({required this.sans, required this.previewPly});
-
-  final List<String> sans;
-  final int? previewPly;
-
-  @override
-  Widget build(BuildContext context) {
-    final cursor = previewPly ?? sans.length - 1;
-    final moveNumber = (cursor ~/ 2) + 1;
-    final byWhite = cursor.isEven;
-    final previewing = previewPly != null;
-
-    return SizedBox(
-      width: 104,
-      child: DecoratedBox(
-        // Half-transparent still, so it stays the quiet thing it was rather
-        // than becoming a card competing with the board.
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: Theme.of(context).colorScheme.outlineVariant,
           ),
         ),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 2),
+          child: Row(
             children: [
-              Row(
-                children: [
-                  Text(
-                    '${cursor + 1}/${sans.length}',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      fontSize: 9.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.4,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ],
+              IconButton(
+                tooltip: 'Previous move',
+                onPressed: _cursor > 0 ? () => _step(-1) : null,
+                icon: const Icon(Icons.chevron_left),
               ),
-              const SizedBox(height: 2),
-              Text(
-                '$moveNumber${byWhite ? '.' : '…'} ${sans[cursor]}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: previewing
-                      ? Theme.of(context).colorScheme.primary
-                      : Theme.of(context).colorScheme.onSurface,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+              IconButton(
+                tooltip: 'Next move',
+                onPressed: previewing ? () => _step(1) : null,
+                icon: const Icon(Icons.chevron_right),
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: previewing
+                    ? Text(
+                        'Looking back — the game is still going',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.primary,
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+              if (previewing)
+                TextButton(
+                  onPressed: () => widget.onSeek(null),
+                  child: const Text('Live'),
                 ),
+              IconButton(
+                tooltip: 'All moves',
+                onPressed: _openFullList,
+                icon: const Icon(Icons.list_alt, size: 20),
               ),
             ],
           ),
         ),
+      ],
+    );
+  }
+}
+
+/// One move on the strip.
+class _MoveCell extends StatelessWidget {
+  const _MoveCell({
+    required this.san,
+    required this.number,
+    required this.focused,
+    required this.ahead,
+    required this.onTap,
+  });
+
+  final String san;
+
+  /// Set on White's ply only.
+  final int? number;
+  final bool focused;
+  final bool ahead;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colour = focused
+        ? theme.colorScheme.onPrimary
+        : ahead
+            ? theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.45)
+            : theme.colorScheme.onSurface;
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        width: _MoveControlsState._cellWidth,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: focused ? theme.colorScheme.primary : null,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: focused
+                ? theme.colorScheme.primary
+                : theme.colorScheme.outlineVariant,
+          ),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            SizedBox(
+              height: 11,
+              child: number == null
+                  ? null
+                  : Text(
+                      '$number',
+                      style: TextStyle(
+                        fontSize: 8.5,
+                        height: 1,
+                        fontWeight: FontWeight.w700,
+                        color: colour.withValues(alpha: 0.7),
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+            ),
+            Text(
+              san,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.1,
+                fontWeight: focused ? FontWeight.w800 : FontWeight.w600,
+                color: colour,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 }
+
 
 /// The whole move list, for when the corner panel is too small to read.
 class MoveListPage extends StatelessWidget {
