@@ -1,12 +1,11 @@
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
-
 import 'package:flutter/services.dart';
 
 import '../../core/chess/moves.dart';
+import '../../core/settings.dart';
 import '../../core/sound.dart';
 import '../../core/theme.dart';
-import '../pieces/clay_piece.dart';
 
 /// An interactive chess board.
 ///
@@ -261,12 +260,8 @@ class _ChessBoardState extends State<ChessBoard> {
                 iconSize: 44,
                 tooltip: role.name,
                 onPressed: () => Navigator.of(ctx).pop(role),
-                icon: ClayPiece(
-                  role: role,
-                  side: side,
-                  size: 44,
-                  shadow: false,
-                ),
+                icon: Settings.instance.pieceSet
+                    .piece(role, side, size: 44, shadow: false),
               ),
           ],
         ),
@@ -326,9 +321,9 @@ class _ChessBoardState extends State<ChessBoard> {
                       width: side,
                       height: side,
                       child: IgnorePointer(
-                        child: ClayPiece(
-                          role: entry.$2.role,
-                          side: entry.$2.color,
+                        child: Settings.instance.pieceSet.piece(
+                          entry.$2.role,
+                          entry.$2.color,
                           size: side,
                           // Sixteen contact shadows would turn the squares
                           // muddy; the board reads better flat.
@@ -382,9 +377,9 @@ class _ChessBoardState extends State<ChessBoard> {
                       child: IgnorePointer(
                         // Lifted off the board, so here the contact shadow is
                         // exactly right.
-                        child: ClayPiece(
-                          role: widget.position.board.roleAt(dragFrom)!,
-                          side: widget.position.board.pieceAt(dragFrom)!.color,
+                        child: Settings.instance.pieceSet.piece(
+                          widget.position.board.roleAt(dragFrom)!,
+                          widget.position.board.pieceAt(dragFrom)!.color,
                           size: side * 1.2,
                         ),
                       ),

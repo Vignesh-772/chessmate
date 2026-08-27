@@ -1,16 +1,15 @@
 import 'package:flutter/material.dart';
 
-/// The board, with the game's moves floating over its top-left corner.
+/// The board, with the game's moves in a panel above it.
 ///
-/// The move list has been under the board and beside it. Under, it cost a
-/// third of a phone screen to show four moves; beside, it took width off the
-/// board on every screen even when nobody was reading it. Over the corner it
-/// costs nothing until you look at it — and the top-left corner of a chess
-/// board is the emptiest part of it for most of a game, because that is where
-/// the pieces have left.
+/// The move list has been under the board, beside it, and over its top-left
+/// corner. Over the board it was never quite right: even display-only and half
+/// transparent, a panel sitting on a8 is a panel sitting on part of the game,
+/// and it made the corner harder to read exactly when a rook or a queen was
+/// working there. Above the board it costs a strip of empty screen instead,
+/// which is the cheapest thing on the page.
 ///
-/// The panel is deliberately translucent. Squares underneath stay legible, so
-/// it never hides something you needed to see.
+/// Still translucent and still square, so it reads as the same object it was.
 class GameStage extends StatelessWidget {
   const GameStage({
     super.key,
@@ -36,35 +35,24 @@ class GameStage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(
       children: [
+        if (sans.isNotEmpty)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+              // Display only: it says where you are, the controls under the
+              // board do the steering. Left-aligned so it sits over the same
+              // corner it used to, without being on it.
+              child: IgnorePointer(
+                child: _MoveOverlay(sans: sans, previewPly: previewPly),
+              ),
+            ),
+          ),
         Expanded(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Center(
-              child: AspectRatio(
-                aspectRatio: 1,
-                child: Stack(
-                  children: [
-                    Positioned.fill(child: board),
-                    if (sans.isNotEmpty)
-                      // Display only. The panel sits over the corner of a
-                      // board somebody is playing on, so it must not take
-                      // pointers: with it hit-testable, a8, b8, a7 and b7 were
-                      // untappable and a rook could not leave the corner.
-                      // The controls live under the board instead, where they
-                      // cannot cover a square.
-                      Positioned(
-                        top: 8,
-                        left: 8,
-                        child: IgnorePointer(
-                          child: _MoveOverlay(
-                            sans: sans,
-                            previewPly: previewPly,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
+              child: AspectRatio(aspectRatio: 1, child: board),
             ),
           ),
         ),
@@ -167,11 +155,14 @@ class _MoveOverlay extends StatelessWidget {
     return SizedBox(
       width: 104,
       child: DecoratedBox(
-        // Half-transparent on purpose: the squares underneath stay readable,
-        // so the panel can never be hiding the thing you were looking for.
+        // Half-transparent still, so it stays the quiet thing it was rather
+        // than becoming a card competing with the board.
         decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.5),
+          color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.08),
           borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: Theme.of(context).colorScheme.outlineVariant,
+          ),
         ),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
@@ -183,12 +174,12 @@ class _MoveOverlay extends StatelessWidget {
                 children: [
                   Text(
                     '${cursor + 1}/${sans.length}',
-                    style: const TextStyle(
-                      color: Colors.white70,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                       fontSize: 9.5,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 0.4,
-                      fontFeatures: [FontFeature.tabularFigures()],
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                 ],
@@ -199,7 +190,9 @@ class _MoveOverlay extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: previewing ? const Color(0xFFE8C766) : Colors.white,
+                  color: previewing
+                      ? Theme.of(context).colorScheme.primary
+                      : Theme.of(context).colorScheme.onSurface,
                   fontSize: 16,
                   fontWeight: FontWeight.w700,
                   fontFeatures: const [FontFeature.tabularFigures()],

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../core/settings.dart';
 import '../../core/theme.dart';
 import '../board/chess_board.dart';
+import '../pieces/piece_set.dart';
 import '../engine/difficulty.dart';
 
 class SettingsPage extends StatelessWidget {
@@ -41,19 +42,33 @@ class SettingsPage extends StatelessWidget {
             const Divider(height: 24),
             const _SectionHeader('Pieces'),
             RadioGroup<String>(
-              groupValue: settings.pieceStyle.name,
-              onChanged: (name) {
-                if (name != null) {
-                  settings.setPieceStyle(PieceStyle.byName(name));
-                }
+              groupValue: settings.pieceSet.id,
+              onChanged: (id) {
+                if (id != null) settings.setPieceSet(PieceSets.byId(id));
               },
               child: Column(
                 children: [
-                  for (final style in PieceStyle.values)
+                  for (final set in PieceSets.all)
                     RadioListTile<String>(
-                      value: style.name,
-                      title: Text(style.label),
-                      subtitle: Text(style.description),
+                      value: set.id,
+                      title: Text(set.name),
+                      subtitle: Text(
+                        // A set that is not ours must show where it came
+                        // from: an attribution nobody can see is not one, and
+                        // it is a licence condition rather than a courtesy.
+                        set.attribution == null
+                            ? set.description
+                            : '${set.description}\n${set.attribution}',
+                      ),
+                      secondary: SizedBox.square(
+                        dimension: 40,
+                        child: set.piece(
+                          Role.knight,
+                          Side.white,
+                          size: 40,
+                          shadow: false,
+                        ),
+                      ),
                     ),
                 ],
               ),

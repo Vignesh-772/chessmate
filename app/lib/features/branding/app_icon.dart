@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 
-import '../../core/settings.dart';
 import '../pieces/clay_piece.dart';
 
 // The app's own colours, so an icon cannot drift from the product it opens.
@@ -150,7 +149,7 @@ class AppIcon extends StatelessWidget {
                 role: Role.knight,
                 side: Side.black,
                 shadow: false,
-                style: PieceStyle.clay,
+                style: PieceRendering.moulded,
               ),
             ),
           ),
@@ -179,7 +178,7 @@ class AppIcon extends StatelessWidget {
                 role: Role.pawn,
                 side: Side.black,
                 shadow: false,
-                style: PieceStyle.flat,
+                style: PieceRendering.flat,
               ),
             ),
           ),

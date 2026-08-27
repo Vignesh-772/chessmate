@@ -3,7 +3,9 @@ import 'dart:math' as math;
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 
-import '../../core/settings.dart';
+/// How a path is shaded, as distinct from which set it came from.
+enum PieceRendering { moulded, flat }
+
 
 /// Chess pieces drawn as shaded vector art rather than font glyphs.
 ///
@@ -33,9 +35,11 @@ class ClayPiece extends StatelessWidget {
   final Side side;
   final double size;
 
-  /// Null follows the player's preference. Passed explicitly only where the
-  /// style is the subject — the settings screen showing both.
-  final PieceStyle? style;
+  /// How to shade these paths. Null is the moulded treatment.
+  ///
+  /// Which SET is in use is decided above this, by `PieceSets`; this only
+  /// picks between the two ways of drawing the same paths.
+  final PieceRendering? style;
 
   /// The contact shadow beneath the base. Wanted on a pedestal, unwanted on a
   /// crowded board where sixteen of them would turn the squares muddy.
@@ -43,17 +47,17 @@ class ClayPiece extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final chosen = style ?? Settings.instance.pieceStyle;
+    final chosen = style ?? PieceRendering.moulded;
     return SizedBox.square(
       dimension: size,
       child: CustomPaint(
         painter: _ClayPainter(
           role: role,
           side: side,
-          shadow: shadow && chosen == PieceStyle.clay,
-          flat: chosen == PieceStyle.flat,
+          shadow: shadow && chosen == PieceRendering.moulded,
+          flat: chosen == PieceRendering.flat,
         ),
-        isComplex: chosen == PieceStyle.clay,
+        isComplex: chosen == PieceRendering.moulded,
         willChange: false,
       ),
     );
@@ -361,46 +365,71 @@ class _ClayPainter extends CustomPainter {
   Path _knight() {
     final p = Path();
     _addFoot(p, top: 74);
-    // A horse's head in profile, facing left.
+
+    // A carved chess knight, facing left.
     //
-    // Three passes got this wrong and each produced a wolf. What separates the
-    // two is proportion, not detail: a horse's muzzle is LONG -- roughly half
-    // the head -- and runs in a near-straight diagonal from a small nose up to
-    // the brow. A short blunt snout with a heavy jaw under it is a canid, and
-    // that is what the earlier attempts drew. The ears are the other tell:
-    // small, close together and upright. Large splayed ears finish the wolf.
+    // Five passes, and each earlier one read as a wolf for a reason worth
+    // writing down, because they are not the ones you would guess:
+    //
+    //   * NO MANE. Nothing canine has one, and its absence was doing more
+    //     damage than any proportion. It is notched down the crest here.
+    //   * A POINTED SNOUT. Every predator has one. A horse's nose is blunt,
+    //     ending in a near-vertical face, and that single edge does more work
+    //     than the length of the muzzle.
+    //   * A JAW FLUSH WITH THE NOSE. A wolf's profile is one wedge. A horse's
+    //     nose OVERHANGS its chin, so the lower jaw steps back under it, and
+    //     that step is most of what the eye is reading.
+    //   * A DOMED SKULL WITH SPLAYED EARS. The forehead is nearly flat between
+    //     the brow and the poll; the ears are small, close and near-parallel,
+    //     with a deep notch between them.
     final head = Path()
       // Front of the neck, rising from the base to the throat.
-      ..moveTo(38, 78)
-      ..cubicTo(36, 68, 36, 60, 40, 54)
-      // Underside of the jaw, running forward and slightly down.
-      ..cubicTo(33, 55, 25, 57, 19, 57)
-      ..cubicTo(13, 57, 9, 54, 9, 49)
-      // The nose: small and rounded. Anything bulbous here reads as a snout.
-      ..cubicTo(9, 45, 12, 42, 16, 41)
-      // The bridge. This one long diagonal is what makes it a horse.
-      ..cubicTo(25, 35, 35, 28, 43, 21)
-      ..cubicTo(45, 19, 47, 17, 48, 14)
-      // Two small ears, close together and both upright.
-      ..lineTo(51, 4)
-      ..lineTo(57, 13)
-      ..lineTo(61, 5)
-      ..lineTo(65, 17)
-      // The crest, arching down the back of the neck.
-      ..cubicTo(71, 26, 74, 40, 73, 54)
-      ..cubicTo(72, 66, 70, 73, 68, 78)
+      ..moveTo(36, 78)
+      ..cubicTo(33, 68, 32, 60, 34, 54)
+      // The jaw: one smooth curve forward, no bulge. It ends SHORT of the
+      // nose, which is what makes the muzzle overhang.
+      ..cubicTo(29, 52, 23, 53, 19, 55)
+      ..cubicTo(16, 56, 14, 55, 14, 52)
+      // Up the front of the chin to the mouth line, set back under the nose.
+      ..lineTo(12, 50)
+      // The nose: a near-vertical blunt face, overhanging the chin.
+      ..lineTo(7, 49)
+      ..cubicTo(5, 48, 5, 44, 7, 42)
+      // The bridge: one long, near-straight diagonal to the brow. Long is the
+      // point -- roughly half the head, where a canid's is a third.
+      ..cubicTo(18, 35, 32, 26, 42, 19)
+      // A flat forehead rather than a dome.
+      ..lineTo(49, 14)
+      // One prominent near ear and a smaller far one set behind it, rather
+      // than two equal spikes. That is what a carved knight actually has, and
+      // two matching triangles read as a crest at small sizes -- which is
+      // exactly where the piece has to be legible.
+      ..lineTo(53, 2)
+      ..lineTo(58, 15)
+      ..lineTo(61, 9)
+      ..lineTo(66, 19)
+      // Over the poll and down a thick, arched crest.
+      ..cubicTo(71, 25, 75, 37, 75, 47)
+      // The mane, notched into the back of the neck.
+      ..lineTo(69, 51)
+      ..lineTo(75, 56)
+      ..lineTo(69, 60)
+      ..lineTo(74, 65)
+      ..lineTo(68, 69)
+      ..lineTo(72, 74)
+      ..cubicTo(71, 76, 70, 77, 69, 78)
       ..close();
     p.addPath(head, Offset.zero);
 
-    // Eye high on the skull and well back from the nose. A low eye near the
-    // snout is the last thing that makes a horse look like a dog. Both this
-    // and the nostril are punched through, so they read as recesses rather
-    // than marks painted on.
-    p.addOval(Rect.fromCircle(center: const Offset(43, 28), radius: 2.5));
-    p.addOval(Rect.fromCircle(center: const Offset(15, 47), radius: 1.7));
+    // Eye high on the skull and well back; nostril on the SIDE of the muzzle
+    // near its end, where a horse's is, rather than at the tip.
+    p.addOval(Rect.fromCircle(center: const Offset(44, 27), radius: 2.5));
+    p.addOval(Rect.fromCircle(center: const Offset(15, 44), radius: 1.9));
     p.fillType = PathFillType.evenOdd;
     return p;
   }
+
+
 
 }
 
@@ -434,8 +463,8 @@ class PieceOnSquare extends StatelessWidget {
   final bool squareIsLight;
   final double size;
 
-  /// Null follows the player's preference.
-  final PieceStyle? style;
+  /// How to shade these paths. Null is the moulded treatment.
+  final PieceRendering? style;
 
   @override
   Widget build(BuildContext context) {

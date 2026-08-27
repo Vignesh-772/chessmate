@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'sound.dart';
 import 'theme.dart';
+import '../features/pieces/piece_set.dart';
 
 /// Player preferences, persisted on the device.
 ///
@@ -27,7 +28,7 @@ class Settings extends ChangeNotifier {
   bool _threatsByDefault = false;
   int _defaultLevel = 3;
   bool _haptics = true;
-  String _pieceStyle = PieceStyle.clay.name;
+  String _pieceSetId = 'clay';
 
   BoardPalette get palette => BoardPalette.byName(_paletteName);
   bool get sound => _sound;
@@ -41,7 +42,11 @@ class Settings extends ChangeNotifier {
   /// still be able to tell you that you took a piece.
   bool get haptics => _haptics;
 
-  PieceStyle get pieceStyle => PieceStyle.byName(_pieceStyle);
+  /// Which set the pieces are drawn from.
+  ///
+  /// Stored as an id rather than an enum so a set added later — including one
+  /// the player chooses or downloads — needs no migration here.
+  PieceSet get pieceSet => PieceSets.byId(_pieceSetId);
 
   /// Reads stored preferences.
   ///
@@ -57,7 +62,7 @@ class Settings extends ChangeNotifier {
       _threatsByDefault = prefs.getBool(_threatsKey) ?? _threatsByDefault;
       _defaultLevel = (prefs.getInt(_levelKey) ?? _defaultLevel).clamp(1, 8);
       _haptics = prefs.getBool(_hapticsKey) ?? _haptics;
-      _pieceStyle = prefs.getString(_pieceStyleKey) ?? _pieceStyle;
+      _pieceSetId = prefs.getString(_pieceStyleKey) ?? _pieceSetId;
     } on Object {
       // Keep the defaults.
     }
@@ -96,28 +101,9 @@ class Settings extends ChangeNotifier {
     await _prefs?.setBool(_hapticsKey, value);
   }
 
-  Future<void> setPieceStyle(PieceStyle value) async {
-    _pieceStyle = value.name;
+  Future<void> setPieceSet(PieceSet value) async {
+    _pieceSetId = value.id;
     notifyListeners();
-    await _prefs?.setString(_pieceStyleKey, value.name);
+    await _prefs?.setString(_pieceStyleKey, value.id);
   }
-}
-
-/// Which set the pieces are drawn from.
-enum PieceStyle {
-  /// The moulded set: lit from the upper left, sitting on the square.
-  clay('Moulded', 'Soft, three-dimensional, lit from the left'),
-
-  /// Flat silhouettes. Faster to read at a glance, and what a lot of strong
-  /// players actually prefer on a small board.
-  flat('Flat', 'High-contrast silhouettes, easiest to read quickly');
-
-  const PieceStyle(this.label, this.description);
-
-  final String label;
-  final String description;
-
-  static PieceStyle byName(String name) =>
-      PieceStyle.values.firstWhere((s) => s.name == name,
-          orElse: () => PieceStyle.clay);
 }
