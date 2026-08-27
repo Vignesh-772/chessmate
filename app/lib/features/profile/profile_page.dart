@@ -1,5 +1,6 @@
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/chess/moves.dart';
 import '../analysis/analysis_page.dart';
@@ -84,6 +85,64 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
+  /// Changes the display name.
+  ///
+  /// Offered only on your own profile: renaming somebody else is not a thing.
+  Future<void> _rename(Profile profile) async {
+    final controller = TextEditingController(text: profile.displayName);
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Your name'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 24,
+          decoration: const InputDecoration(
+            counterText: '',
+            helperText: 'Shown on the leaderboard and in your games.',
+          ),
+          onSubmitted: (value) => Navigator.of(context).pop(value),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(controller.text),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (chosen == null || !mounted) return;
+
+    final complaint = await widget.client.rename(chosen.trim());
+    if (!mounted) return;
+    if (complaint != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(complaint)));
+      return;
+    }
+    await _load();
+  }
+
+  /// Links a platform account.
+  ///
+  /// There is no Google or Apple SDK wired up yet, so this asks the server and
+  /// shows what it says — which is currently that the provider is not set up.
+  /// That is a truthful answer, and better than a button that does nothing.
+  Future<void> _link(String provider) async {
+    final complaint = await widget.client.link(provider, '');
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(complaint ?? 'Linked.')),
+    );
+    if (complaint == null) await _load();
+  }
+
   @override
   Widget build(BuildContext context) {
     final profile = _profile;
@@ -112,7 +171,12 @@ class _ProfilePageState extends State<ProfilePage> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
                 children: [
-                  _Identity(profile: p),
+                  _Identity(
+                    profile: p,
+                    onRename: () => _rename(p),
+                  ),
+                  const SizedBox(height: 18),
+                  _AccountCard(profile: p, onLink: _link),
                   const SizedBox(height: 24),
                   _Ratings(ratings: p.ratings),
                   const SizedBox(height: 22),
@@ -187,8 +251,9 @@ class _Unavailable extends StatelessWidget {
 }
 
 class _Identity extends StatelessWidget {
-  const _Identity({required this.profile});
+  const _Identity({required this.profile, this.onRename});
   final Profile profile;
+  final VoidCallback? onRename;
 
   @override
   Widget build(BuildContext context) {
@@ -238,6 +303,105 @@ class _Identity extends StatelessWidget {
       ],
     );
   }
+}
+
+/// The account: who you are to the server, and how to reach it from a second
+/// device.
+///
+/// This replaces a line that said "sign in to keep your rating" with no way to
+/// do it. The account is already real — everybody gets one on first launch —
+/// so the actual missing piece is linking it to something that survives losing
+/// the phone, which is what this offers.
+class _AccountCard extends StatelessWidget {
+  const _AccountCard({required this.profile, required this.onLink});
+
+  final Profile profile;
+  final void Function(String provider) onLink;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        decoration: BoxDecoration(
+          color: _raised,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: _hairline),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const _Eyebrow('Your player id'),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                SelectableText(
+                  profile.publicId.isEmpty ? '—' : profile.publicId,
+                  style: const TextStyle(
+                    color: _brass,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 3,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  tooltip: 'Copy your id',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.copy, size: 15, color: _muted),
+                  onPressed: profile.publicId.isEmpty
+                      ? null
+                      : () {
+                          Clipboard.setData(
+                            ClipboardData(text: profile.publicId),
+                          );
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Player id copied')),
+                          );
+                        },
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'This is how other players find you. It never changes.',
+              style: TextStyle(color: _muted, fontSize: 12, height: 1.35),
+            ),
+            if (profile.isGuest) ...[
+              const SizedBox(height: 16),
+              const Text(
+                'Your rating and games live on this device only. Link an '
+                'account and they follow you to a new phone.',
+                style: TextStyle(color: _muted, fontSize: 12.5, height: 1.4),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => onLink('google'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: _buff,
+                        side: const BorderSide(color: _hairline),
+                      ),
+                      child: const Text('Link Google'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => onLink('apple'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: _buff,
+                        side: const BorderSide(color: _hairline),
+                      ),
+                      child: const Text('Link Apple'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      );
 }
 
 /// A rating maps onto the offline ladder so the profile piece means something.

@@ -93,6 +93,7 @@ class GameSummary {
 class Profile {
   const Profile({
     required this.id,
+    required this.publicId,
     required this.displayName,
     required this.isGuest,
     required this.ratings,
@@ -105,6 +106,10 @@ class Profile {
   });
 
   final String id;
+
+  /// The short id a player reads out or is looked up by. Six characters from
+  /// an alphabet with no 0/O or 1/I/L, because it gets typed by hand.
+  final String publicId;
   final String displayName;
   final bool isGuest;
   final List<RatingEntry> ratings;
@@ -124,6 +129,7 @@ class Profile {
     final user = json['user'] as Map<String, dynamic>? ?? const {};
     return Profile(
       id: user['id'] as String? ?? '',
+      publicId: user['public_id'] as String? ?? '',
       displayName: user['display_name'] as String? ?? 'Player',
       isGuest: user['is_guest'] as bool? ?? true,
       ratings: [
@@ -191,6 +197,49 @@ class ProfileClient {
       );
     } on Object {
       return null;
+    }
+  }
+
+  /// Changes the name shown on the leaderboard and in game histories.
+  ///
+  /// Returns the server's complaint, or null on success — the rules about
+  /// length live there, so repeating them here would be two places to change.
+  Future<String?> rename(String name) async {
+    try {
+      final response = await _http
+          .post(
+            Uri.parse('$baseUrl/v1/me/name'),
+            headers: {..._headers, 'content-type': 'application/json'},
+            body: jsonEncode({'display_name': name}),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode < 300) return null;
+      final json = jsonDecode(response.body) as Map<String, dynamic>;
+      return json['message'] as String? ?? 'That name was not accepted.';
+    } on Object {
+      return 'Could not reach the server.';
+    }
+  }
+
+  /// Attaches a Google or Apple identity to this account.
+  ///
+  /// Returns the server's message, or null on success. Until this deployment
+  /// has OAuth credentials the server says so plainly, which is the honest
+  /// thing to show rather than a button that appears to do nothing.
+  Future<String?> link(String provider, String token) async {
+    try {
+      final response = await _http
+          .post(
+            Uri.parse('$baseUrl/v1/auth/link'),
+            headers: {..._headers, 'content-type': 'application/json'},
+            body: jsonEncode({'provider': provider, 'token': token}),
+          )
+          .timeout(const Duration(seconds: 12));
+      if (response.statusCode < 300) return null;
+      final json = jsonDecode(response.body) as Map<String, dynamic>;
+      return json['message'] as String? ?? 'That did not work.';
+    } on Object {
+      return 'Could not reach the server.';
     }
   }
 

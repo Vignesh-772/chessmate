@@ -3,6 +3,8 @@
 #
 #   tool/distribute.sh [group]
 #
+# Goes to the beta-group tester group by default. Pass another as $1.
+#
 # Needs the Firebase CLI authenticated first — `firebase login`, once per
 # machine. In CI use a service account instead:
 #   export GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json
@@ -12,7 +14,7 @@
 # have; arm64 is every Android device made in the last several years.
 set -euo pipefail
 
-GROUP="${1:-testers}"
+GROUP="${1:-beta-group}"
 APP_ID="1:336206871995:android:e5261829886e895ddf589e"
 API="https://api.chessmate.vickyapp.in"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
