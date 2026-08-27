@@ -65,6 +65,7 @@ enum Wire {
         time_control: String,
         white_ms: u64,
         black_ms: u64,
+        tournament: Option<Uuid>,
     },
     MoveApplied {
         game_id: Uuid,
@@ -138,6 +139,7 @@ fn to_wire(event: Event) -> Wire {
             time_control,
             white_ms,
             black_ms,
+            tournament,
         } => Wire::MatchFound {
             game_id,
             your_colour: colour_name(your_colour),
@@ -145,6 +147,7 @@ fn to_wire(event: Event) -> Wire {
             time_control,
             white_ms,
             black_ms,
+            tournament,
         },
         Event::MoveApplied { game_id, applied } => Wire::MoveApplied {
             game_id,

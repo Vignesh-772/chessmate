@@ -18,6 +18,7 @@ sealed class ServerEvent {
           timeControl: json['time_control'] as String,
           whiteMs: json['white_ms'] as int,
           blackMs: json['black_ms'] as int,
+          tournament: json['tournament'] as String?,
         ),
       'move_applied' => MoveApplied(
           gameId: json['game_id'] as String,
@@ -75,6 +76,7 @@ class MatchFound extends ServerEvent {
     required this.timeControl,
     required this.whiteMs,
     required this.blackMs,
+    this.tournament,
   });
   final String gameId;
   final Side yourColour;
@@ -82,6 +84,13 @@ class MatchFound extends ServerEvent {
   final String timeControl;
   final int whiteMs;
   final int blackMs;
+
+  /// Set when this game is an arena pairing, so the client knows to send the
+  /// player back to that arena's lobby afterwards rather than to wherever they
+  /// happened to start from.
+  final String? tournament;
+
+  bool get isArenaGame => tournament != null;
 }
 
 /// What your rating did, sent once the finished game has been written.

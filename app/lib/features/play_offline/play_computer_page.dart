@@ -13,6 +13,7 @@ import 'package:uuid/uuid.dart';
 import '../../core/chess/clock.dart';
 import '../../core/firebase/telemetry.dart';
 import '../feedback/feedback_sheet.dart';
+import '../feedback/report_sheet.dart';
 import '../result/result_card.dart';
 import '../result/result_sheet.dart';
 import '../../core/storage/game_store.dart';
@@ -538,6 +539,11 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
             isSelected: _paused,
             icon: Icon(_paused ? Icons.play_arrow : Icons.pause),
             onPressed: _isOver ? null : _togglePause,
+          ),
+          IconButton(
+            tooltip: 'Report a problem',
+            icon: const Icon(Icons.flag_outlined),
+            onPressed: () => ReportSheet.show(context, from: 'computer game'),
           ),
           IconButton(
             tooltip: 'Copy PGN',

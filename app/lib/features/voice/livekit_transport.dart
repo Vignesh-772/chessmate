@@ -58,10 +58,11 @@ class LiveKitTransport implements VoiceTransport {
     );
     _room = room;
 
-    // The server decides whether voice starts live: an under-18 account may
-    // talk but does not begin transmitting. Honoured here rather than left to
-    // the caller so no path can skip it.
-    await room.localParticipant?.setMicrophoneEnabled(grant.startsEnabled);
+    // Always joined muted, whatever the grant permits. The server's
+    // `startsEnabled` says whether this account MAY transmit; it is not a
+    // request to start. Muting here as well as in the controller means no path
+    // can open somebody's microphone without them asking.
+    await room.localParticipant?.setMicrophoneEnabled(false);
   }
 
   @override

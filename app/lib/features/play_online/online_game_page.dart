@@ -9,6 +9,7 @@ import '../../core/sound.dart';
 import '../../core/chess/moves.dart';
 import '../../core/firebase/telemetry.dart';
 import '../analysis/analysis_page.dart';
+import '../feedback/report_sheet.dart';
 import '../result/result_card.dart';
 import '../result/result_sheet.dart';
 import '../board/chess_board.dart';
@@ -121,12 +122,19 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
   /// the same voice controller, clocks and reset as a matchmade one.
   void _startMatch(MatchFound match) {
     _voice?.dispose();
-    _voice = VoiceController(
+    final voice = VoiceController(
       baseUrl: widget.apiBaseUrl,
       accessToken: widget.accessToken,
       gameId: match.gameId,
       transport: widget.voiceTransport,
     );
+    _voice = voice;
+    // Connected straight away, microphone closed. Being in the room already is
+    // what makes hearing your opponent's first "hello" possible; a button you
+    // have to press first means the two of you are each waiting for the other
+    // to have pressed it. The microphone stays shut until somebody opens it,
+    // and the server still decides whether it may open at all.
+    unawaited(voice.join());
     _opponentId = match.opponent;
     unawaited(Telemetry.startedGame(
       kind: 'online',
@@ -489,6 +497,11 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
         appBar: AppBar(
           title: Text(waiting ? 'Finding a game' : widget.timeControl),
           actions: [
+            IconButton(
+              tooltip: 'Report a problem',
+              icon: const Icon(Icons.flag_outlined),
+              onPressed: () => ReportSheet.show(context, from: 'online game'),
+            ),
             if (!waiting && _finished == null)
               TextButton(
                 onPressed: () => widget.client.resign(_gameId!),

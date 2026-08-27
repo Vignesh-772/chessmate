@@ -26,6 +26,8 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>ChessMate uses the camera only to scan a game code somebody has shared with you.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>ChessMate uses your microphone only for voice chat with your opponent during an online game.</string>
 	<key>UIApplicationSceneManifest</key>

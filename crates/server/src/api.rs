@@ -89,7 +89,12 @@ pub fn router(state: AppState) -> Router {
             get(list_tournaments).post(create_tournament),
         )
         .route("/v1/tournaments/{id}", get(tournament_detail))
+        .route(
+            "/v1/tournaments/join-by-code",
+            post(join_tournament_by_code),
+        )
         .route("/v1/tournaments/{id}/join", post(join_tournament))
+        .route("/v1/tournaments/{id}/ready", post(set_ready))
         .route("/v1/tournaments/{id}/leave", post(leave_tournament))
         .route("/v1/leaderboard", get(leaderboard))
         .route(
@@ -998,6 +1003,8 @@ async fn cancel_room(
 #[derive(Debug, Serialize)]
 pub struct TournamentView {
     pub id: Uuid,
+    /// The short code somebody shares to get others in.
+    pub code: String,
     pub name: String,
     pub time_control: String,
     pub status: String,
@@ -1012,12 +1019,15 @@ pub struct TournamentView {
     pub your_score: Option<i32>,
     pub your_rank: Option<i64>,
     pub your_games: Option<i32>,
+    /// Whether the caller has said they want another game right now.
+    pub your_ready: bool,
 }
 
 impl From<store::Tournament> for TournamentView {
     fn from(t: store::Tournament) -> Self {
         Self {
             id: t.id,
+            code: t.code,
             name: t.name,
             time_control: t.time_control,
             status: t.status,
@@ -1029,6 +1039,7 @@ impl From<store::Tournament> for TournamentView {
             your_score: t.your_score,
             your_rank: t.your_rank,
             your_games: t.your_games,
+            your_ready: t.your_ready,
         }
     }
 }
@@ -1684,4 +1695,73 @@ async fn history(
             })
             .collect(),
     ))
+}
+
+// ---- arena codes and readiness --------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct JoinByCode {
+    pub code: String,
+}
+
+/// Joins an arena by the code somebody shared.
+///
+/// A list of public arenas is the wrong front door for a game people play with
+/// people they know; the code is what anybody actually uses.
+async fn join_tournament_by_code(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<JoinByCode>,
+) -> Result<Json<TournamentView>, ApiError> {
+    let user = caller(&state, &headers)?;
+    require_flag(&state, crate::config::flag::TOURNAMENTS).await?;
+
+    let id = store::tournament_for_code(&state.db, &body.code)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "no_such_arena",
+                "that code does not match an arena that is still open",
+            )
+        })?;
+
+    if !store::join_tournament(&state.db, id, user).await? {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "not_open",
+            "that arena is not accepting players",
+        ));
+    }
+
+    let arena = store::tournament(&state.db, id, user)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no_such_arena", "unknown arena"))?;
+    Ok(Json(arena.into()))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetReady {
+    pub ready: bool,
+}
+
+/// Says whether this player wants to be paired right now.
+///
+/// The arena still pairs continuously; this is what it pairs from. Finishing a
+/// game clears it, so nobody is dropped into another game before they have
+/// seen how the last one went.
+async fn set_ready(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<SetReady>,
+) -> Result<Json<TournamentView>, ApiError> {
+    let user = caller(&state, &headers)?;
+    require_flag(&state, crate::config::flag::TOURNAMENTS).await?;
+
+    store::set_ready(&state.db, id, user, body.ready).await?;
+    let arena = store::tournament(&state.db, id, user)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no_such_arena", "unknown arena"))?;
+    Ok(Json(arena.into()))
 }

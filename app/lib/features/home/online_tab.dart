@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../core/auth/auth_client.dart';
 import '../../core/config/app_config.dart';
@@ -21,6 +20,8 @@ import '../profile/profile.dart';
 import '../profile/profile_page.dart';
 import '../rooms/rooms.dart';
 import '../tournaments/tournaments.dart';
+import '../tournaments/scan_code.dart';
+import '../tournaments/share_code.dart';
 import '../tournaments/tournament_page.dart';
 import '../voice/voice_controller.dart';
 import 'home_style.dart';
@@ -135,9 +136,43 @@ class _OnlineTabState extends State<OnlineTab> {
   /// being claimed, or an arena pairing you with somebody.
   void _onEvent(ServerEvent event) {
     if (event is! MatchFound || _inGame || !mounted) return;
+    // Set before anything can await, so two matches arriving together cannot
+    // both get past the guard and push two game screens.
+    setState(() => _inGame = true);
     // Anything waiting on a room code has served its purpose.
     Navigator.of(context).popUntil((route) => route.isFirst);
-    _openGame(event.timeControl, initialMatch: event);
+    unawaited(_enterGame(event));
+  }
+
+  /// Opens a game that already exists.
+  ///
+  /// Separate from the queue path and deliberately free of any await before
+  /// the push. Getting this message means there is a live socket and a signed
+  /// in account by definition, so checking again would only add a gap for
+  /// somebody else's `Navigator.pop` to land in — which is exactly the bug
+  /// that stopped a guest ever reaching a private room.
+  Future<void> _enterGame(MatchFound match) async {
+    final client = _client;
+    final token = widget.auth.accessToken;
+    if (client == null || token == null) {
+      if (mounted) setState(() => _inGame = false);
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => OnlineGamePage(
+          client: client,
+          timeControl: match.timeControl,
+          apiBaseUrl: _api,
+          accessToken: token,
+          voiceTransport: widget.voiceTransport,
+          initialMatch: match,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(() => _inGame = false);
+    unawaited(_refresh());
   }
 
   Future<void> _ensureConnected() async {
@@ -149,7 +184,8 @@ class _OnlineTabState extends State<OnlineTab> {
     if (outcome == SignInOutcome.signedIn) _connect();
   }
 
-  Future<void> _openGame(String timeControl, {MatchFound? initialMatch}) async {
+  /// Queues for a rated game, signing in first if necessary.
+  Future<void> _openGame(String timeControl) async {
     await _ensureConnected();
     final client = _client;
     final token = widget.auth.accessToken;
@@ -164,7 +200,6 @@ class _OnlineTabState extends State<OnlineTab> {
           apiBaseUrl: _api,
           accessToken: token,
           voiceTransport: widget.voiceTransport,
-          initialMatch: initialMatch,
         ),
       ),
     );
@@ -267,6 +302,40 @@ class _OnlineTabState extends State<OnlineTab> {
       ),
     );
     if (mounted) unawaited(_refresh());
+  }
+
+  /// Joins an arena somebody shared, by code or by camera.
+  ///
+  /// The list is for arenas open to anybody; a code is how you get into the
+  /// one your friends are in, which is most of them.
+  Future<void> _joinArenaByCode() async {
+    await _ensureConnected();
+    final token = widget.auth.accessToken;
+    if (!mounted || token == null) return;
+
+    final code = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: raised,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => const _ArenaCodeSheet(),
+    );
+    if (code == null || !mounted) return;
+
+    final client = TournamentsClient(baseUrl: _api, accessToken: token);
+    final arena = await client.joinByCode(code);
+    if (!mounted) return;
+    if (arena == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('That code does not match an arena that is still open.'),
+        ),
+      );
+      return;
+    }
+    unawaited(Telemetry.log(Telemetry.arenaJoined, {'by': 'code'}));
+    unawaited(_refresh());
+    await _openArena(arena);
   }
 
   Future<void> _createArena() async {
@@ -379,6 +448,11 @@ class _OnlineTabState extends State<OnlineTab> {
             Row(
               children: [
                 const Expanded(child: Eyebrow('Arenas')),
+                TextButton(
+                  onPressed: _joinArenaByCode,
+                  style: TextButton.styleFrom(foregroundColor: buff),
+                  child: const Text('Have a code?'),
+                ),
                 TextButton(
                   onPressed: _createArena,
                   style: TextButton.styleFrom(foregroundColor: brass),
@@ -760,36 +834,15 @@ class _HostRoomSheetState extends State<HostRoomSheet> {
             ),
           ] else ...[
             const Text(
-              'Give them this code. The game starts the moment they enter it.',
+              'Give them this code, or let them scan it. The game starts the '
+              'moment they are in.',
               style: TextStyle(color: muted, fontSize: 13.5, height: 1.4),
             ),
             const SizedBox(height: 18),
             Center(
-              child: SelectableText(
-                room.code,
-                style: const TextStyle(
-                  color: brass,
-                  fontSize: 44,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 8,
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
-            Center(
-              child: OutlinedButton.icon(
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: room.code));
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Code copied')),
-                  );
-                },
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: buff,
-                  side: const BorderSide(color: hairline),
-                ),
-                icon: const Icon(Icons.copy, size: 16),
-                label: const Text('Copy code'),
+              child: ShareCode(
+                code: room.code,
+                payload: JoinLinks.room(room.code),
               ),
             ),
             const SizedBox(height: 20),
@@ -840,14 +893,29 @@ class _JoinRoomSheetState extends State<JoinRoomSheet> {
   String? _error;
   bool _working = false;
 
+  /// The room was claimed and the game is on its way over the socket. The
+  /// screen behind this sheet closes it; this only stops the sheet looking
+  /// like nothing happened in the moment before that.
+  bool _joined = false;
+
   @override
   void dispose() {
     _controller.dispose();
     super.dispose();
   }
 
+  /// Opens the camera, and joins with whatever it finds.
+  Future<void> _scan() async {
+    final scanned = await ScanCodePage.show(context, title: 'Scan a room code');
+    if (scanned == null || !mounted) return;
+    _controller.text = scanned;
+    await _join();
+  }
+
   Future<void> _join() async {
-    final code = _controller.text.trim();
+    // Accepts a link as readily as a code: people paste whichever they were
+    // sent, and refusing the link would be pedantry.
+    final code = JoinLinks.codeFrom(_controller.text) ?? _controller.text.trim();
     if (code.length < 4) {
       setState(() => _error = 'A room code is five characters.');
       return;
@@ -860,8 +928,12 @@ class _JoinRoomSheetState extends State<JoinRoomSheet> {
     if (!mounted) return;
     switch (result) {
       case RoomReady():
-        // The game itself arrives on the socket; this sheet has done its job.
-        Navigator.of(context).pop();
+        // Deliberately does NOT pop. The game arrives on the socket, usually
+        // BEFORE this response does, and the screen behind this sheet closes
+        // it and opens the game. Popping here as well popped the game instead
+        // — which is why a guest could never get into a private room while the
+        // host always could: the host's sheet never had a pop to race with.
+        setState(() => _joined = true);
       case RoomRefused(:final message):
         setState(() {
           _working = false;
@@ -919,10 +991,21 @@ class _JoinRoomSheetState extends State<JoinRoomSheet> {
                 ),
               ),
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 12),
+            Center(
+              child: TextButton.icon(
+                onPressed: _working || _joined ? null : _scan,
+                style: TextButton.styleFrom(foregroundColor: brass),
+                icon: const Icon(Icons.qr_code_scanner, size: 18),
+                label: const Text('Scan their code instead'),
+              ),
+            ),
+            const SizedBox(height: 12),
             PrimaryButton(
-              label: _working ? 'Joining…' : 'Join',
-              onPressed: _working ? null : _join,
+              label: _joined
+                  ? 'Starting…'
+                  : (_working ? 'Joining…' : 'Join'),
+              onPressed: _working || _joined ? null : _join,
             ),
             if (_error case final message?) ...[
               const SizedBox(height: 14),
@@ -1128,6 +1211,104 @@ class _Selectable extends StatelessWidget {
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
+        ),
+      );
+}
+
+
+/// Asks for an arena code, or opens the camera.
+class _ArenaCodeSheet extends StatefulWidget {
+  const _ArenaCodeSheet();
+
+  @override
+  State<_ArenaCodeSheet> createState() => _ArenaCodeSheetState();
+}
+
+class _ArenaCodeSheetState extends State<_ArenaCodeSheet> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final code = JoinLinks.codeFrom(_controller.text);
+    if (code == null) return;
+    Navigator.of(context).pop(code);
+  }
+
+  Future<void> _scan() async {
+    final scanned = await ScanCodePage.show(context, title: 'Scan an arena code');
+    if (scanned == null || !mounted) return;
+    Navigator.of(context).pop(scanned);
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          24,
+          4,
+          24,
+          24 + MediaQuery.of(context).viewInsets.bottom,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Join an arena',
+              style: TextStyle(
+                color: buff,
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'The five characters from whoever set it up.',
+              style: TextStyle(color: muted, fontSize: 13),
+            ),
+            const SizedBox(height: 18),
+            TextField(
+              controller: _controller,
+              autofocus: true,
+              textCapitalization: TextCapitalization.characters,
+              textAlign: TextAlign.center,
+              onSubmitted: (_) => _submit(),
+              style: const TextStyle(
+                color: brass,
+                fontSize: 30,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 8,
+              ),
+              decoration: InputDecoration(
+                hintText: 'CODE',
+                hintStyle: TextStyle(
+                  color: muted.withValues(alpha: 0.4),
+                  letterSpacing: 8,
+                ),
+                enabledBorder: const OutlineInputBorder(
+                  borderSide: BorderSide(color: hairline),
+                ),
+                focusedBorder: const OutlineInputBorder(
+                  borderSide: BorderSide(color: brass),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Center(
+              child: TextButton.icon(
+                onPressed: _scan,
+                style: TextButton.styleFrom(foregroundColor: brass),
+                icon: const Icon(Icons.qr_code_scanner, size: 18),
+                label: const Text('Scan their code instead'),
+              ),
+            ),
+            const SizedBox(height: 12),
+            PrimaryButton(label: 'Join', onPressed: _submit),
+          ],
         ),
       );
 }

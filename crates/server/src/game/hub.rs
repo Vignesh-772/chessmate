@@ -53,6 +53,10 @@ pub enum Event {
         time_control: String,
         white_ms: u64,
         black_ms: u64,
+        /// Set when this game is an arena pairing, so the client knows to send
+        /// the player back to that arena's lobby afterwards rather than to
+        /// wherever they happened to start from.
+        tournament: Option<Uuid>,
     },
     MoveApplied {
         game_id: Uuid,
@@ -266,6 +270,7 @@ impl Hub {
                     time_control: time_control.to_owned(),
                     white_ms,
                     black_ms,
+                    tournament: meta.tournament,
                 },
             },
             Outbound {
@@ -277,6 +282,7 @@ impl Hub {
                     time_control: time_control.to_owned(),
                     white_ms,
                     black_ms,
+                    tournament: meta.tournament,
                 },
             },
         ]

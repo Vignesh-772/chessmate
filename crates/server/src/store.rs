@@ -969,6 +969,8 @@ pub async fn expire_rooms(pool: &PgPool) -> Result<u64, StoreError> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tournament {
     pub id: Uuid,
+    /// The short code somebody shares. Same alphabet as the room codes.
+    pub code: String,
     pub name: String,
     pub time_control: String,
     pub status: String,
@@ -985,6 +987,8 @@ pub struct Tournament {
     pub your_score: Option<i32>,
     pub your_rank: Option<i64>,
     pub your_games: Option<i32>,
+    /// Whether the viewer has said they are ready for another game.
+    pub your_ready: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1034,27 +1038,80 @@ pub async fn create_tournament(
     rated: bool,
 ) -> Result<Uuid, StoreError> {
     let id = Uuid::new_v4();
-    sqlx::query(
-        "insert into tournaments (id, name, time_control, created_by, starts_at, \
-                                  duration_minutes, rated) \
-         values ($1,$2,$3,$4,$5,$6,$7)",
+    // Retried rather than trusted to luck, exactly as the room codes are: the
+    // failure mode of a collision is somebody joining a stranger's arena.
+    for attempt in 0..8 {
+        let code = new_code(&mut rand::rng());
+        let result = sqlx::query(
+            "insert into tournaments (id, code, name, time_control, created_by, \
+                                      starts_at, duration_minutes, rated) \
+             values ($1,$2,$3,$4,$5,$6,$7,$8)",
+        )
+        .bind(id)
+        .bind(&code)
+        .bind(name)
+        .bind(time_control)
+        .bind(created_by)
+        .bind(starts_at)
+        .bind(duration_minutes)
+        .bind(rated)
+        .execute(pool)
+        .await;
+
+        match result {
+            Ok(_) => return Ok(id),
+            Err(sqlx::Error::Database(e)) if e.is_unique_violation() && attempt < 7 => {
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(StoreError::Corrupt(
+        "could not allocate a free arena code".to_owned(),
+    ))
+}
+
+/// The arena a code names, if it is still open.
+pub async fn tournament_for_code(pool: &PgPool, code: &str) -> Result<Option<Uuid>, StoreError> {
+    let row: Option<(Uuid,)> = sqlx::query_as(
+        "select id from tournaments \
+         where upper(code) = upper($1) and status in ('scheduled', 'running')",
     )
-    .bind(id)
-    .bind(name)
-    .bind(time_control)
-    .bind(created_by)
-    .bind(starts_at)
-    .bind(duration_minutes)
-    .bind(rated)
+    .bind(code.trim())
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(id,)| id))
+}
+
+/// Says whether this player wants another game right now.
+///
+/// The arena still pairs continuously; this is what it pairs FROM. Without it
+/// a game ends and the next one starts before the player has seen their own
+/// result, which is the correct behaviour on a computer with a lobby on screen
+/// and the wrong one on a phone.
+pub async fn set_ready(
+    pool: &PgPool,
+    tournament: Uuid,
+    user: Uuid,
+    ready: bool,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "update tournament_players set ready = $3 \
+         where tournament_id = $1 and user_id = $2",
+    )
+    .bind(tournament)
+    .bind(user)
+    .bind(ready)
     .execute(pool)
     .await?;
-    Ok(id)
+    Ok(())
 }
 
 /// One arena as the list query returns it.
 #[derive(sqlx::FromRow)]
 struct TournamentRow {
     id: Uuid,
+    code: String,
     name: String,
     time_control: String,
     status: String,
@@ -1066,6 +1123,7 @@ struct TournamentRow {
     your_score: Option<i32>,
     your_rank: Option<i64>,
     your_games: Option<i32>,
+    your_ready: bool,
 }
 
 /// Arenas worth showing, with this player's standing in each.
@@ -1075,12 +1133,13 @@ struct TournamentRow {
 /// ones are shown to everybody, because those are the ones you can still join.
 pub async fn tournaments(pool: &PgPool, viewer: Uuid) -> Result<Vec<Tournament>, StoreError> {
     let rows: Vec<TournamentRow> = sqlx::query_as(
-        "select t.id, t.name, t.time_control, t.status, t.starts_at, \
+        "select t.id, t.code, t.name, t.time_control, t.status, t.starts_at, \
                 t.duration_minutes, t.rated, \
                 count(p.user_id) as players, \
                 (mine.user_id is not null) as joined, \
                 mine.score as your_score, \
                 mine.games_played as your_games, \
+                coalesce(mine.ready, false) as your_ready, \
                 case when mine.user_id is null then null else ( \
                     select 1 + count(*) from tournament_players other \
                     where other.tournament_id = t.id \
@@ -1094,7 +1153,7 @@ pub async fn tournaments(pool: &PgPool, viewer: Uuid) -> Result<Vec<Tournament>,
          where t.status in ('scheduled', 'running') \
             or (t.status = 'finished' and mine.user_id is not null \
                 and t.starts_at > now() - interval '30 days') \
-         group by t.id, mine.user_id, mine.score, mine.games_played \
+         group by t.id, mine.user_id, mine.score, mine.games_played, mine.ready \
          order by case when mine.user_id is not null then 0 else 1 end, \
                   case t.status when 'running' then 0 when 'scheduled' then 1 else 2 end, \
                   t.starts_at",
@@ -1106,6 +1165,7 @@ pub async fn tournaments(pool: &PgPool, viewer: Uuid) -> Result<Vec<Tournament>,
         .into_iter()
         .map(|r| Tournament {
             id: r.id,
+            code: r.code,
             name: r.name,
             time_control: r.time_control,
             status: r.status,
@@ -1117,6 +1177,7 @@ pub async fn tournaments(pool: &PgPool, viewer: Uuid) -> Result<Vec<Tournament>,
             your_score: r.your_score,
             your_rank: r.your_rank,
             your_games: r.your_games,
+            your_ready: r.your_ready,
         })
         .collect())
 }
@@ -1229,7 +1290,8 @@ pub async fn standings(pool: &PgPool, id: Uuid) -> Result<Vec<Standing>, StoreEr
 pub async fn arena_candidates(pool: &PgPool, id: Uuid) -> Result<Vec<Uuid>, StoreError> {
     let rows: Vec<(Uuid,)> = sqlx::query_as(
         "select user_id from tournament_players \
-         where tournament_id = $1 and not playing order by score desc, games_played asc",
+         where tournament_id = $1 and ready and not playing \
+         order by score desc, games_played asc",
     )
     .bind(id)
     .fetch_all(pool)
@@ -1295,7 +1357,7 @@ pub async fn score_arena_game(
             "update tournament_players set \
                  score = score + $3, games_played = games_played + 1, \
                  wins = wins + $4, draws = draws + $5, losses = losses + $6, \
-                 streak = $7, playing = false \
+                 streak = $7, playing = false, ready = false \
              where tournament_id = $1 and user_id = $2",
         )
         .bind(tournament_id)

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../core/settings.dart';
 import '../../core/theme.dart';
 import '../about/about_page.dart';
+import '../feedback/report_sheet.dart';
 import '../board/chess_board.dart';
 import '../pieces/piece_set.dart';
 import '../engine/difficulty.dart';
@@ -107,6 +108,13 @@ class SettingsPage extends StatelessWidget {
               ),
             ),
             const Divider(height: 24),
+            ListTile(
+              leading: const Icon(Icons.flag_outlined),
+              title: const Text('Report a problem'),
+              subtitle: const Text('Goes off with your build number attached'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => ReportSheet.show(context),
+            ),
             ListTile(
               leading: const Icon(Icons.info_outline),
               title: const Text('About ChessMate'),

@@ -3,9 +3,17 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../home/home_style.dart';
+import 'share_code.dart';
 import 'tournaments.dart';
 
-/// One arena: what it is, who is winning, and the button to take part.
+/// The arena lobby: what it is, who is winning, how you are doing, and the
+/// button that puts you in the next game.
+///
+/// This is where a player sits between games, and the reason it exists. The
+/// arena used to pair anybody who was free, so a game ended and the next one
+/// started before the result had been read — correct on a computer with a
+/// lobby on screen and wrong on a phone, where the game IS the screen. Being
+/// ready is now something you say.
 ///
 /// Standings are polled rather than pushed. An arena is a leaderboard that
 /// changes every few seconds and nobody is harmed by seeing it a moment late,
@@ -80,6 +88,59 @@ class _TournamentPageState extends State<TournamentPage> {
     await _load();
   }
 
+  /// Puts this player in, or takes them out of, the pairing pool.
+  Future<void> _toggleReady() async {
+    final arena = _detail?.tournament;
+    if (arena == null) return;
+    setState(() => _working = true);
+    final updated = await widget.client.setReady(
+      widget.tournamentId,
+      ready: !arena.yourReady,
+    );
+    if (!mounted) return;
+    setState(() => _working = false);
+    if (updated == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not reach the arena.')),
+      );
+    }
+    await _load();
+  }
+
+  /// Shows the code and QR for getting somebody else in.
+  void _share(Tournament arena) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: raised,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => Padding(
+        padding: const EdgeInsets.fromLTRB(24, 4, 24, 32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              arena.name,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: buff,
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 18),
+            ShareCode(
+              code: arena.code,
+              payload: JoinLinks.arena(arena.code),
+              caption: 'Anyone with this can join, for as long as the arena '
+                  'is running.',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final detail = _detail;
@@ -93,6 +154,14 @@ class _TournamentPageState extends State<TournamentPage> {
         foregroundColor: buff,
         elevation: 0,
         title: Text(arena?.name ?? 'Arena'),
+        actions: [
+          if (arena != null && !arena.isFinished)
+            IconButton(
+              tooltip: 'Share this arena',
+              icon: const Icon(Icons.qr_code_2),
+              onPressed: () => _share(arena),
+            ),
+        ],
       ),
       body: SafeArea(
         top: false,
@@ -121,35 +190,12 @@ class _TournamentPageState extends State<TournamentPage> {
                   if (!arena.isFinished)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-                      child: Column(
-                        children: [
-                          PrimaryButton(
-                            label: _working
-                                ? '…'
-                                : (detail?.joined ?? false)
-                                    ? 'Withdraw'
-                                    : 'Join arena',
-                            onPressed: _working || detail == null
-                                ? null
-                                : _toggleJoin,
-                          ),
-                          if (detail?.joined ?? false) ...[
-                            const SizedBox(height: 10),
-                            Text(
-                              arena.isRunning
-                                  ? 'You will be paired automatically. Stay on '
-                                      'this screen or the online tab.'
-                                  : 'You are in. Games begin when the arena '
-                                      'starts.',
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: muted,
-                                fontSize: 12,
-                                height: 1.35,
-                              ),
-                            ),
-                          ],
-                        ],
+                      child: _LobbyActions(
+                        arena: arena,
+                        joined: detail?.joined ?? false,
+                        working: _working || detail == null,
+                        onJoin: _toggleJoin,
+                        onReady: _toggleReady,
                       ),
                     ),
                 ],
@@ -214,6 +260,39 @@ class _Header extends StatelessWidget {
                     'next one counts double.',
                     style: TextStyle(color: muted, fontSize: 11.5, height: 1.35),
                   ),
+                  // Your own line, above everyone else's. Somebody coming back
+                  // from a game wants to know what it did to their standing
+                  // before they want the leaderboard.
+                  if (arena.yourStanding case final standing?) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: brass.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: brass.withValues(alpha: 0.4)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.person_pin, size: 15, color: brass),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              standing,
+                              style: const TextStyle(
+                                color: buff,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -328,4 +407,115 @@ class _StandingRow extends StatelessWidget {
           ],
         ),
       );
+}
+
+
+/// What the lobby offers: get in, then say when you want a game.
+///
+/// Two steps rather than one, deliberately. Joining is a commitment to the
+/// arena; being ready is a commitment to the NEXT few minutes, and somebody
+/// who has just finished a game and is reading the standings has made the
+/// first and not the second.
+class _LobbyActions extends StatelessWidget {
+  const _LobbyActions({
+    required this.arena,
+    required this.joined,
+    required this.working,
+    required this.onJoin,
+    required this.onReady,
+  });
+
+  final Tournament arena;
+  final bool joined;
+  final bool working;
+  final VoidCallback onJoin;
+  final VoidCallback onReady;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!joined) {
+      return Column(
+        children: [
+          PrimaryButton(
+            label: working ? '…' : 'Join arena',
+            onPressed: working ? null : onJoin,
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'Joining puts you on the board. You choose when to play.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: muted, fontSize: 12, height: 1.35),
+          ),
+        ],
+      );
+    }
+
+    if (!arena.isRunning) {
+      return Column(
+        children: [
+          OutlinedButton(
+            onPressed: working ? null : onJoin,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: muted,
+              side: const BorderSide(color: hairline),
+            ),
+            child: const Text('Withdraw'),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'You are in. It starts ${arena.timing(DateTime.now())}.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: muted, fontSize: 12, height: 1.35),
+          ),
+        ],
+      );
+    }
+
+    return Column(
+      children: [
+        if (arena.yourReady) ...[
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const SizedBox(
+                width: 15,
+                height: 15,
+                child: CircularProgressIndicator(strokeWidth: 2, color: brass),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                'Looking for an opponent…',
+                style: const TextStyle(
+                  color: buff,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton(
+            onPressed: working ? null : onReady,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: muted,
+              side: const BorderSide(color: hairline),
+            ),
+            child: const Text('Not just yet'),
+          ),
+        ] else ...[
+          PrimaryButton(
+            label: working ? '…' : "I'm ready",
+            onPressed: working ? null : onReady,
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'Nothing starts until you say so. Take as long as you like over '
+            'the standings.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: muted, fontSize: 12, height: 1.35),
+          ),
+        ],
+      ],
+    );
+  }
 }

@@ -56,13 +56,15 @@ class VoiceBar extends StatelessWidget {
           child: Row(
             children: [
               if (state == VoiceState.idle || state == VoiceState.failed)
+                // Connecting happens on its own now, so this is only ever the
+                // retry after it did not work.
                 Expanded(
                   child: OutlinedButton.icon(
                     onPressed: controller.join,
                     icon: const Icon(Icons.mic_none, size: 18),
                     label: Text(state == VoiceState.failed
                         ? 'Voice chat — try again'
-                        : 'Turn on voice chat'),
+                        : 'Connecting voice…'),
                   ),
                 )
               else if (state == VoiceState.connecting)

@@ -717,7 +717,20 @@ async fn an_arena_pairs_the_players_who_joined_it() {
         .await;
     assert_eq!(status, 204);
 
-    // The caretaker starts the arena and pairs them without anyone asking.
+    // Both say they are ready. Nothing pairs until they do.
+    for player in [one, two] {
+        let (status, _) = server
+            .request(
+                "POST",
+                &format!("/v1/tournaments/{id}/ready"),
+                &server.token_for(player),
+                serde_json::json!({"ready": true}),
+            )
+            .await;
+        assert_eq!(status, 200);
+    }
+
+    // The caretaker then pairs them without anyone asking again.
     let first = expect_message_within(&mut one_socket, "match_found", 15).await;
     let second = expect_message_within(&mut two_socket, "match_found", 15).await;
     assert_eq!(first["game_id"], second["game_id"]);
@@ -1539,6 +1552,211 @@ async fn a_finished_arena_is_only_history_for_somebody_who_was_in_it() {
         0,
         "somebody who did not play should not see it at all: {theirs}"
     );
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn an_arena_does_not_pair_anybody_who_has_not_said_they_are_ready() {
+    // Continuous pairing is right on a computer with a lobby on screen and
+    // wrong on a phone: a game ends, the next begins, and the player never
+    // sees their own result. The arena still runs continuously; it asks first.
+    let server = start().await;
+    let one = account(&server, "Waiting One").await;
+    let two = account(&server, "Waiting Two").await;
+    let mut one_socket = connect(&server, one).await;
+    let mut two_socket = connect(&server, two).await;
+
+    let (_, arena) = server
+        .request(
+            "POST",
+            "/v1/tournaments",
+            &server.token_for(one),
+            serde_json::json!({
+                "name": "Patient Arena",
+                "time_control": "3+2",
+                "starts_in_minutes": 0,
+                "duration_minutes": 30
+            }),
+        )
+        .await;
+    let id = arena["id"].as_str().unwrap().to_owned();
+    server
+        .request(
+            "POST",
+            &format!("/v1/tournaments/{id}/join"),
+            &server.token_for(two),
+            serde_json::Value::Null,
+        )
+        .await;
+
+    // Both in, neither ready. Give the pairing loop several beats.
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    send(&mut one_socket, serde_json::json!({"t": "ping"})).await;
+    let reply = expect_message(&mut one_socket, "pong").await;
+    assert_eq!(
+        reply["t"], "pong",
+        "the socket is alive and simply unpaired"
+    );
+
+    // Only one of them is ready: still nothing, because it takes two.
+    server
+        .request(
+            "POST",
+            &format!("/v1/tournaments/{id}/ready"),
+            &server.token_for(one),
+            serde_json::json!({"ready": true}),
+        )
+        .await;
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    send(&mut one_socket, serde_json::json!({"t": "ping"})).await;
+    expect_message(&mut one_socket, "pong").await;
+
+    // Both ready, and it happens.
+    server
+        .request(
+            "POST",
+            &format!("/v1/tournaments/{id}/ready"),
+            &server.token_for(two),
+            serde_json::json!({"ready": true}),
+        )
+        .await;
+    let found = expect_message_within(&mut one_socket, "match_found", 15).await;
+    expect_message_within(&mut two_socket, "match_found", 15).await;
+    assert_eq!(
+        found["tournament"].as_str(),
+        Some(id.as_str()),
+        "the match must say which arena it belongs to, so the client knows \
+         where to send the player back to: {found}"
+    );
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn finishing_an_arena_game_clears_ready() {
+    // Otherwise the next game starts before the player has seen the last one,
+    // which is the bug this whole change exists for.
+    let server = start().await;
+    let one = account(&server, "Finisher").await;
+    let two = account(&server, "Other").await;
+    let mut one_socket = connect(&server, one).await;
+    let mut two_socket = connect(&server, two).await;
+
+    let (_, arena) = server
+        .request(
+            "POST",
+            "/v1/tournaments",
+            &server.token_for(one),
+            serde_json::json!({
+                "name": "Once Arena", "time_control": "3+2",
+                "starts_in_minutes": 0, "duration_minutes": 30
+            }),
+        )
+        .await;
+    let id = arena["id"].as_str().unwrap().to_owned();
+    server
+        .request(
+            "POST",
+            &format!("/v1/tournaments/{id}/join"),
+            &server.token_for(two),
+            serde_json::Value::Null,
+        )
+        .await;
+    for player in [one, two] {
+        server
+            .request(
+                "POST",
+                &format!("/v1/tournaments/{id}/ready"),
+                &server.token_for(player),
+                serde_json::json!({"ready": true}),
+            )
+            .await;
+    }
+
+    let found = expect_message_within(&mut one_socket, "match_found", 15).await;
+    expect_message_within(&mut two_socket, "match_found", 15).await;
+    send(
+        &mut one_socket,
+        serde_json::json!({"t": "resign", "game_id": found["game_id"].as_str().unwrap()}),
+    )
+    .await;
+    expect_message(&mut one_socket, "game_over").await;
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+
+    let (_, detail) = server
+        .request(
+            "GET",
+            &format!("/v1/tournaments/{id}"),
+            &server.token_for(one),
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(
+        detail["your_ready"], false,
+        "finishing a game must put you back in the lobby, not straight into \
+         another game: {detail}"
+    );
+
+    // And nothing pairs them again while they read the result.
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    send(&mut one_socket, serde_json::json!({"t": "ping"})).await;
+    expect_message(&mut one_socket, "pong").await;
+
+    server.cleanup().await;
+}
+
+#[tokio::test]
+async fn an_arena_can_be_joined_by_its_code() {
+    // A list of public arenas is the wrong front door for a game people play
+    // with people they know.
+    let server = start().await;
+    let host = account(&server, "Arena Host").await;
+    let friend = account(&server, "Arena Friend").await;
+
+    let (_, arena) = server
+        .request(
+            "POST",
+            "/v1/tournaments",
+            &server.token_for(host),
+            serde_json::json!({
+                "name": "Coded Arena", "time_control": "3+2",
+                "starts_in_minutes": 0, "duration_minutes": 30
+            }),
+        )
+        .await;
+    let code = arena["code"]
+        .as_str()
+        .expect("an arena has a code")
+        .to_owned();
+    assert_eq!(code.len(), 5);
+    for bad in ['0', 'O', '1', 'I', 'L'] {
+        assert!(!code.contains(bad), "{code} contains {bad}");
+    }
+
+    // In lower case, the way somebody would type it.
+    let (status, joined) = server
+        .request(
+            "POST",
+            "/v1/tournaments/join-by-code",
+            &server.token_for(friend),
+            serde_json::json!({"code": code.to_lowercase()}),
+        )
+        .await;
+    assert_eq!(status, 200, "{joined}");
+    assert_eq!(joined["id"], arena["id"]);
+    assert_eq!(joined["joined"], true);
+    assert_eq!(joined["your_ready"], false, "joining is not being ready");
+
+    let (status, body) = server
+        .request(
+            "POST",
+            "/v1/tournaments/join-by-code",
+            &server.token_for(friend),
+            serde_json::json!({"code": "ZZZZZ"}),
+        )
+        .await;
+    assert_eq!(status, 404, "{body}");
 
     server.cleanup().await;
 }

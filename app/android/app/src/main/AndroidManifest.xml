@@ -6,6 +6,10 @@
          launch: asking before somebody has played a game is how permission
          prompts get denied. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <!-- Scanning a room or arena code. Declared optional: a device with no
+         camera should still be able to install and type the code in. -->
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
 
     <application
         android:label="ChessMate"

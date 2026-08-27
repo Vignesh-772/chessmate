@@ -129,9 +129,12 @@ class VoiceController extends ChangeNotifier {
             return;
           }
           await transport!.connect(grant);
-          _set(grant.startsEnabled
-              ? VoiceState.transmitting
-              : VoiceState.connected);
+          // Connected, microphone shut — for everybody, including the accounts
+          // the server would allow to start open. `startsEnabled` is a
+          // permission, not an instruction, and joining a call already
+          // transmitting is how somebody's kitchen ends up in a stranger's
+          // game. Opening it is one tap away and is the player's decision.
+          _set(VoiceState.connected);
 
         case 403:
           _set(VoiceState.notPermitted,

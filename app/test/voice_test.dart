@@ -46,20 +46,25 @@ VoiceController controllerFor(
 
 void main() {
   group('what the server says', () {
-    test('a grant joins the room', () async {
+    test('a grant joins the room with the microphone shut', () async {
+      // Even though this grant permits transmitting. `starts_enabled` says
+      // whether the account MAY talk; it is not a request to start, and
+      // joining a call already transmitting is how somebody's kitchen ends up
+      // in a stranger's game.
       final transport = FakeTransport();
       final voice = controllerFor(200, transport: transport);
       await voice.join();
 
-      expect(voice.state, VoiceState.transmitting,
-          reason: 'this grant says it starts enabled');
+      expect(voice.state, VoiceState.connected);
+      expect(voice.state, isNot(VoiceState.transmitting));
       expect(transport.connected, isTrue);
       expect(voice.isAvailable, isTrue);
     });
 
-    test('the server decides whether the microphone starts open', () async {
-      // Under-18 accounts may talk but do not start switched on, and that is
-      // the server's call — an old build must not decide otherwise.
+    test('an account that may not start open is also merely connected',
+        () async {
+      // Same outcome by a different route: the server refuses, and the client
+      // was not going to anyway.
       final voice = controllerFor(
         200,
         body: '{"url":"wss://x","token":"j","room":"r","starts_enabled":false}',
@@ -150,11 +155,16 @@ void main() {
           ),
         );
 
-    testWidgets('offers to turn voice on before anything has happened',
+    testWidgets('says it is connecting rather than asking to be switched on',
         (tester) async {
-      await tester.pumpWidget(wrap(controllerFor(200, transport: FakeTransport())));
+      // Voice connects on its own when a game starts, so there is nothing to
+      // ask for — a button both players are each waiting for the other to
+      // press is a button nobody presses.
+      await tester.pumpWidget(
+          wrap(controllerFor(200, transport: FakeTransport())));
       await tester.pumpAndSettle();
-      expect(find.text('Turn on voice chat'), findsOneWidget);
+      expect(find.text('Connecting voice…'), findsOneWidget);
+      expect(find.text('Turn on voice chat'), findsNothing);
     });
 
     testWidgets('shows the microphone toggle once connected', (tester) async {

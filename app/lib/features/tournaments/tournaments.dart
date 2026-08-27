@@ -14,12 +14,17 @@ class Tournament {
     required this.rated,
     required this.players,
     required this.joined,
+    required this.code,
+    required this.yourReady,
     this.yourScore,
     this.yourRank,
     this.yourGames,
   });
 
   final String id;
+
+  /// The short code somebody shares to get others in.
+  final String code;
   final String name;
   final String timeControl;
 
@@ -37,6 +42,10 @@ class Tournament {
   final int? yourRank;
   final int? yourGames;
 
+  /// Whether this player has said they want another game right now. Joining is
+  /// not being ready: an arena you are in but not ready for is a lobby.
+  final bool yourReady;
+
   factory Tournament.fromJson(Map<String, dynamic> json) => Tournament(
     id: json['id'] as String,
     name: json['name'] as String? ?? 'Arena',
@@ -48,7 +57,9 @@ class Tournament {
     durationMinutes: json['duration_minutes'] as int? ?? 60,
     rated: json['rated'] as bool? ?? true,
     players: (json['players'] as num?)?.toInt() ?? 0,
+    code: json['code'] as String? ?? '',
     joined: json['joined'] as bool? ?? false,
+    yourReady: json['your_ready'] as bool? ?? false,
     yourScore: (json['your_score'] as num?)?.toInt(),
     yourRank: (json['your_rank'] as num?)?.toInt(),
     yourGames: (json['your_games'] as num?)?.toInt(),
@@ -236,6 +247,44 @@ class TournamentsClient {
   }
 
   Future<bool> join(String id) => _act('/v1/tournaments/$id/join');
+
+  /// Joins by the code somebody shared. Null on failure.
+  Future<Tournament?> joinByCode(String code) async {
+    try {
+      final response = await _http
+          .post(
+            Uri.parse('$baseUrl/v1/tournaments/join-by-code'),
+            headers: _headers,
+            body: jsonEncode({'code': code.trim()}),
+          )
+          .timeout(const Duration(seconds: 12));
+      if (response.statusCode >= 300) return null;
+      return Tournament.fromJson(
+        jsonDecode(response.body) as Map<String, dynamic>,
+      );
+    } on Object {
+      return null;
+    }
+  }
+
+  /// Says whether this player wants to be paired right now.
+  Future<Tournament?> setReady(String id, {required bool ready}) async {
+    try {
+      final response = await _http
+          .post(
+            Uri.parse('$baseUrl/v1/tournaments/$id/ready'),
+            headers: _headers,
+            body: jsonEncode({'ready': ready}),
+          )
+          .timeout(const Duration(seconds: 12));
+      if (response.statusCode >= 300) return null;
+      return Tournament.fromJson(
+        jsonDecode(response.body) as Map<String, dynamic>,
+      );
+    } on Object {
+      return null;
+    }
+  }
 
   Future<bool> leave(String id) => _act('/v1/tournaments/$id/leave');
 
