@@ -3,6 +3,7 @@ library;
 
 import 'package:chessmate/core/theme.dart';
 import 'package:chessmate/features/board/chess_board.dart';
+import 'package:chessmate/features/pieces/piece_set.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -39,6 +40,10 @@ void main() {
         ),
       ),
     );
+    // The default set is image-backed, and `Image.asset` resolves through the
+    // asset bundle asynchronously. Real I/O only happens inside runAsync; pump
+    // outside it. Without this the golden is a board with no pieces on it.
+    await tester.runAsync(() => PieceSets.fallback.precache());
     await tester.pumpAndSettle();
 
     await expectLater(

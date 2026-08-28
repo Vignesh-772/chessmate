@@ -2,9 +2,11 @@
 library;
 
 import 'package:chessmate/features/pieces/clay_piece.dart';
+import 'package:chessmate/features/pieces/image_piece_set.dart';
 import 'package:chessmate/features/pieces/piece_set.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Renders every piece in both colours on both square shades.
@@ -142,12 +144,48 @@ void pieceSetTests() {
     }
   });
 
-  test('a set drawn elsewhere would have to say so', () {
-    // Both sets that ship are ours, so neither carries an attribution. The
-    // contract matters for the ones that come later: Settings shows this, and
-    // for most licences showing it is a condition rather than a courtesy.
+  testWidgets('every image set ships all twelve of its assets', (tester) async {
+    // A missing asset does not throw, it renders an empty square — so without
+    // this a typo in a path is a board with no pieces on it, discovered by a
+    // player rather than by CI.
+    final sets = PieceSets.all.whereType<ImagePieceSet>().toList();
+    expect(sets, isNotEmpty, reason: 'the default set is image-backed');
+    for (final set in sets) {
+      for (final side in Side.values) {
+        for (final role in Role.values) {
+          final path = set.assetFor(role, side);
+          final bytes = await rootBundle.load(path);
+          expect(
+            bytes.lengthInBytes,
+            greaterThan(0),
+            reason: '$path is empty or missing',
+          );
+        }
+      }
+    }
+  });
+
+  test('a set drawn elsewhere says so', () {
+    // Settings renders this, and for most licences — including the one the
+    // Staunton artwork ships under — showing it is a condition rather than a
+    // courtesy. So the rule is not "nobody has an attribution", it is "exactly
+    // the sets we did not draw have one".
+    const drawnHere = {'clay', 'flat'};
     for (final set in PieceSets.all) {
-      expect(set.attribution, isNull, reason: '${set.id} is drawn in this repo');
+      if (drawnHere.contains(set.id)) {
+        expect(
+          set.attribution,
+          isNull,
+          reason: '${set.id} is drawn in this repo',
+        );
+      } else {
+        expect(
+          set.attribution,
+          isNotNull,
+          reason: '${set.id} did not come from us and must credit its source',
+        );
+        expect(set.attribution, isNotEmpty, reason: '${set.id} credit is blank');
+      }
     }
   });
 }

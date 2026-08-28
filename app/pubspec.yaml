@@ -90,6 +90,11 @@ flutter:
     - assets/sounds/
     # Solutions derived by tool/generate_puzzles.dart, never hand-written.
     - assets/puzzles.json
+    # Licensed Staunton artwork. Unlike the sounds and the drawn sets, this did
+    # not come from us: PieceSets carries the credit its licence requires and
+    # Settings renders it beside the set.
+    - assets/pieces/walnut/
+    - assets/pieces/graphite/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

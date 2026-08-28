@@ -16,6 +16,15 @@ Future<void> main() async {
   // Read preferences before the first frame so the board never flashes the
   // default palette on the way to the chosen one.
   await Settings.instance.load();
+
+  // The board paints pieces on its very first frame. An image-backed set
+  // resolves through the asset bundle, so decoding them there would show an
+  // empty grid for a frame or two; a set drawn from paths makes this a no-op.
+  try {
+    await Settings.instance.pieceSet.precache();
+  } catch (_) {
+    // Art that will not decode is not a reason to refuse to start.
+  }
   await PuzzleStore.instance.loadSaved();
 
   // Crash reporting and flags, if a Firebase project is configured. With none

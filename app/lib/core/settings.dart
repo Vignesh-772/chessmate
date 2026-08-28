@@ -28,7 +28,7 @@ class Settings extends ChangeNotifier {
   bool _threatsByDefault = false;
   int _defaultLevel = 3;
   bool _haptics = true;
-  String _pieceSetId = 'clay';
+  String _pieceSetId = PieceSets.fallback.id;
 
   BoardPalette get palette => BoardPalette.byName(_paletteName);
   bool get sound => _sound;

@@ -2,6 +2,7 @@ import 'package:dartchess/dartchess.dart';
 import 'package:flutter/widgets.dart';
 
 import 'clay_piece.dart';
+import 'image_piece_set.dart';
 
 /// A way of drawing the pieces.
 ///
@@ -39,6 +40,13 @@ abstract class PieceSet {
     required double size,
     bool shadow = true,
   });
+
+  /// Loads whatever this set needs before it is first drawn.
+  ///
+  /// A no-op for a set drawn from paths, which has nothing to load. A set
+  /// backed by images has to resolve them through the asset bundle, and doing
+  /// that lazily leaves the board empty for its first frames.
+  Future<void> precache() async {}
 }
 
 /// The moulded set: lit from the upper left, sitting on the square.
@@ -94,9 +102,36 @@ class FlatPieceSet extends PieceSet {
 /// A registry rather than an enum so a set can be added — or eventually
 /// downloaded — without every `switch` in the app becoming non-exhaustive.
 abstract final class PieceSets {
-  static const List<PieceSet> all = [MouldedPieceSet(), FlatPieceSet()];
+  /// The Staunton artwork, licensed rather than drawn here.
+  ///
+  /// It ships as the default because it is the only set that settles the
+  /// question the drawn ones kept losing: a knight that reads as a horse at
+  /// the size a phone actually draws it. The drawn sets remain, because they
+  /// are ours and carry no licence condition.
+  static const ImagePieceSet walnut = ImagePieceSet(
+    id: 'walnut',
+    name: 'Walnut',
+    description: 'Boxwood against walnut, from the licensed Staunton artwork',
+    directory: 'walnut',
+    attribution: 'Chess piece artwork by Vecteezy (vecteezy.com)',
+  );
 
-  static const PieceSet fallback = MouldedPieceSet();
+  static const ImagePieceSet graphite = ImagePieceSet(
+    id: 'graphite',
+    name: 'Graphite',
+    description: 'The same Staunton set in silver and black',
+    directory: 'graphite',
+    attribution: 'Chess piece artwork by Vecteezy (vecteezy.com)',
+  );
+
+  static const List<PieceSet> all = [
+    walnut,
+    graphite,
+    MouldedPieceSet(),
+    FlatPieceSet(),
+  ];
+
+  static const PieceSet fallback = walnut;
 
   /// The set with this id, or the default.
   ///
