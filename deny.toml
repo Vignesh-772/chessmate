@@ -42,6 +42,38 @@ wildcards = "deny"
 [advisories]
 yanked = "deny"
 
+# Exemptions are per-advisory and carry their reasoning, for the same reason the
+# licence list is an allow-list: the entry has to say what was decided and what
+# would undo it, or the next person cannot tell a considered exemption from a
+# silenced one.
+ignore = [
+    { id = "RUSTSEC-2023-0071", reason = """
+Marvin Attack: the `rsa` crate leaks private-key information through timing.
+There is no patched version — upstream says so in the advisory itself — and no
+safe upgrade to take, so this is a judgement about our use, not a bump we are
+deferring.
+
+`rsa` reaches us only through jsonwebtoken (`cargo tree -i rsa`), and only two
+places use RSA at all:
+
+  * auth/verifier.rs verifies third-party ID tokens with `from_rsa_components`.
+    Public-key only, which the advisory does not cover.
+  * config_source.rs signs a Google service-account assertion with RS256. This
+    is the private-key operation the advisory is about.
+
+The attack needs many thousands of operations whose timing the attacker can
+both trigger and measure. That signing runs at most once an hour, on the
+server's own token-expiry schedule with no request path able to provoke it, and
+the signature is sent only to oauth2.googleapis.com over TLS — never back to a
+caller. An attacker can neither trigger it nor observe it.
+
+Revisit if: `rsa` ships a constant-time release (take it, drop this entry); or
+RSA signing moves anywhere a caller can drive or time it; or the Google
+assertion is replaced by workload identity, which removes the private key and
+this dependency along with it.
+""" },
+]
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
