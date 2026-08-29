@@ -48,6 +48,15 @@ env:
   # compiled from source, so this is load-bearing, not incidental.
   NDK_VERSION: '28.2.13676358'
   PACKAGE_NAME: in.vickapp.chessmate
+  # Which server the build talks to. `CHESSMATE_API` is compiled in by
+  # --dart-define, and its default when nothing is passed is the DEV one,
+  # http://localhost:8080 — which on a phone is the phone itself. A build that
+  # shipped without this reached Play, installed, launched, played offline
+  # perfectly, and said "Online play needs a connection" to every tester,
+  # because loopback refused every call. Nothing about that failure names the
+  # missing flag, which is why it is set once here for every build step below
+  # and checked in the artifact afterwards.
+  CHESSMATE_API: ${{ vars.CHESSMATE_API || 'https://api.chessmate.vickyapp.in' }}
 
 jobs:
   # Split out from the build so that dry_run and a bad track name both stop
@@ -186,8 +195,28 @@ jobs:
         working-directory: app
         run: |
           flutter build appbundle --release \
+            --dart-define=CHESSMATE_API="$CHESSMATE_API" \
+            --dart-define=CHESSMATE_BUILD=${{ steps.version.outputs.code }} \
             --build-name=${{ steps.version.outputs.name }} \
             --build-number=${{ steps.version.outputs.code }}
+
+      # The define above is compiled into the snapshot, so the artifact is the
+      # only thing that actually knows where the build points. Read it back
+      # rather than trusting the flag was passed — the failure it prevents is
+      # invisible until a tester tries to sign in.
+      - name: Verify the bundle points at the real server
+        run: |
+          set -euo pipefail
+          aab=app/build/app/outputs/bundle/release/app-release.aab
+          found=$(unzip -p "$aab" '*libapp.so' \
+            | strings -n 8 \
+            | grep -oE 'https?://[A-Za-z0-9.-]+(:[0-9]+)?' \
+            | grep -E 'localhost|127\.0\.0\.1|10\.0\.2\.2' | sort -u || true)
+          if [ -n "$found" ]; then
+            echo "::error::bundle is compiled against $found — CHESSMATE_API did not reach the build"
+            exit 1
+          fi
+          echo "points at: $CHESSMATE_API"
 
       # A debug-signed bundle is rejected by Play with a message that does not
       # mention signing. Catch it here, where the reason is obvious.
@@ -218,6 +247,8 @@ jobs:
         working-directory: app
         run: |
           flutter build apk --release \
+            --dart-define=CHESSMATE_API="$CHESSMATE_API" \
+            --dart-define=CHESSMATE_BUILD=${{ steps.version.outputs.code }} \
             --build-name=${{ steps.version.outputs.name }} \
             --build-number=${{ steps.version.outputs.code }}
 
