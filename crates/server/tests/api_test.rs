@@ -853,7 +853,10 @@ async fn deleting_your_account_takes_its_sign_in_identity_with_it() {
 
     let (status, session) = call(&app, sign_in()).await;
     assert_eq!(status, StatusCode::OK);
-    let token = session["access_token"].as_str().expect("access token").to_owned();
+    let token = session["access_token"]
+        .as_str()
+        .expect("access token")
+        .to_owned();
     let original_id = session["user"]["id"].clone();
 
     let delete = |token: &str| {
