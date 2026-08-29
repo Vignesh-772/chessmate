@@ -694,7 +694,6 @@ fn site_cors() -> tower_http::cors::CorsLayer {
         .allow_headers([header::CONTENT_TYPE])
 }
 
-
 /// Deletes the caller's account, immediately and for good.
 ///
 /// The bearer token is the proof of identity, which is why this path can do the
@@ -752,7 +751,10 @@ async fn request_account_deletion(
     let plausible = email.len() <= 254
         && email.split('@').count() == 2
         && email.split('@').all(|part| !part.is_empty())
-        && email.rsplit('@').next().is_some_and(|host| host.contains('.'));
+        && email
+            .rsplit('@')
+            .next()
+            .is_some_and(|host| host.contains('.'));
     if !plausible {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
