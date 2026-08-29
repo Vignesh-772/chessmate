@@ -2083,3 +2083,62 @@ pub async fn offline_record(pool: &PgPool, user_id: Uuid) -> Result<(i64, i64, i
     .await?;
     Ok(row)
 }
+
+/// Records a deletion request made from the website, or returns the open one.
+///
+/// The uniqueness is the index's job, not a read-then-write here: two
+/// submissions racing would both find nothing and both insert. `on conflict`
+/// makes the second one lose, and losing is the correct outcome — the person
+/// gets the id of the request that already exists, which is the request they
+/// meant to make.
+pub async fn record_deletion_request(
+    pool: &PgPool,
+    email: &str,
+    account_ref: &str,
+    reason: &str,
+) -> Result<Uuid, StoreError> {
+    let id = Uuid::new_v4();
+    let inserted: Option<(Uuid,)> = sqlx::query_as(
+        "insert into deletion_requests (id, email, account_ref, reason) \
+         values ($1, $2, $3, $4) \
+         on conflict (lower(email)) where status = 'pending' do nothing \
+         returning id",
+    )
+    .bind(id)
+    .bind(email)
+    .bind(account_ref)
+    .bind(reason)
+    .fetch_optional(pool)
+    .await?;
+
+    if let Some((id,)) = inserted {
+        return Ok(id);
+    }
+
+    // Lost the race, or there was already an open request. Either way the
+    // answer is the one that exists.
+    let existing: (Uuid,) = sqlx::query_as(
+        "select id from deletion_requests \
+         where lower(email) = lower($1) and status = 'pending'",
+    )
+    .bind(email)
+    .fetch_one(pool)
+    .await?;
+    Ok(existing.0)
+}
+
+/// Deletes an account and everything reaching it.
+///
+/// One statement, because every table referencing `users` was declared to
+/// cascade or to null — so the database performs the whole erasure atomically
+/// and there is no list here to fall out of date as tables are added.
+///
+/// Returns whether a row was actually removed, so a caller can tell a deletion
+/// from a repeat of one already done.
+pub async fn delete_user(pool: &PgPool, user_id: Uuid) -> Result<bool, StoreError> {
+    let done = sqlx::query("delete from users where id = $1")
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(done.rows_affected() > 0)
+}

@@ -244,6 +244,40 @@ class AuthClient extends ChangeNotifier {
     }
   }
 
+  /// Deletes the account on the server, then forgets it here.
+  ///
+  /// The server erases the account outright — this is not a request for
+  /// somebody to consider later — so there is nothing to undo and nothing to
+  /// come back to. Local state is only cleared once the server has confirmed;
+  /// signing out first would leave an account nobody can reach but which still
+  /// exists.
+  ///
+  /// Returns false and leaves the session alone if the server could not be
+  /// reached, so the caller can say so rather than implying it worked.
+  Future<bool> deleteAccount() async {
+    final token = _accessToken;
+    if (token == null) return false;
+
+    try {
+      final response = await _http.delete(
+        Uri.parse('$baseUrl/v1/me'),
+        headers: {'Authorization': 'Bearer $token'},
+      );
+      // 204 is the delete; 401 means the account is already gone, which is the
+      // outcome asked for and not a failure to report.
+      if (response.statusCode != 204 && response.statusCode != 401) {
+        _lastError = _messageFrom(response.body);
+        return false;
+      }
+    } on Object {
+      _lastError = 'Could not reach the server.';
+      return false;
+    }
+
+    await signOut();
+    return true;
+  }
+
   Future<void> signOut() async {
     _accessToken = null;
     _account = null;

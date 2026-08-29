@@ -31,7 +31,7 @@ protocol = { workspace = true }
 axum = { version = "0.8", features = ["ws"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tokio = { workspace = true }
-tower-http = { version = "0.6", features = ["trace"] }
+tower-http = { version = "0.6", features = ["trace", "cors"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

@@ -133,7 +133,7 @@ class _HomePageState extends State<HomePage>
               tooltip: 'Settings',
               icon: const Icon(Icons.settings_outlined, color: muted),
               onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const SettingsPage()),
+                MaterialPageRoute<void>(builder: (_) => SettingsPage(auth: _auth)),
               ),
             ),
           ],

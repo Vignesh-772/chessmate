@@ -39,3 +39,7 @@ app/android/key.properties
 *.jks
 *.keystore
 play-service-account.json
+
+# Firebase CLI leaves this behind on deploy.
+firebase-debug.log
+.firebase/

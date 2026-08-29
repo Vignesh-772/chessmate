@@ -72,7 +72,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/app-config", get(app_config).put(put_config))
         .route("/v1/auth/exchange", post(exchange))
         .route("/v1/auth/refresh", post(refresh))
-        .route("/v1/me", get(me))
+        .route("/v1/me", get(me).delete(delete_account))
+        .route(
+            "/v1/account/deletion-requests",
+            post(request_account_deletion).layer(site_cors()),
+        )
         .route("/v1/auth/link", post(link_account))
         .route("/v1/auth/email/link", post(link_email))
         .route("/v1/auth/email/sign-in", post(sign_in_with_email))
@@ -662,6 +666,117 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Us
         ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "unknown account")
     })?;
     Ok(Json(view_of(&state, user).await?))
+}
+
+// ---- deleting an account ------------------------------------------------
+
+/// Cross-origin access for the deletion form, and nothing else.
+///
+/// Every other route is called by the app, which is not a browser and asks no
+/// permission. This one route is posted to by a web page on another origin, so
+/// it alone needs the header — applied to the route rather than the router so
+/// that widening it later has to be a deliberate act.
+///
+/// `SITE_ORIGIN` exists so a local copy of the site can be pointed at a local
+/// server. Unset, only the deployed site is allowed; a wildcard is never used,
+/// because "any origin may post to this" is not true of a form that files a
+/// deletion request.
+fn site_cors() -> tower_http::cors::CorsLayer {
+    let origins: Vec<axum::http::HeaderValue> = std::env::var("SITE_ORIGIN")
+        .unwrap_or_else(|_| "https://chessmate.vickyapp.in".into())
+        .split(',')
+        .filter_map(|o| o.trim().parse().ok())
+        .collect();
+
+    tower_http::cors::CorsLayer::new()
+        .allow_origin(origins)
+        .allow_methods([axum::http::Method::POST, axum::http::Method::OPTIONS])
+        .allow_headers([header::CONTENT_TYPE])
+}
+
+
+/// Deletes the caller's account, immediately and for good.
+///
+/// The bearer token is the proof of identity, which is why this path can do the
+/// thing rather than file a request about it. Every table referencing the user
+/// cascades, so one statement erases the account, its sign-in identities, push
+/// tokens, ratings, games, blocks and reports.
+///
+/// Deleting is idempotent from the caller's side: a token for an account that
+/// is already gone gets 204, not an error. The account not existing is the
+/// outcome that was asked for.
+async fn delete_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let me = caller(&state, &headers)?;
+    store::delete_user(&state.db, me).await?;
+
+    // The access token stays valid until it expires — it is signed, not looked
+    // up, so nothing here can revoke it. It is now a token for a user that does
+    // not exist, and every handler resolving a user will refuse it. Refresh
+    // tokens were rows, and cascaded.
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeletionRequest {
+    pub email: String,
+    #[serde(default)]
+    pub account_ref: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DeletionRequestView {
+    pub request_id: Uuid,
+}
+
+/// Files a deletion request from the website.
+///
+/// Unauthenticated on purpose: Play requires a way to ask for deletion without
+/// installing the app, and somebody who has lost access to their account is
+/// exactly who needs it. That is also why this cannot delete anything — nothing
+/// here proves whose account is meant, so it records the ask and a person
+/// matches it to an account before acting.
+async fn request_account_deletion(
+    State(state): State<AppState>,
+    Json(body): Json<DeletionRequest>,
+) -> Result<Json<DeletionRequestView>, ApiError> {
+    let email = body.email.trim().to_lowercase();
+
+    // Deliberately shallow. The address only has to be repliable, and a strict
+    // pattern rejects valid addresses; the cost of accepting a bad one is a
+    // bounce, not a security problem.
+    let plausible = email.len() <= 254
+        && email.split('@').count() == 2
+        && email.split('@').all(|part| !part.is_empty())
+        && email.rsplit('@').next().is_some_and(|host| host.contains('.'));
+    if !plausible {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_email",
+            "that does not look like an address we could reply to",
+        ));
+    }
+
+    let reason = match body.reason.trim() {
+        r @ ("stopping" | "privacy" | "duplicate" | "problem" | "other") => r,
+        _ => "unspecified",
+    };
+
+    let account_ref: String = body.account_ref.trim().chars().take(500).collect();
+    if account_ref.chars().any(char::is_control) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_account_ref",
+            "that contains characters we cannot store",
+        ));
+    }
+
+    let id = store::record_deletion_request(&state.db, &email, &account_ref, reason).await?;
+    Ok(Json(DeletionRequestView { request_id: id }))
 }
 
 // ---- profiles -----------------------------------------------------------

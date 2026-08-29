@@ -1,16 +1,22 @@
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 
+import '../../core/auth/auth_client.dart';
 import '../../core/settings.dart';
 import '../../core/theme.dart';
 import '../about/about_page.dart';
+import '../account/delete_account.dart';
 import '../feedback/report_sheet.dart';
 import '../board/chess_board.dart';
 import '../pieces/piece_set.dart';
 import '../engine/difficulty.dart';
 
 class SettingsPage extends StatelessWidget {
-  const SettingsPage({super.key});
+  const SettingsPage({super.key, this.auth});
+
+  /// Absent where there is no session to act on — the delete entry is the only
+  /// thing here that needs one, and it hides rather than appearing dead.
+  final AuthClient? auth;
 
   @override
   Widget build(BuildContext context) {
@@ -124,6 +130,25 @@ class SettingsPage extends StatelessWidget {
                 MaterialPageRoute<void>(builder: (_) => const AboutPage()),
               ),
             ),
+            if (auth?.isSignedIn ?? false) ...[
+              const Divider(height: 24),
+              const _SectionHeader('Account'),
+              ListTile(
+                leading: Icon(
+                  Icons.delete_outline,
+                  color: Theme.of(context).colorScheme.error,
+                ),
+                title: Text(
+                  'Delete account',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+                subtitle: const Text(
+                  'Erases your account and its data straight away',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => DeleteAccount.show(context, auth!),
+              ),
+            ],
             const Divider(height: 24),
             const _SectionHeader('Preview'),
             Padding(

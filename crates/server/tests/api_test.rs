@@ -830,3 +830,216 @@ async fn an_under_13_account_is_refused_voice_by_the_server() {
         Err(VoiceError::Disabled)
     );
 }
+
+// ---- deleting an account ------------------------------------------------
+
+/// A signed-in deletion is the real thing, not a request to consider one.
+#[tokio::test]
+async fn deleting_your_account_takes_its_sign_in_identity_with_it() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    let sign_in = || {
+        post_json(
+            "/v1/auth/exchange",
+            serde_json::json!({
+                "provider": "device",
+                "token": DEVICE_ID,
+                "age_bracket": "adult",
+                "display_name": "Ada",
+            }),
+        )
+    };
+
+    let (status, session) = call(&app, sign_in()).await;
+    assert_eq!(status, StatusCode::OK);
+    let token = session["access_token"].as_str().expect("access token").to_owned();
+    let original_id = session["user"]["id"].clone();
+
+    let delete = |token: &str| {
+        Request::builder()
+            .method("DELETE")
+            .uri("/v1/me")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let (status, _) = call(&app, delete(&token)).await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "deleting your own account should succeed and return nothing"
+    );
+
+    let (status, _) = call(
+        &app,
+        Request::builder()
+            .uri("/v1/me")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "a token for a deleted account must stop working, signed or not"
+    );
+
+    // The identity row is what would otherwise survive and silently re-attach
+    // this device to an account that was supposed to be gone.
+    let (status, fresh) = call(&app, sign_in()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(
+        original_id, fresh["user"]["id"],
+        "signing in again after deletion must build a new account, not recover the old one"
+    );
+
+    db.drop_it().await;
+}
+
+/// Deleting is idempotent: asking for an outcome that already holds is not an
+/// error, and a second press of the button must not read as a failure.
+#[tokio::test]
+async fn deleting_an_account_twice_is_not_an_error() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    let (_, session) = call(
+        &app,
+        post_json(
+            "/v1/auth/exchange",
+            serde_json::json!({
+                "provider": "device",
+                "token": DEVICE_ID,
+                "age_bracket": "adult",
+                "display_name": "Ada",
+            }),
+        ),
+    )
+    .await;
+    let token = session["access_token"].as_str().unwrap().to_owned();
+
+    let delete = || {
+        Request::builder()
+            .method("DELETE")
+            .uri("/v1/me")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let (first, _) = call(&app, delete()).await;
+    let (second, _) = call(&app, delete()).await;
+    assert_eq!(first, StatusCode::NO_CONTENT);
+    assert_eq!(
+        second,
+        StatusCode::NO_CONTENT,
+        "the account is gone either way, which is what was asked for"
+    );
+
+    db.drop_it().await;
+}
+
+/// The website's form files a request; it proves nothing and deletes nothing.
+#[tokio::test]
+async fn a_second_deletion_request_from_one_address_is_the_same_request() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    let ask = |email: &str| {
+        post_json(
+            "/v1/account/deletion-requests",
+            serde_json::json!({ "email": email, "reason": "privacy" }),
+        )
+    };
+
+    let (status, first) = call(&app, ask("Ada@Example.com")).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Same address, different case — the index is on lower(email), so this is
+    // the same person pressing the button twice.
+    let (status, second) = call(&app, ask("ada@example.com")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        first["request_id"], second["request_id"],
+        "a repeat submission must join the open request, not queue a second one"
+    );
+
+    db.drop_it().await;
+}
+
+/// Without a repliable address the request cannot be acknowledged or confirmed
+/// as done, so it is not a request worth recording.
+#[tokio::test]
+async fn a_deletion_request_needs_an_address_we_could_reply_to() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    for bad in ["", "nope", "no@domain", "two@at@signs.com"] {
+        let (status, _) = call(
+            &app,
+            post_json(
+                "/v1/account/deletion-requests",
+                serde_json::json!({ "email": bad }),
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{bad:?} should not be accepted as somewhere to send a confirmation"
+        );
+    }
+
+    db.drop_it().await;
+}
+
+/// The form is served from another origin, so the browser asks permission
+/// before it will post. Without this header the request never leaves the page,
+/// and it fails in the browser rather than anywhere a server test would see.
+#[tokio::test]
+async fn the_deletion_form_is_allowed_to_post_from_the_site() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    let preflight = Request::builder()
+        .method("OPTIONS")
+        .uri("/v1/account/deletion-requests")
+        .header(header::ORIGIN, "https://chessmate.vickyapp.in")
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+        .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "content-type")
+        .body(Body::empty())
+        .unwrap();
+
+    let response = app.clone().oneshot(preflight).await.expect("preflight");
+    assert_eq!(
+        response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("https://chessmate.vickyapp.in"),
+        "the deployed site must be allowed to post the deletion form"
+    );
+
+    // Some other page must not be. This is the half that makes the allowance
+    // meaningful rather than a wildcard spelled out longhand.
+    let elsewhere = Request::builder()
+        .method("OPTIONS")
+        .uri("/v1/account/deletion-requests")
+        .header(header::ORIGIN, "https://not-chessmate.example")
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(elsewhere).await.expect("preflight");
+    assert!(
+        response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none(),
+        "an origin we do not publish must not be handed permission"
+    );
+
+    db.drop_it().await;
+}

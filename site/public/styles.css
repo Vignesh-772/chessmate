@@ -1,0 +1,211 @@
+/* Board colours, so the site reads as the same product as the listing.
+   From app/lib/core/theme.dart: the default palette's light and dark squares,
+   its amber highlight and its ink. */
+:root {
+  --square-light: #e9ede7;
+  --square-dark: #5d8269;
+  --amber: #f2c14e;
+  --ink: #1b2a22;
+
+  --bg: #fbfcfa;
+  --surface: #ffffff;
+  --border: #dfe5df;
+  --text: var(--ink);
+  --muted: #55655c;
+  --accent: #1f6e52;
+  --accent-text: #ffffff;
+  --danger: #a33232;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131a16;
+    --surface: #1a231e;
+    --border: #2b3831;
+    --text: #e6ebe6;
+    --muted: #9db0a4;
+    --accent: #7fb79a;
+    --accent-text: #10201a;
+    --danger: #e88c8c;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.65 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    Helvetica, Arial, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* A rank of squares, as a hairline of identity rather than decoration. */
+.rank {
+  display: flex;
+  height: 4px;
+}
+.rank span { flex: 1; }
+.rank span:nth-child(odd) { background: var(--square-dark); }
+.rank span:nth-child(even) { background: var(--square-light); }
+
+header {
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.bar {
+  max-width: 68ch;
+  margin: 0 auto;
+  padding: 1.1rem 1.25rem;
+  display: flex;
+  align-items: baseline;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.wordmark {
+  font-weight: 650;
+  font-size: 1.05rem;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  text-decoration: none;
+}
+.wordmark .knight { color: var(--accent); }
+
+nav { margin-left: auto; display: flex; gap: 1.1rem; }
+nav a { color: var(--muted); text-decoration: none; font-size: 0.92rem; }
+nav a:hover, nav a:focus-visible { color: var(--text); text-decoration: underline; }
+
+main {
+  max-width: 68ch;
+  margin: 0 auto;
+  padding: 2.5rem 1.25rem 4rem;
+}
+
+h1 {
+  font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.1rem);
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  margin: 0 0 0.35rem;
+}
+h2 {
+  font-size: 1.15rem;
+  letter-spacing: -0.01em;
+  margin: 2.4rem 0 0.6rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--border);
+}
+h3 { font-size: 1rem; margin: 1.6rem 0 0.4rem; }
+
+.updated { color: var(--muted); font-size: 0.9rem; margin: 0 0 2rem; }
+.lede { font-size: 1.05rem; color: var(--muted); margin: 0 0 2rem; }
+
+a { color: var(--accent); }
+ul { padding-left: 1.15rem; }
+li { margin: 0.35rem 0; }
+
+dl { margin: 0.6rem 0; }
+dt { font-weight: 600; margin-top: 1rem; }
+dd { margin: 0.15rem 0 0 0; color: var(--muted); }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1.25rem 1.35rem;
+  margin: 1.5rem 0;
+}
+
+.note {
+  border-left: 3px solid var(--amber);
+  background: color-mix(in srgb, var(--amber) 9%, transparent);
+  border-radius: 0 8px 8px 0;
+  padding: 0.85rem 1.1rem;
+  margin: 1.5rem 0;
+}
+.note p:first-child { margin-top: 0; }
+.note p:last-child { margin-bottom: 0; }
+
+/* Links that act as the primary route onward from a page. */
+.routes { display: grid; gap: 0.75rem; margin: 2rem 0; padding: 0; list-style: none; }
+.routes a {
+  display: block;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 10px;
+  padding: 1rem 1.15rem;
+  text-decoration: none;
+  color: inherit;
+}
+.routes a:hover, .routes a:focus-visible { border-color: var(--accent); }
+.routes strong { display: block; color: var(--accent); }
+.routes span { color: var(--muted); font-size: 0.93rem; }
+
+/* ---- form ---- */
+label { display: block; margin: 1.25rem 0 0.3rem; font-weight: 600; }
+.hint { color: var(--muted); font-size: 0.88rem; margin: 0 0 0.4rem; font-weight: 400; }
+
+input[type="email"], input[type="text"], select {
+  width: 100%;
+  padding: 0.6rem 0.7rem;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+input:focus-visible, select:focus-visible, button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.confirm { display: flex; gap: 0.6rem; align-items: flex-start; margin: 1.5rem 0; font-weight: 400; }
+.confirm input { margin-top: 0.3rem; flex: none; }
+
+button {
+  font: inherit;
+  font-weight: 600;
+  padding: 0.7rem 1.3rem;
+  border: 0;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--accent-text);
+  cursor: pointer;
+}
+button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.result { margin: 1.5rem 0 0; padding: 1rem 1.15rem; border-radius: 8px; display: none; }
+.result.shown { display: block; }
+.result.ok { background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px solid var(--accent); }
+.result.bad { background: color-mix(in srgb, var(--danger) 10%, transparent); border: 1px solid var(--danger); }
+.result code {
+  display: inline-block;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 0.1rem 0.4rem;
+  font-size: 0.9em;
+}
+
+footer {
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+.footer-inner {
+  max-width: 68ch;
+  margin: 0 auto;
+  padding: 1.5rem 1.25rem 2.5rem;
+  display: flex;
+  gap: 1.1rem;
+  flex-wrap: wrap;
+}
+footer a { color: var(--muted); }
+.footer-inner .spacer { margin-left: auto; }
+
+/* Trimming a card's first and last child, without an inline style that
+   would force unsafe-inline into the policy. */
+.flush-top { margin-top: 0; }
+.flush-bottom { margin-bottom: 0; }
