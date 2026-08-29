@@ -61,7 +61,14 @@ jobs:
         working-directory: app
       # Includes the conformance suite, which reads ../conformance/corpus.json
       # and holds dartchess to the same rules the server enforces.
-      - run: flutter test
+      #
+      # Goldens are excluded, which is what `app/dart_test.yaml` says the tag is
+      # for: they are rasterised pixels, and the runner is Linux where they were
+      # authored on macOS. The diffs that produces are real but meaningless —
+      # 0.00% to 0.28%, two pixels to three thousand, on art nobody touched. Run
+      # them where they were baselined (`flutter test` with no flag) and
+      # re-baseline deliberately with `--update-goldens`.
+      - run: flutter test --exclude-tags golden
         working-directory: app
 
   licences:
