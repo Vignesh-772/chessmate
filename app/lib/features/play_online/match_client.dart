@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -23,11 +24,23 @@ class MatchClient extends ChangeNotifier {
   MatchClient({
     required this.baseUrl,
     required this.accessToken,
-    this.buildNumber = 1,
-    this.platform = 'android',
+    // Both of these are what the server's version gate reads. A wrong default
+    // that nobody passes is not a cosmetic bug: `build` decides whether this
+    // client is too old, and `platform` decides *which* floor it is compared
+    // against. Defaulting them to a literal `1` and `'android'` meant every
+    // install claimed to be build 1, and every iPhone was gated against the
+    // Android floor. Both defaults now come from the same places the rest of
+    // the app reads them, so a caller who forgets still sends the truth.
+    int? buildNumber,
+    String? platform,
     WebSocketChannel Function(Uri)? connector,
-  }) : _connect = connector ?? WebSocketChannel.connect;
+  })  : buildNumber = buildNumber ??
+            const int.fromEnvironment('CHESSMATE_BUILD', defaultValue: 1),
+        platform = platform ?? (Platform.isAndroid ? 'android' : 'ios'),
+        _connect = connector ?? WebSocketChannel.connect;
 
+  /// Where the server is. Accepts either the API base (`https://…`) or a
+  /// socket base (`wss://…`) — [_uri] normalises it either way.
   final String baseUrl;
   final String accessToken;
   final int buildNumber;
@@ -53,9 +66,32 @@ class MatchClient extends ChangeNotifier {
   /// that caused it.
   int _sequence = 0;
 
-  Uri get _uri => Uri.parse(
-        '$baseUrl/v1/ws?token=$accessToken&platform=$platform&build=$buildNumber',
-      );
+  /// The socket URL, built rather than concatenated.
+  ///
+  /// **The port must be explicit.** Dart's `Uri` knows a default port for
+  /// `http` and `https` and for nothing else, so `Uri.port` on a `wss://` URL
+  /// with no port returns `0` — not 443. `dart:io` rewrites the URL back to
+  /// `https` for the handshake and carries that zero through, so
+  /// `wss://api.example.com/v1/ws` is dialled as
+  /// `https://api.example.com:0/v1/ws` and never upgrades.
+  ///
+  /// It is invisible in development, which is why it shipped: a dev server is
+  /// `ws://localhost:8080`, and an explicit port survives the rewrite intact.
+  /// Only a real host, which carries no port, is broken.
+  Uri get _uri {
+    final base = Uri.parse(baseUrl);
+    final secure = base.isScheme('https') || base.isScheme('wss');
+    return base.replace(
+      scheme: secure ? 'wss' : 'ws',
+      port: base.hasPort ? base.port : (secure ? 443 : 80),
+      path: '/v1/ws',
+      queryParameters: {
+        'token': accessToken,
+        'platform': platform,
+        'build': '$buildNumber',
+      },
+    );
+  }
 
   void open() {
     _closedByUs = false;
@@ -75,6 +111,14 @@ class MatchClient extends ChangeNotifier {
       _connected = true;
       _attempt = 0;
       notifyListeners();
+
+      // `WebSocketChannel.connect` is lazy: a handshake that never completes
+      // fails on `ready`, and the stream's `onError` above never sees it.
+      // Unawaited, that rejection escapes to the zone, where Crashlytics
+      // records it as a *fatal* error — so a routine failed connection killed
+      // the app and the backoff below never ran. Routing it to `_onDone` is
+      // what makes this class's reconnection actually reachable.
+      unawaited(channel.ready.catchError((Object _) => _onDone()));
     } on Object {
       _onDone();
     }
