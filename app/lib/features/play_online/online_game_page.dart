@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 
+import '../../core/config/app_config.dart';
+import '../../core/config/config_client.dart';
 import '../../core/haptics.dart';
 import '../../core/settings.dart';
 import '../../core/sound.dart';
@@ -17,7 +19,6 @@ import '../board/game_stage.dart';
 import '../engine/isolate_engine.dart';
 import '../eval/eval_bar.dart';
 import '../eval/eval_controller.dart';
-import '../../core/firebase/firebase_services.dart';
 import '../voice/moderation_client.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_controller.dart';
@@ -39,6 +40,7 @@ class OnlineGamePage extends StatefulWidget {
     required this.accessToken,
     this.voiceTransport,
     this.initialMatch,
+    this.config,
   });
 
   final MatchClient client;
@@ -54,6 +56,10 @@ class OnlineGamePage extends StatefulWidget {
   /// The page starts from that match instead of joining the queue, because
   /// queueing would put the player back in the pool for a second game.
   final MatchFound? initialMatch;
+
+  /// Which features are on. Null means everything, which is what a test and a
+  /// config outage both look like.
+  final ConfigClient? config;
 
   @override
   State<OnlineGamePage> createState() => _OnlineGamePageState();
@@ -122,8 +128,9 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
   /// arrangement in which it is unfair. The flag turns it on for everyone at
   /// once.
   bool get _showEval =>
-      Settings.instance.evalBar &&
-      FirebaseServices.instance.flag('eval_bar_enabled');
+      Settings.instance.evalBar && _flag(Feature.evalBar);
+
+  bool _flag(String name) => widget.config?.config.flag(name) ?? true;
 
   /// The position the bar was last asked about, so it is asked once per
   /// position rather than once per frame.
@@ -254,7 +261,8 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
               ? null
               : '${change.speed} ${change.label}',
         ),
-        onReview: _sanHistory.isEmpty ? null : _review,
+        onReview:
+            _sanHistory.isEmpty || !_flag(Feature.analysis) ? null : _review,
       );
     });
   }

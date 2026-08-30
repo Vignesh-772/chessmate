@@ -6,7 +6,8 @@ import '../board/chess_board.dart';
 import '../puzzles/puzzle.dart';
 import '../engine/engine_adapter.dart';
 import '../engine/isolate_engine.dart';
-import 'eval_bar.dart';
+import '../eval/eval.dart';
+import '../eval/eval_bar.dart';
 import 'game_analyser.dart';
 import 'move_quality.dart';
 
@@ -104,6 +105,10 @@ class _AnalysisPageState extends State<AnalysisPage> {
         : (current.mover == Side.white
               ? current.scoreAfter
               : -current.scoreAfter);
+    final eval = Eval.ofScore(
+      centipawns: centipawns,
+      mateIn: current?.mateInForWhite,
+    );
 
     return Scaffold(
       appBar: AppBar(title: const Text('Game review')),
@@ -121,9 +126,10 @@ class _AnalysisPageState extends State<AnalysisPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     EvalBar(
-                      centipawns: centipawns,
+                      eval: eval,
                       orientation: widget.orientation,
-                      mateIn: current?.mateInForWhite,
+                      width: 14,
+                      showScore: true,
                     ),
                     const SizedBox(width: 10),
                     Expanded(

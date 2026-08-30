@@ -174,6 +174,7 @@ class _OnlineTabState extends State<OnlineTab> {
           accessToken: token,
           voiceTransport: widget.voiceTransport,
           initialMatch: match,
+          config: widget.config,
         ),
       ),
     );
@@ -207,6 +208,7 @@ class _OnlineTabState extends State<OnlineTab> {
           apiBaseUrl: _api,
           accessToken: token,
           voiceTransport: widget.voiceTransport,
+          config: widget.config,
         ),
       ),
     );
@@ -225,6 +227,7 @@ class _OnlineTabState extends State<OnlineTab> {
         builder: (_) => ProfilePage(
           client: ProfileClient(baseUrl: _api, accessToken: token),
           onOpenHistory: () => _openHistory(token),
+          config: widget.config,
         ),
       ),
     );
@@ -252,6 +255,7 @@ class _OnlineTabState extends State<OnlineTab> {
       MaterialPageRoute<void>(
         builder: (_) => HistoryPage(
           client: HistoryClient(baseUrl: _api, accessToken: token),
+          config: widget.config,
         ),
       ),
     );

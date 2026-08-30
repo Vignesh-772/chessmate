@@ -10,7 +10,7 @@ import '../engine/engine_adapter.dart';
 /// would flip end over end every ply while the position had not changed at all.
 /// Everything above this is White-relative, and the flip happens once, here.
 class Eval {
-  const Eval({required this.whiteProbability, this.mateIn});
+  const Eval({required this.whiteProbability, this.mateIn, this.centipawns});
 
   /// White's chance of winning, 0..1. Derived from [winProbability] rather than
   /// from centipawns directly, because centipawns are not linear in how much an
@@ -20,6 +20,12 @@ class Eval {
   /// Moves to mate, White-relative: positive means White delivers it. Null when
   /// the evaluation is an ordinary score.
   final int? mateIn;
+
+  /// The raw score, White-relative. Kept beside the probability because the
+  /// review screen shows a figure and a live game deliberately does not: during
+  /// a game the question is "who is better", after it you want the number.
+  /// Null where there was no score to read, as at the end of a decided game.
+  final int? centipawns;
 
   bool get isMate => mateIn != null;
 
@@ -39,11 +45,28 @@ class Eval {
         // decided rather than as "very likely", which is a different claim.
         whiteProbability: signed > 0 ? 1.0 : 0.0,
         mateIn: signed,
+        centipawns: best.score * white,
       );
     }
 
-    return Eval(whiteProbability: winProbability(best.score * white));
+    return Eval.ofScore(centipawns: best.score * white);
   }
+
+  /// An evaluation built from a score that is already White-relative.
+  ///
+  /// What the review screen has: it graded every move up front and stores the
+  /// centipawns, so it has no search result to hand to [from].
+  /// [mateIn] of `0` means mate is already on the board, which says nothing
+  /// about who delivered it — that is what the sign of the score is for.
+  factory Eval.ofScore({required int centipawns, int? mateIn}) => Eval(
+        whiteProbability: switch (mateIn) {
+          null => winProbability(centipawns),
+          0 => centipawns >= 0 ? 1.0 : 0.0,
+          final mate => mate > 0 ? 1.0 : 0.0,
+        },
+        mateIn: mateIn,
+        centipawns: centipawns,
+      );
 
   /// The evaluation of a position nobody can move in.
   ///
@@ -65,10 +88,11 @@ class Eval {
   bool operator ==(Object other) =>
       other is Eval &&
       other.whiteProbability == whiteProbability &&
-      other.mateIn == mateIn;
+      other.mateIn == mateIn &&
+      other.centipawns == centipawns;
 
   @override
-  int get hashCode => Object.hash(whiteProbability, mateIn);
+  int get hashCode => Object.hash(whiteProbability, mateIn, centipawns);
 
   @override
   String toString() => isMate

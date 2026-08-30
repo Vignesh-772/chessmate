@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart';
 
 import 'firebase_options.dart';
 
-/// Crash reporting, push, and client-side flags — all optional.
+/// Crash reporting, push, and the Remote Config handle — all optional.
 ///
 /// Every one of these is a convenience the app can do without, so the whole
 /// integration is written to be absent. With no Firebase project configured
@@ -90,16 +90,11 @@ class FirebaseServices {
           minimumFetchInterval: const Duration(hours: 1),
         ),
       );
-      await config.setDefaults(const {
-        'tutorial_prompt': true,
-        'arenas_enabled': true,
-        'rooms_enabled': true,
-        // The evaluation bar in online games. A flag rather than a build
-        // because a bar that arrives with an app update reaches players at
-        // different times, and for a while some would see it and their
-        // opponents would not — which is the only way this feature is unfair.
-        'eval_bar_enabled': true,
-      });
+      // Deliberately no defaults. Every flag the app reads comes from the
+      // config document (`Feature`), which already treats an absent parameter
+      // as ON, and a default set here would make an unset parameter report
+      // itself as an answer the console had given — see `RemoteConfigSource`,
+      // which tells the two apart by `ValueSource`.
       await config.fetchAndActivate();
       _remoteConfig = config;
     } on Object catch (error) {
@@ -107,40 +102,14 @@ class FirebaseServices {
     }
   }
 
-  /// A client-side flag.
-  ///
-  /// Remote Config deliberately does NOT carry the things `/v1/app-config`
-  /// carries. The server owns the minimum supported build, maintenance mode
-  /// and the difficulty ladder, because those are kill-switches and a
-  /// kill-switch with two sources of truth is a kill-switch nobody trusts.
-  /// This is for the softer client-only choices — whether to nudge somebody
-  /// towards the tutorial, whether a new screen is on — where being an hour
-  /// stale costs nothing.
-  bool flag(String name, {bool orElse = true}) {
-    final config = _remoteConfig;
-    if (config == null) return orElse;
-    try {
-      final value = config.getValue(name);
-      // An unset key comes back as a static default rather than nothing, so
-      // the source is what says whether Remote Config actually has an opinion.
-      if (value.source == ValueSource.valueStatic) return orElse;
-      return value.asBool();
-    } on Object {
-      return orElse;
-    }
-  }
-
-  String stringFlag(String name, {String orElse = ''}) {
-    final config = _remoteConfig;
-    if (config == null) return orElse;
-    try {
-      final value = config.getValue(name);
-      if (value.source == ValueSource.valueStatic) return orElse;
-      return value.asString();
-    } on Object {
-      return orElse;
-    }
-  }
+  // No `flag()` here on purpose.
+  //
+  // There was one, and the evaluation bar read its switch through it while
+  // every other feature read the config document. Two flag systems meant two
+  // parameter namings, two staleness windows, and — on a device with no Play
+  // Services, where this whole class is absent — one of them silently
+  // answering "on" to everything. A kill-switch with two sources of truth is
+  // a kill-switch nobody trusts. Flags live in `Feature`; ask `ConfigClient`.
 
   /// Asks for notification permission and returns the registration token.
   ///

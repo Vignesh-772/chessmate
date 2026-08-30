@@ -8,10 +8,16 @@ import 'package:flutter/services.dart';
 import '../../core/haptics.dart';
 import '../../core/settings.dart';
 import '../../core/sound.dart';
+import '../../core/config/app_config.dart';
+import '../../core/firebase/telemetry.dart';
+import '../../core/config/config_client.dart';
 import '../analysis/analysis_page.dart';
 import '../../core/storage/game_store.dart';
 import '../board/chess_board.dart';
 import '../board/game_stage.dart';
+import '../engine/isolate_engine.dart';
+import '../eval/eval_bar.dart';
+import '../eval/eval_controller.dart';
 import 'pgn_export.dart';
 
 /// One ply of history, kept so a takeback can restore the exact prior position
@@ -27,7 +33,11 @@ class _Ply {
 /// shortest path to a board you can actually hold, and it exercises every rule
 /// the server will later enforce.
 class HotSeatPage extends StatefulWidget {
-  const HotSeatPage({super.key});
+  const HotSeatPage({super.key, this.config});
+
+  /// Which features are on. Null means everything, which is what a test and a
+  /// config outage both look like.
+  final ConfigClient? config;
 
   @override
   State<HotSeatPage> createState() => _HotSeatPageState();
@@ -36,6 +46,53 @@ class HotSeatPage extends StatefulWidget {
 class _HotSeatPageState extends State<HotSeatPage> {
   Position _position = Chess.initial;
   final List<_Ply> _history = [];
+
+  bool _flag(String name) => widget.config?.config.flag(name) ?? true;
+
+  /// The same bar the other two boards have.
+  ///
+  /// Both players are looking at one screen here, so there is no side to give
+  /// an advantage to — which is the only reason the bar is ever withheld. It
+  /// was missing purely because this screen was written before it existed, and
+  /// a setting called "Evaluation bar" that does nothing on one of three
+  /// boards reads as a bug in the setting.
+  EvalController? _eval;
+
+  /// The position the bar was last asked about, so it is asked once per
+  /// position rather than once per frame.
+  String? _evaluatedFen;
+
+  @override
+  void initState() {
+    super.initState();
+    if (Settings.instance.evalBar && _flag(Feature.evalBar)) {
+      _eval = EvalController(engine: IsolateEngine());
+    }
+    // The other two boards report a game; this one did not, so a feature two
+    // people share a phone for was the one feature nobody could see any use
+    // of. There is no level and no clock here — the kind is the whole fact.
+    unawaited(Telemetry.startedGame(kind: 'hot_seat'));
+  }
+
+  @override
+  void dispose() {
+    _eval?.dispose();
+    super.dispose();
+  }
+
+  /// Points the bar at whatever the board is showing. Driven from build so a
+  /// path added later cannot forget it; deferred past the frame because a
+  /// decided position answers at once, and notifying during build is an error.
+  void _syncEval() {
+    final controller = _eval;
+    if (controller == null) return;
+    final position = _shownPosition;
+    if (position.fen == _evaluatedFen) return;
+    _evaluatedFen = position.fen;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) controller.evaluate(position);
+    });
+  }
 
   /// Null while following the game; otherwise the ply being looked back at.
   int? _previewPly;
@@ -144,6 +201,11 @@ class _HotSeatPageState extends State<HotSeatPage> {
     final outcome = finished.isCheckmate
         ? (finished.turn == Side.white ? 'loss' : 'win')
         : 'draw';
+    final termination = finished.isCheckmate
+        ? 'checkmate'
+        : finished.isStalemate
+            ? 'stalemate'
+            : 'insufficient_material';
     unawaited(
       GameStore.instance.recordFinished(
         LocalGame(
@@ -151,17 +213,19 @@ class _HotSeatPageState extends State<HotSeatPage> {
           opponent: 'hot_seat',
           level: null,
           outcome: outcome,
-          termination: finished.isCheckmate
-              ? 'checkmate'
-              : finished.isStalemate
-                  ? 'stalemate'
-                  : 'insufficient_material',
+          termination: termination,
           moves: [for (final ply in _history) ply.move.uci],
           playedWhite: true,
           playedAt: DateTime.now(),
         ),
       ),
     );
+    unawaited(Telemetry.finishedGame(
+      kind: 'hot_seat',
+      outcome: outcome,
+      termination: termination,
+      plyCount: _history.length,
+    ));
   }
 
   static String? _terminationLabel(Position p) {
@@ -182,6 +246,7 @@ class _HotSeatPageState extends State<HotSeatPage> {
 
   @override
   Widget build(BuildContext context) {
+    _syncEval();
     final theme = Theme.of(context);
     final over = _isOver;
 
@@ -262,6 +327,15 @@ class _HotSeatPageState extends State<HotSeatPage> {
                 sans: [for (final ply in _history) ply.san],
                 previewPly: _previewPly,
                 onSeek: (ply) => setState(() => _previewPly = ply),
+                evalBar: _eval == null
+                    ? null
+                    : ListenableBuilder(
+                        listenable: _eval!,
+                        builder: (context, _) => EvalBar(
+                          eval: _eval!.eval,
+                          orientation: _orientation,
+                        ),
+                      ),
                 board: ChessBoard(
                   position: _shownPosition,
                   orientation: _orientation,
@@ -288,7 +362,10 @@ class _HotSeatPageState extends State<HotSeatPage> {
                   Expanded(
                     child: over
                         ? FilledButton.icon(
-                            onPressed: _history.isEmpty ? null : _review,
+                            onPressed:
+                                _history.isEmpty || !_flag(Feature.analysis)
+                                    ? null
+                                    : _review,
                             icon: const Icon(Icons.insights_outlined),
                             label: const Text('Review'),
                           )

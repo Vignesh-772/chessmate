@@ -92,7 +92,7 @@ void main() {
         'analysis',
         'hot_seat',
         'offline',
-        'premove',
+        'eval_bar',
       };
       expect(clientNames, serverNames);
     });
@@ -122,6 +122,22 @@ void main() {
 
       expect(find.text('Daily puzzle'), findsOneWidget);
       expect(find.text('Two players'), findsOneWidget);
+    });
+
+    testWidgets('takes the computer opponent away without emptying the tab',
+        (tester) async {
+      // The switch has to take the opponent, the side picker, the Play button
+      // and any half-played game together: a Play button above a hidden
+      // opponent, or an offer to resume a game that can no longer be resumed,
+      // is worse than either the feature or its absence.
+      final config = await configWith(flags: {Feature.offline: false});
+      await pumpHome(tester, config);
+
+      expect(find.text('Play'), findsNothing);
+      // The rest of the offline half is untouched.
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -600));
+      await tester.pump();
+      expect(find.text('Daily puzzle'), findsOneWidget);
     });
 
     testWidgets('hides rooms and arenas but keeps quick pair', (tester) async {
@@ -236,7 +252,7 @@ void remoteConfigSourceTests() {
       expect(knownFeatures.toSet().length, knownFeatures.length,
           reason: 'no duplicates');
       expect(knownFeatures, contains(Feature.rooms));
-      expect(knownFeatures, contains(Feature.premove));
+      expect(knownFeatures, contains(Feature.evalBar));
     });
 
     test('is not the default, because it costs a fetch per install', () {

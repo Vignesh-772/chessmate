@@ -21,7 +21,15 @@ abstract final class Feature {
   static const analysis = 'analysis';
   static const hotSeat = 'hot_seat';
   static const offline = 'offline';
-  static const premove = 'premove';
+
+  /// The evaluation bar beside the board.
+  ///
+  /// Here rather than in Remote Config on the device, where it started. The
+  /// bar is a kill switch — the reason it is a flag at all is that a build
+  /// reaches players at different times, leaving one side of a game with it
+  /// and the other without — and a kill switch read from a different source
+  /// than every other kill switch is one nobody can reason about.
+  static const evalBar = 'eval_bar';
 }
 
 /// Every feature name, so a source that has to enumerate them can.
@@ -44,7 +52,7 @@ const knownFeatures = <String>[
   Feature.analysis,
   Feature.hotSeat,
   Feature.offline,
-  Feature.premove,
+  Feature.evalBar,
 ];
 
 /// The document served by `GET /v1/app-config`.

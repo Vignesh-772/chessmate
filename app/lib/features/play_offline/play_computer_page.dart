@@ -22,6 +22,8 @@ import '../board/game_stage.dart';
 import '../engine/difficulty.dart';
 import '../engine/engine_adapter.dart';
 import '../engine/engine_provider.dart';
+import '../../core/config/app_config.dart';
+import '../../core/config/config_client.dart';
 import '../engine/isolate_engine.dart';
 import '../eval/eval_bar.dart';
 import '../eval/eval_controller.dart';
@@ -37,6 +39,7 @@ class PlayComputerPage extends StatefulWidget {
     this.resumeMoves = const [],
     this.timeControl,
     this.now = DateTime.now,
+    this.config,
   });
 
   final DifficultyLevel level;
@@ -66,6 +69,10 @@ class PlayComputerPage extends StatefulWidget {
   /// convenience with nothing riding on them — no rating, no server — which is
   /// why pausing one is allowed and pausing an online game is not.
   final String? timeControl;
+
+  /// Which features are on. Null means everything, which is what a test and a
+  /// config outage both look like.
+  final ConfigClient? config;
 
   /// Where the time comes from.
   ///
@@ -176,8 +183,9 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
   void initState() {
     super.initState();
     // Offline the opponent is a machine already, so there is no fairness
-    // question here — only whether the player wants it.
-    if (Settings.instance.evalBar) {
+    // question here — only whether the player wants it, and whether the
+    // feature is switched on at all.
+    if (Settings.instance.evalBar && _flag(Feature.evalBar)) {
       _eval = EvalController(engine: IsolateEngine());
     }
     final control = widget.timeControl;
@@ -200,6 +208,8 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
     }
     if (!_playerToMove) _letComputerMove();
   }
+
+  bool _flag(String name) => widget.config?.config.flag(name) ?? true;
 
   /// Its own engine, never `_engine`: that one is choosing the opponent's move,
   /// and at the top levels it is Stockfish, which is one per process (ADR
@@ -363,7 +373,8 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
           orientation: widget.playerSide,
           moveCount: (_history.length + 1) ~/ 2,
         ),
-        onReview: _history.isEmpty ? null : _review,
+        onReview:
+            _history.isEmpty || !_flag(Feature.analysis) ? null : _review,
         onPlayAgain: _newGame,
       ).then((_) async {
         // After the result has been read and dismissed, never during a game

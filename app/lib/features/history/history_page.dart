@@ -2,15 +2,24 @@ import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/chess/moves.dart';
+import '../../core/config/app_config.dart';
+import '../../core/config/config_client.dart';
 import '../analysis/analysis_page.dart';
 import '../home/home_style.dart';
 import 'history.dart';
 
 /// Every game, online and offline, newest first.
 class HistoryPage extends StatefulWidget {
-  const HistoryPage({super.key, required this.client});
+  const HistoryPage({super.key, this.client, this.config});
 
-  final HistoryClient client;
+  /// The server's copy. Null when there is no account — this screen still has
+  /// the games played on this device, which is the only history somebody who
+  /// has never signed in has.
+  final HistoryClient? client;
+
+  /// Which features are on. Null means everything, which is what a test and a
+  /// config outage both look like.
+  final ConfigClient? config;
 
   @override
   State<HistoryPage> createState() => _HistoryPageState();
@@ -30,8 +39,10 @@ class _HistoryPageState extends State<HistoryPage> {
     _load();
   }
 
+  bool _flag(String name) => widget.config?.config.flag(name) ?? true;
+
   Future<void> _load() async {
-    final games = await widget.client.fetch();
+    final games = await allGames(client: widget.client);
     if (!mounted) return;
     setState(() {
       _games = games;
@@ -123,7 +134,7 @@ class _HistoryPageState extends State<HistoryPage> {
     if (_games == null) {
       return _Empty(
         title: 'Could not load your games',
-        detail: 'Your games live on the server. Pull down to try again.',
+        detail: 'Your online games live on the server. Pull down to try again.',
         onRetry: _load,
       );
     }
@@ -156,7 +167,11 @@ class _HistoryPageState extends State<HistoryPage> {
               itemCount: visible.length,
               itemBuilder: (context, i) => _GameRow(
                 game: visible[i],
-                onTap: () => _review(visible[i]),
+                // Null leaves the row as a record rather than a control, which
+                // is what it is with review switched off.
+                onTap: _flag(Feature.analysis)
+                    ? () => _review(visible[i])
+                    : null,
               ),
             ),
     );
@@ -209,10 +224,10 @@ class _Empty extends StatelessWidget {
 }
 
 class _GameRow extends StatelessWidget {
-  const _GameRow({required this.game, required this.onTap});
+  const _GameRow({required this.game, this.onTap});
 
   final HistoryEntry game;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {

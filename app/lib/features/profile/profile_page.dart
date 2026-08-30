@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/chess/moves.dart';
+import '../../core/config/app_config.dart';
+import '../../core/config/config_client.dart';
 import '../analysis/analysis_page.dart';
 import '../pieces/clay_piece.dart';
 import 'profile.dart';
@@ -26,6 +28,7 @@ class ProfilePage extends StatefulWidget {
     this.playerId,
     this.title,
     this.onOpenHistory,
+    this.config,
   });
 
   final ProfileClient client;
@@ -37,6 +40,10 @@ class ProfilePage extends StatefulWidget {
   /// Opens the full games list. Null on somebody else's profile — their game
   /// history is theirs.
   final VoidCallback? onOpenHistory;
+
+  /// Which features are on. Null means everything, which is what a test and a
+  /// config outage both look like.
+  final ConfigClient? config;
 
   @override
   State<ProfilePage> createState() => _ProfilePageState();
@@ -62,6 +69,8 @@ class _ProfilePageState extends State<ProfilePage> {
       _loading = false;
     });
   }
+
+  bool _flag(String name) => widget.config?.config.flag(name) ?? true;
 
   /// Opens the review screen for a finished game.
   ///
@@ -241,7 +250,14 @@ class _ProfilePageState extends State<ProfilePage> {
                     )
                   else
                     for (final game in p.recentGames)
-                      _GameRow(game: game, onTap: () => _review(game)),
+                      _GameRow(
+                        game: game,
+                        // Null leaves the row as a record rather than a
+                        // control, which is what it is with review off.
+                        onTap: _flag(Feature.analysis)
+                            ? () => _review(game)
+                            : null,
+                      ),
                 ],
               ),
             ),
@@ -699,9 +715,9 @@ class _Wallet extends StatelessWidget {
 }
 
 class _GameRow extends StatelessWidget {
-  const _GameRow({required this.game, required this.onTap});
+  const _GameRow({required this.game, this.onTap});
   final GameSummary game;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {

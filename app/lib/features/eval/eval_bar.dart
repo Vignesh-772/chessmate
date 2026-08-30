@@ -10,16 +10,19 @@ import 'eval.dart';
 /// flips with it, because a bar that grows away from your own pieces reads
 /// backwards.
 ///
-/// There is no number on it deliberately. The bar answers "who is better, and
-/// by roughly how much" at a glance, which is the question during a game; a
-/// figure invites reading a centipawn score as a fact about a position it is
-/// only an estimate of.
+/// During a game there is no number on it, deliberately. The bar answers "who
+/// is better, and by roughly how much" at a glance, which is the question while
+/// you are playing; a figure invites reading a centipawn score as a fact about
+/// a position it is only an estimate of. Afterwards the question changes — you
+/// are looking for how much a move cost — so the review screen turns
+/// [showScore] on and gets the figure.
 class EvalBar extends StatelessWidget {
   const EvalBar({
     super.key,
     required this.eval,
     this.orientation = Side.white,
     this.width = 10,
+    this.showScore = false,
   });
 
   /// Null before the first search returns — the bar holds at even rather than
@@ -30,6 +33,9 @@ class EvalBar extends StatelessWidget {
   final Side orientation;
 
   final double width;
+
+  /// Whether to put the score on the bar. Off during a game, on in review.
+  final bool showScore;
 
   static const _light = Color(0xFFEFEFEA);
   static const _dark = Color(0xFF2B2F2C);
@@ -47,11 +53,33 @@ class EvalBar extends StatelessWidget {
       final moves = mate.abs();
       return '$who mates in $moves ${moves == 1 ? 'move' : 'moves'}';
     }
+    // With the figure on screen, say the figure. A percentage read out beside
+    // a visible "+2.5" is two ways of saying one thing, and the one the
+    // sighted player is looking at is the number.
+    if (showScore && current.centipawns != null) {
+      final score = current.centipawns!;
+      if (score == 0) return 'Evaluation level';
+      final leader = score > 0 ? 'White' : 'Black';
+      return '$leader ahead by ${(score.abs() / 100).toStringAsFixed(1)}';
+    }
     final percent = (current.whiteProbability * 100).round();
     if (percent == 50) return 'Evaluation level';
     final leader = percent > 50 ? 'White' : 'Black';
     final share = percent > 50 ? percent : 100 - percent;
     return '$leader ahead, $share percent';
+  }
+
+  /// The figure printed on the bar, in the notation every chess screen uses.
+  String? get _score {
+    final current = eval;
+    if (!showScore || current == null) return null;
+    return switch (current.mateIn) {
+      0 => '#',
+      final mate? => 'M${mate.abs()}',
+      null when current.centipawns != null =>
+        (current.centipawns! / 100).toStringAsFixed(1),
+      null => null,
+    };
   }
 
   @override
@@ -61,11 +89,7 @@ class EvalBar extends StatelessWidget {
     final whiteAtBottom = orientation == Side.white;
     final still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
 
-    return Semantics(
-      label: _label,
-      liveRegion: true,
-      excludeSemantics: true,
-      child: SizedBox(
+    final bar = SizedBox(
         width: width,
         child: ClipRRect(
           borderRadius: BorderRadius.circular(width / 2),
@@ -92,7 +116,14 @@ class EvalBar extends StatelessWidget {
             },
           ),
         ),
-      ),
+      );
+
+    final score = _score;
+    return Semantics(
+      label: _label,
+      liveRegion: true,
+      excludeSemantics: true,
+      child: score == null ? bar : Tooltip(message: score, child: bar),
     );
   }
 }
