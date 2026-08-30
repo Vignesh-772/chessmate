@@ -15,6 +15,10 @@ sealed class ServerEvent {
           gameId: json['game_id'] as String,
           yourColour: json['your_colour'] == 'white' ? Side.white : Side.black,
           opponent: json['opponent'] as String,
+          you: PlayerProfile.fromJson(json['you'] as Map<String, dynamic>?),
+          opponentProfile: PlayerProfile.fromJson(
+            json['opponent_profile'] as Map<String, dynamic>?,
+          ),
           timeControl: json['time_control'] as String,
           whiteMs: json['white_ms'] as int,
           blackMs: json['black_ms'] as int,
@@ -47,6 +51,11 @@ sealed class ServerEvent {
           whiteMs: json['white_ms'] as int,
           blackMs: json['black_ms'] as int,
           yourColour: json['your_colour'] == 'white' ? Side.white : Side.black,
+          opponent: json['opponent'] as String?,
+          you: PlayerProfile.fromJson(json['you'] as Map<String, dynamic>?),
+          opponentProfile: PlayerProfile.fromJson(
+            json['opponent_profile'] as Map<String, dynamic>?,
+          ),
         ),
       'opponent_disconnected' => OpponentDisconnected(
           gameId: json['game_id'] as String,
@@ -68,11 +77,52 @@ sealed class ServerEvent {
   }
 }
 
+/// One player, as the game screen shows them.
+///
+/// Arrives with [MatchFound] and again with [StateResume]: a client resumed
+/// after being killed never saw the match being made, and would otherwise put
+/// two anonymous clocks either side of the board.
+class PlayerProfile {
+  const PlayerProfile({
+    required this.name,
+    required this.rating,
+    required this.provisional,
+  });
+
+  /// What the server sends when it could not read a player.
+  ///
+  /// Nobody should be unable to play because a display name did not load, so
+  /// the screen renders this rather than nothing.
+  static const unknown =
+      PlayerProfile(name: 'Player', rating: 1500, provisional: true);
+
+  factory PlayerProfile.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return unknown;
+    return PlayerProfile(
+      name: json['name'] as String? ?? unknown.name,
+      rating: json['rating'] as int? ?? unknown.rating,
+      provisional: json['provisional'] as bool? ?? true,
+    );
+  }
+
+  final String name;
+  final int rating;
+
+  /// A rating with too few games behind it. Shown with a `?` so the number
+  /// does not imply a precision it has not earned.
+  final bool provisional;
+
+  /// The rating alone. Same `?` convention as the profile screen.
+  String get ratingLabel => provisional ? '$rating?' : '$rating';
+}
+
 class MatchFound extends ServerEvent {
   const MatchFound({
     required this.gameId,
     required this.yourColour,
     required this.opponent,
+    required this.you,
+    required this.opponentProfile,
     required this.timeControl,
     required this.whiteMs,
     required this.blackMs,
@@ -80,7 +130,12 @@ class MatchFound extends ServerEvent {
   });
   final String gameId;
   final Side yourColour;
+
+  /// The opponent's id, which is what blocking and reporting act on. A display
+  /// name cannot stand in for it.
   final String opponent;
+  final PlayerProfile you;
+  final PlayerProfile opponentProfile;
   final String timeControl;
   final int whiteMs;
   final int blackMs;
@@ -195,6 +250,9 @@ class StateResume extends ServerEvent {
     required this.whiteMs,
     required this.blackMs,
     required this.yourColour,
+    required this.you,
+    required this.opponentProfile,
+    this.opponent,
   });
   final String gameId;
   final String fen;
@@ -202,6 +260,12 @@ class StateResume extends ServerEvent {
   final int whiteMs;
   final int blackMs;
   final Side yourColour;
+
+  /// Null only against a server too old to send it; the screen keeps whatever
+  /// it already had in that case.
+  final String? opponent;
+  final PlayerProfile you;
+  final PlayerProfile opponentProfile;
 }
 
 class OpponentDisconnected extends ServerEvent {

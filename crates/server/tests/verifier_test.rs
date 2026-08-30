@@ -152,3 +152,96 @@ fn a_token_with_no_name_still_verifies() {
     let identity = verifier().verify(&token).expect("should verify");
     assert!(identity.display_name.is_none());
 }
+
+// ---- key rotation ---------------------------------------------------------
+
+#[test]
+fn a_verifier_started_with_no_keys_rejects_everything_until_it_has_some() {
+    // The boot path deliberately builds the verifier with an empty key set when
+    // Google cannot be reached, rather than refusing to start. This is what
+    // that state does: rejects, and says which check failed, rather than
+    // accepting anything or panicking.
+    let verifier = OidcVerifier::google(vec![AUDIENCE.to_owned()], Jwks { keys: vec![] });
+    let token = token_with("test-key-1", valid_claims());
+
+    assert_eq!(verifier.key_count(), 0);
+    assert_eq!(
+        verifier.verify(&token),
+        Err(VerifyError::UnknownKey),
+        "with no keys there is nothing to check a signature against"
+    );
+}
+
+#[test]
+fn adopting_a_fresh_key_set_makes_a_previously_unknown_key_work() {
+    // The whole point of the refresher. Google rotates its signing keys, so a
+    // set fetched at boot starts rejecting real tokens days later; without this
+    // the only fix is a redeploy, and nothing in the logs says why.
+    let verifier = OidcVerifier::google(vec![AUDIENCE.to_owned()], Jwks { keys: vec![] });
+    let token = token_with("test-key-1", valid_claims());
+    assert_eq!(verifier.verify(&token), Err(VerifyError::UnknownKey));
+
+    verifier.adopt(jwks());
+
+    let identity = verifier
+        .verify(&token)
+        .expect("the key it was signed with is now held");
+    assert_eq!(identity.subject, "google-subject-12345");
+    assert_eq!(verifier.key_count(), 1);
+}
+
+#[test]
+fn both_spellings_of_googles_issuer_are_accepted() {
+    // Google mints id tokens with either `accounts.google.com` or
+    // `https://accounts.google.com` and which one arrives is not up to us.
+    // Accepting only the URL form rejects real tokens as WrongIssuer.
+    let verifier = OidcVerifier::google(vec![AUDIENCE.to_owned()], jwks());
+
+    for issuer in ["https://accounts.google.com", "accounts.google.com"] {
+        let token = token_with(
+            "test-key-1",
+            TestClaims {
+                iss: issuer.to_owned(),
+                ..valid_claims()
+            },
+        );
+        assert!(
+            verifier.verify(&token).is_ok(),
+            "`{issuer}` is a valid Google issuer"
+        );
+    }
+}
+
+#[test]
+fn every_configured_client_id_is_an_acceptable_audience() {
+    // Android tokens are minted for the web client id and iOS tokens for the
+    // iOS one. Listing a single audience is the misconfiguration that makes
+    // sign-in work on one platform and fail on the other.
+    let android = "web-client-id.apps.googleusercontent.com";
+    let ios = "ios-client-id.apps.googleusercontent.com";
+    let verifier = OidcVerifier::google(vec![android.to_owned(), ios.to_owned()], jwks());
+
+    for audience in [android, ios] {
+        let token = token_with(
+            "test-key-1",
+            TestClaims {
+                aud: audience.to_owned(),
+                ..valid_claims()
+            },
+        );
+        assert!(
+            verifier.verify(&token).is_ok(),
+            "`{audience}` is one of this deployment's client ids"
+        );
+    }
+
+    // And somebody else's client id still is not.
+    let other = token_with(
+        "test-key-1",
+        TestClaims {
+            aud: "someone-elses-client-id".to_owned(),
+            ..valid_claims()
+        },
+    );
+    assert_eq!(verifier.verify(&other), Err(VerifyError::WrongAudience));
+}

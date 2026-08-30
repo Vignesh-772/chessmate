@@ -46,3 +46,7 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Golden-diff artefacts written by `flutter test` when a pixel comparison
+# fails. Regenerated on every failure and meaningless afterwards.
+test/failures/

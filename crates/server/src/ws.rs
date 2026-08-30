@@ -55,17 +55,56 @@ enum Inbound {
     Ping,
 }
 
+/// One player, as the game screen shows them.
+///
+/// Sent with `MatchFound` and again with `StateResume`, because a client that
+/// resumes after being killed never saw the match being made and would
+/// otherwise put two anonymous clocks either side of the board.
+#[derive(Debug, Clone, Serialize)]
+pub struct WirePlayer {
+    name: String,
+    rating: u16,
+    /// True while the rating is still provisional under Glicko-2, so the client
+    /// can show it with a "?" rather than implying a precision it has not
+    /// earned.
+    provisional: bool,
+}
+
+impl WirePlayer {
+    /// What the client is told when the lookup failed.
+    ///
+    /// A name it can print beats a header it cannot render: nobody should be
+    /// unable to play because a display name did not load.
+    fn unknown() -> Self {
+        Self {
+            name: "Player".to_owned(),
+            rating: crate::rating::Rating::default().rating.round() as u16,
+            provisional: true,
+        }
+    }
+}
+
+/// Both sides of one game, from one player's point of view.
+pub struct Players {
+    you: WirePlayer,
+    opponent: WirePlayer,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Wire {
     MatchFound {
         game_id: Uuid,
         your_colour: &'static str,
+        /// Kept as the bare id: the client uses it to block and report, which
+        /// a display name cannot do.
         opponent: Uuid,
         time_control: String,
         white_ms: u64,
         black_ms: u64,
         tournament: Option<Uuid>,
+        you: WirePlayer,
+        opponent_profile: WirePlayer,
     },
     MoveApplied {
         game_id: Uuid,
@@ -97,6 +136,9 @@ enum Wire {
         white_ms: u64,
         black_ms: u64,
         your_colour: &'static str,
+        opponent: Uuid,
+        you: WirePlayer,
+        opponent_profile: WirePlayer,
     },
     OfferBotGame,
     OpponentDisconnected {
@@ -130,7 +172,11 @@ fn colour_name(colour: Colour) -> &'static str {
     }
 }
 
-fn to_wire(event: Event) -> Wire {
+/// Maps one hub event to its wire form.
+///
+/// `players` is `Some` only for the two messages that introduce a game; the
+/// hub cannot supply it because it is synchronous and knows nobody's name.
+fn to_wire(event: Event, players: Option<Players>) -> Wire {
     match event {
         Event::MatchFound {
             game_id,
@@ -148,6 +194,12 @@ fn to_wire(event: Event) -> Wire {
             white_ms,
             black_ms,
             tournament,
+            you: players
+                .as_ref()
+                .map_or_else(WirePlayer::unknown, |p| p.you.clone()),
+            opponent_profile: players
+                .as_ref()
+                .map_or_else(WirePlayer::unknown, |p| p.opponent.clone()),
         },
         Event::MoveApplied { game_id, applied } => Wire::MoveApplied {
             game_id,
@@ -190,6 +242,8 @@ fn to_wire(event: Event) -> Wire {
             white_ms,
             black_ms,
             your_colour,
+            opponent,
+            time_control: _,
         } => Wire::StateResume {
             game_id,
             fen,
@@ -197,6 +251,13 @@ fn to_wire(event: Event) -> Wire {
             white_ms,
             black_ms,
             your_colour: colour_name(your_colour),
+            opponent,
+            you: players
+                .as_ref()
+                .map_or_else(WirePlayer::unknown, |p| p.you.clone()),
+            opponent_profile: players
+                .as_ref()
+                .map_or_else(WirePlayer::unknown, |p| p.opponent.clone()),
         },
         Event::OfferBotGame { .. } => Wire::OfferBotGame,
         Event::OpponentDisconnected {
@@ -237,16 +298,75 @@ impl Connections {
         self.0.lock().await.contains_key(&player)
     }
 
-    pub async fn deliver(&self, outbound: Vec<Outbound>) {
+    /// Fans finished wire messages out to their recipients.
+    ///
+    /// Takes already-translated messages rather than hub events so that the
+    /// profile lookups in [`dispatch`] happen before this lock is taken: a
+    /// database round trip is not something to hold a global mutex across.
+    async fn deliver(&self, messages: Vec<(Uuid, Wire)>) {
         let connections = self.0.lock().await;
-        for message in outbound {
-            if let Some(tx) = connections.get(&message.to) {
+        for (to, message) in messages {
+            if let Some(tx) = connections.get(&to) {
                 // A closed channel means they went away between the hub
                 // deciding and us delivering, which is normal.
-                let _ = tx.send(to_wire(message.message));
+                let _ = tx.send(message);
             }
         }
     }
+}
+
+/// Looks up one player as the game screen shows them.
+///
+/// A failed lookup is not fatal. Nobody should be unable to play because a
+/// display name did not load, so [`WirePlayer::unknown`] stands in.
+async fn player_for(db: &sqlx::PgPool, id: Uuid, speed: &str) -> WirePlayer {
+    let Ok(Some(user)) = store::user(db, id).await else {
+        return WirePlayer::unknown();
+    };
+    let rating = store::rating_in(db, id, speed).await.ok();
+    WirePlayer {
+        name: user.display_name,
+        rating: rating.map_or_else(|| WirePlayer::unknown().rating, |r| r.rating.round() as u16),
+        provisional: rating.is_none_or(crate::rating::Rating::is_provisional),
+    }
+}
+
+/// Both sides of one game, from one player's point of view.
+async fn players_for(db: &sqlx::PgPool, you: Uuid, opponent: Uuid, time_control: &str) -> Players {
+    // The rating shown is the one this game is played at. A player's blitz
+    // number on a bullet game is a different figure about a different skill,
+    // and showing it next to a bullet clock would be a quiet lie.
+    let speed = crate::rating::speed(time_control);
+    Players {
+        you: player_for(db, you, speed).await,
+        opponent: player_for(db, opponent, speed).await,
+    }
+}
+
+/// Translates hub events and fans them out to their recipients.
+///
+/// The only place that turns an [`Event`] into a [`Wire`], so no caller can
+/// forget the profile lookup that `MatchFound` and `StateResume` need. The
+/// lookups happen here, before `deliver` takes the connection lock.
+pub async fn dispatch(state: &AppState, outbound: Vec<Outbound>) {
+    let mut messages = Vec::with_capacity(outbound.len());
+    for out in outbound {
+        let players = match &out.message {
+            Event::MatchFound {
+                opponent,
+                time_control,
+                ..
+            }
+            | Event::StateResume {
+                opponent,
+                time_control,
+                ..
+            } => Some(players_for(&state.db, out.to, *opponent, time_control).await),
+            _ => None,
+        };
+        messages.push((out.to, to_wire(out.message, players)));
+    }
+    state.live.connections.deliver(messages).await;
 }
 
 #[derive(Clone)]
@@ -314,7 +434,7 @@ async fn serve(socket: WebSocket, state: AppState, player: Uuid) {
     // Anything already in progress is resumed before the first client message,
     // so a reconnect redraws the board without having to ask.
     let resumed = state.live.hub.lock().await.resume(player, now_ms());
-    state.live.connections.deliver(resumed).await;
+    dispatch(&state, resumed).await;
 
     let writer = tokio::spawn(async move {
         use futures_util::SinkExt as _;
@@ -344,7 +464,7 @@ async fn serve(socket: WebSocket, state: AppState, player: Uuid) {
                 continue;
             }
             let outbound = handle(&state, player, inbound).await;
-            state.live.connections.deliver(outbound).await;
+            dispatch(&state, outbound).await;
             settle_finished(&state).await;
         }
     }
@@ -352,7 +472,7 @@ async fn serve(socket: WebSocket, state: AppState, player: Uuid) {
     writer.abort();
     state.live.connections.remove(player).await;
     let notices = state.live.hub.lock().await.disconnected(player, now_ms());
-    state.live.connections.deliver(notices).await;
+    dispatch(&state, notices).await;
     settle_finished(&state).await;
 }
 
@@ -382,7 +502,7 @@ pub fn spawn_caretaker(state: AppState) {
                 due
             };
             if !due.is_empty() {
-                state.live.connections.deliver(due).await;
+                dispatch(&state, due).await;
             }
             settle_finished(&state).await;
 
@@ -455,7 +575,7 @@ async fn run_arenas(state: &AppState) {
             // Marked as playing only once the game exists, so a failed start
             // does not strand two players out of the pairing pool.
             let _ = store::set_playing(&state.db, tournament, &[white, black], true).await;
-            state.live.connections.deliver(started).await;
+            dispatch(state, started).await;
         }
     }
 }
@@ -573,5 +693,96 @@ async fn handle(state: &AppState, player: Uuid, inbound: Inbound) -> Vec<Outboun
         Inbound::StateRequest => hub.resume(player, now),
         // Handled before dispatch; see serve().
         Inbound::Ping => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn players() -> Players {
+        Players {
+            you: WirePlayer {
+                name: "Vidit".to_owned(),
+                rating: 1842,
+                provisional: false,
+            },
+            opponent: WirePlayer {
+                name: "Nihal".to_owned(),
+                rating: 1907,
+                provisional: true,
+            },
+        }
+    }
+
+    fn match_found() -> Event {
+        Event::MatchFound {
+            game_id: Uuid::nil(),
+            your_colour: Colour::White,
+            opponent: Uuid::nil(),
+            time_control: "3+2".to_owned(),
+            white_ms: 180_000,
+            black_ms: 180_000,
+            tournament: None,
+        }
+    }
+
+    #[test]
+    fn match_found_names_both_players_for_the_game_screen() {
+        let json = serde_json::to_value(to_wire(match_found(), Some(players()))).unwrap();
+        assert_eq!(
+            json["you"]["name"], "Vidit",
+            "the client reads your own name from `you.name`; renaming this \
+             field leaves the board with an anonymous clock"
+        );
+        assert_eq!(
+            json["opponent_profile"]["rating"], 1907,
+            "the opponent's rating is read from `opponent_profile.rating`"
+        );
+        assert_eq!(
+            json["opponent_profile"]["provisional"], true,
+            "a provisional rating must say so, or the number implies a \
+             precision it has not earned"
+        );
+    }
+
+    #[test]
+    fn the_opponent_id_survives_alongside_the_profile() {
+        let json = serde_json::to_value(to_wire(match_found(), Some(players()))).unwrap();
+        assert!(
+            json["opponent"].is_string(),
+            "blocking and reporting need the id, which a display name cannot \
+             stand in for: {json}"
+        );
+    }
+
+    #[test]
+    fn a_failed_lookup_still_produces_a_playable_screen() {
+        // Nobody should be unable to play because a display name did not load.
+        let json = serde_json::to_value(to_wire(match_found(), None)).unwrap();
+        assert_eq!(json["you"]["name"], "Player");
+        assert_eq!(
+            json["you"]["provisional"], true,
+            "an unknown rating must not be presented as a settled one"
+        );
+    }
+
+    #[test]
+    fn resuming_reintroduces_the_players() {
+        // A client resumed after being killed never saw `MatchFound`, so this
+        // is the only place it can learn who it is playing.
+        let resume = Event::StateResume {
+            game_id: Uuid::nil(),
+            fen: "8/8/8/8/8/8/8/8 w - - 0 1".to_owned(),
+            history: Vec::new(),
+            white_ms: 1,
+            black_ms: 1,
+            your_colour: Colour::Black,
+            opponent: Uuid::nil(),
+            time_control: "3+2".to_owned(),
+        };
+        let json = serde_json::to_value(to_wire(resume, Some(players()))).unwrap();
+        assert_eq!(json["opponent_profile"]["name"], "Nihal");
+        assert_eq!(json["you"]["rating"], 1842);
     }
 }

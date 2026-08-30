@@ -98,6 +98,12 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
 
   VoiceController? _voice;
   String? _opponentId;
+
+  /// Both players, as the header shows them. Set from the match and again from
+  /// a resume, so a client that comes back after being killed still knows who
+  /// is sitting opposite it.
+  PlayerProfile _you = PlayerProfile.unknown;
+  PlayerProfile _opponent = PlayerProfile.unknown;
   late final _moderation = ModerationClient(
     baseUrl: widget.apiBaseUrl,
     accessToken: widget.accessToken,
@@ -196,6 +202,8 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
       _finished = null;
       _notice = null;
       _ratingChange = null;
+      _you = match.you;
+      _opponent = match.opponentProfile;
       _setClocks(match.whiteMs, match.blackMs);
     });
   }
@@ -238,7 +246,7 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
             _ => 'Draw',
           },
           detail: event.describe(_colour),
-          opponent: 'your opponent',
+          opponent: _opponent.name,
           finalPosition: _position,
           orientation: _colour,
           moveCount: (_sanHistory.length + 1) ~/ 2,
@@ -410,6 +418,9 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
         setState(() {
           _gameId = event.gameId;
           _colour = event.yourColour;
+          _you = event.you;
+          _opponent = event.opponentProfile;
+          _opponentId = event.opponent ?? _opponentId;
           _position = Chess.fromSetup(Setup.parseFen(event.fen));
           // A resume hands back UCI, so SAN and the per-ply positions are
           // rebuilt from it rather than guessed at.
@@ -589,7 +600,8 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
                 )
               else ...[
                 _ClockRow(
-                  label: 'Opponent',
+                  name: _opponent.name,
+                  rating: _opponent.ratingLabel,
                   time: _formatClock(
                     _displayed(_colour == Side.white ? Side.black : Side.white),
                   ),
@@ -621,7 +633,8 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
                   ),
                 ),
                 _ClockRow(
-                  label: 'You',
+                  name: _you.name,
+                  rating: _you.ratingLabel,
                   time: _formatClock(_displayed(_colour)),
                   active: yourTurn,
                 ),
@@ -675,12 +688,16 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
 
 class _ClockRow extends StatelessWidget {
   const _ClockRow({
-    required this.label,
+    required this.name,
+    required this.rating,
     required this.time,
     required this.active,
   });
 
-  final String label;
+  final String name;
+
+  /// Already carries the provisional `?`; see [PlayerProfile.ratingLabel].
+  final String rating;
   final String time;
   final bool active;
 
@@ -691,7 +708,33 @@ class _ClockRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
       child: Row(
         children: [
-          Expanded(child: Text(label, style: theme.textTheme.bodyMedium)),
+          Expanded(
+            child: Row(
+              children: [
+                // The name yields first: a long one must not push the rating
+                // off the row, because the rating is the part that is read at
+                // a glance.
+                Flexible(
+                  child: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  rating,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             decoration: BoxDecoration(

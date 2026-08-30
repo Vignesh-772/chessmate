@@ -92,6 +92,22 @@ make something feel faster — render optimistically and reconcile instead.
   can judge shape and colour but never type — a wordmark cannot be reviewed
   this way without loading a real font into the test.
 
+- **A Google id token's audience is the *web* client id on Android**, and the
+  *iOS* client id on iOS. So `GOOGLE_CLIENT_IDS` is a list, and configuring one
+  entry makes sign-in work on one platform and fail on the other with
+  `WrongAudience` — a failure that names neither the audience nor the platform.
+  The app passes the web id as `serverClientId`; without it the SDK
+  authenticates happily and simply returns no token.
+- **Play re-signs the app, so its signing key needs its own SHA-1 registered.**
+  The release workflow uploads an `.aab` and Play App Signing swaps the upload
+  key for Google's own. Registering only the upload key gives you sign-in that
+  works in debug, works in CI artifacts, and fails for every person who installs
+  from the store. See `docs/google-sign-in.md`.
+- **Google rotates its signing keys.** `OidcVerifier` holds them behind a lock
+  and `refresh_forever` refetches hourly. A set fetched once at boot works for
+  days and then rejects every real token as `UnknownKey`, with no deploy in
+  between and nothing in the logs pointing at rotation.
+
 - **Puzzle solutions are generated, never hand-written** (`tool/generate_puzzles.dart`),
   and a position is rejected unless one move is clearly best. Same rule as the
   conformance corpus: author the inputs, generate the expectations.

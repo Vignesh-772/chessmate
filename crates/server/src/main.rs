@@ -8,9 +8,56 @@ use std::time::Duration;
 
 use server::api::{AppState, Verifiers, router};
 use server::auth::jwt::Jwt;
-use server::auth::verifier::DeviceVerifier;
+use server::auth::verifier::{self, DeviceVerifier, GOOGLE_JWKS_URL, Jwks, OidcVerifier};
 use server::store;
 use tower_http::trace::TraceLayer;
+
+/// Builds the Google verifier, if this deployment has been given client ids.
+///
+/// `GOOGLE_CLIENT_IDS` is a comma-separated list of every OAuth client id that
+/// may appear in a token's `aud`, and it is a list because Android and iOS mint
+/// tokens for different ones: Android for the **web** client id the app passes
+/// as `serverClientId`, iOS for the **iOS** client id. Configuring only one is
+/// what makes sign-in work on one platform and fail on the other.
+///
+/// A failure to fetch the keys is not a failure to boot. The verifier is built
+/// with an empty key set and the refresher fills it in on its next pass —
+/// exactly like the lazy database pool above, and for the same reason: "the
+/// server is up" and "Google is reachable" are separate questions, and a server
+/// that refuses to start over the second one takes offline play down with it.
+async fn google_verifier() -> Option<Arc<OidcVerifier>> {
+    let audiences: Vec<String> = std::env::var("GOOGLE_CLIENT_IDS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
+        .collect();
+
+    if audiences.is_empty() {
+        tracing::warn!("GOOGLE_CLIENT_IDS not set — Google sign-in is disabled");
+        return None;
+    }
+
+    let keys = match verifier::fetch_jwks(&reqwest::Client::new(), GOOGLE_JWKS_URL).await {
+        Ok(keys) => {
+            tracing::info!(
+                count = keys.keys.len(),
+                audiences = audiences.len(),
+                "Google sign-in enabled"
+            );
+            keys
+        }
+        Err(e) => {
+            tracing::error!(
+                %e,
+                "could not fetch Google's signing keys at boot; sign-in will fail until the next refresh"
+            );
+            Jwks { keys: Vec::new() }
+        }
+    };
+
+    Some(Arc::new(OidcVerifier::google(audiences, keys)))
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -73,6 +120,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Chosen by CONFIG_SOURCE: the database, or Firebase Remote Config.
     let config_service = server::config_source::from_env(db.clone());
 
+    let google = google_verifier().await;
+
+    // Signing keys rotate. Fetching them once at boot works for days and then
+    // silently stops working, which is the worst shape a failure can have.
+    if let Some(verifier) = google.clone() {
+        tokio::spawn(verifier::refresh_forever(
+            verifier,
+            GOOGLE_JWKS_URL.to_owned(),
+            Duration::from_secs(60 * 60),
+        ));
+    }
+
     let state = AppState {
         db,
         cache: redis::Client::open(valkey_url)?,
@@ -80,7 +139,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Google and Apple need real credentials; a development instance runs
         // without them and serves guests only.
         verifiers: Arc::new(Verifiers {
-            google: None,
+            google,
             apple: None,
             device: DeviceVerifier,
         }),

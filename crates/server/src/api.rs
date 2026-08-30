@@ -21,8 +21,10 @@ use crate::store::{self, RefreshOutcome, StoreError};
 /// credentials at all and still serve guests — the alternative is a server
 /// nobody can start without secrets they do not have yet.
 pub struct Verifiers {
-    pub google: Option<OidcVerifier>,
-    pub apple: Option<OidcVerifier>,
+    /// Behind an `Arc` so the background task that refreshes the issuer's
+    /// signing keys can hold the same verifier this one reads through.
+    pub google: Option<std::sync::Arc<OidcVerifier>>,
+    pub apple: Option<std::sync::Arc<OidcVerifier>>,
     pub device: DeviceVerifier,
 }
 
@@ -1048,7 +1050,7 @@ async fn join_room(
         // room produced it is not a reason to refuse it.
         let _ = store::room_started(&state.db, room.id, game_id).await;
     }
-    state.live.connections.deliver(started).await;
+    crate::ws::dispatch(&state, started).await;
 
     Ok(Json(RoomView::from(room, true)))
 }
@@ -1094,7 +1096,7 @@ async fn release_stalled_game(state: &AppState, player: Uuid) {
         }
     }
     if !freed.is_empty() {
-        state.live.connections.deliver(freed).await;
+        crate::ws::dispatch(state, freed).await;
     }
 }
 

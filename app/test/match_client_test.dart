@@ -86,6 +86,75 @@ void main() {
       expect(event.timeControl, '3+2');
     });
 
+    test('a match names both players and their ratings', () {
+      // The screen puts these either side of the board, so a rename on the
+      // server would leave two anonymous clocks rather than an error.
+      final event = ServerEvent.parse({
+        't': 'match_found',
+        'game_id': 'g1',
+        'your_colour': 'white',
+        'opponent': 'p2',
+        'time_control': '3+2',
+        'white_ms': 180000,
+        'black_ms': 180000,
+        'you': {'name': 'Vidit', 'rating': 1842, 'provisional': false},
+        'opponent_profile': {
+          'name': 'Nihal',
+          'rating': 1907,
+          'provisional': true,
+        },
+      }) as MatchFound;
+      expect(event.you.name, 'Vidit');
+      expect(event.you.ratingLabel, '1842');
+      expect(event.opponentProfile.name, 'Nihal');
+      expect(
+        event.opponentProfile.ratingLabel,
+        '1907?',
+        reason: 'a provisional rating must carry its "?" or the number '
+            'implies a precision it has not earned',
+      );
+    });
+
+    test('a match without profiles is still playable', () {
+      // An older server, or one whose lookup failed. Nobody should be unable
+      // to play because a display name did not load.
+      final event = ServerEvent.parse({
+        't': 'match_found',
+        'game_id': 'g1',
+        'your_colour': 'white',
+        'opponent': 'p2',
+        'time_control': '3+2',
+        'white_ms': 180000,
+        'black_ms': 180000,
+      }) as MatchFound;
+      expect(event.opponentProfile.name, 'Player');
+      expect(event.opponentProfile.provisional, isTrue);
+    });
+
+    test('resuming reintroduces the players', () {
+      // A client resumed after being killed never saw match_found, so this is
+      // the only place it can learn who it is playing.
+      final event = ServerEvent.parse({
+        't': 'state_resume',
+        'game_id': 'g1',
+        'fen': '8/8/8/8/8/8/8/8 w - - 0 1',
+        'history': <String>[],
+        'white_ms': 1000,
+        'black_ms': 1000,
+        'your_colour': 'black',
+        'opponent': 'p2',
+        'you': {'name': 'Vidit', 'rating': 1842, 'provisional': false},
+        'opponent_profile': {
+          'name': 'Nihal',
+          'rating': 1907,
+          'provisional': false,
+        },
+      }) as StateResume;
+      expect(event.opponentProfile.name, 'Nihal');
+      expect(event.you.ratingLabel, '1842');
+      expect(event.opponent, 'p2', reason: 'blocking and reporting need the id');
+    });
+
     test('an unknown message is ignored rather than fatal', () {
       // The server may be newer than we are. Disconnecting on an unfamiliar
       // message would turn every deploy into an outage.
