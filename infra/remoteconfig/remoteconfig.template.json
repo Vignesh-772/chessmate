@@ -1,0 +1,37 @@
+{
+  "parameters": {
+    "eval_bar_enabled": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "The evaluation bar in online games. A flag rather than a build: shipped in an update it reaches players at different times, leaving one side of a game with it and the other without. This turns it on or off for everyone at once."
+    },
+    "arenas_enabled": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Timed arenas. Off hides the entry point rather than failing at it."
+    },
+    "rooms_enabled": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Private rooms joined by code or QR."
+    },
+    "tutorial_prompt": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Whether a new player is nudged towards the tutorial."
+    }
+  },
+  "parameterGroups": {},
+  "conditions": [],
+  "version": {
+    "description": "Initial flags: eval bar, arenas, rooms, tutorial prompt."
+  }
+}
