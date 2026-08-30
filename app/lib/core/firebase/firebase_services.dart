@@ -94,6 +94,11 @@ class FirebaseServices {
         'tutorial_prompt': true,
         'arenas_enabled': true,
         'rooms_enabled': true,
+        // The evaluation bar in online games. A flag rather than a build
+        // because a bar that arrives with an app update reaches players at
+        // different times, and for a while some would see it and their
+        // opponents would not — which is the only way this feature is unfair.
+        'eval_bar_enabled': true,
       });
       await config.fetchAndActivate();
       _remoteConfig = config;
