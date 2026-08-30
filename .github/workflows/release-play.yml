@@ -19,6 +19,13 @@ on:
         description: Track to upload to (API name, e.g. internal / alpha / beta)
         type: string
         default: internal
+      upload_only:
+        description: >-
+          Upload the bundle to Play without putting it on any track. The
+          artifact is in the Console to promote later; no release is made and no
+          tester is sent anything. `track` is ignored.
+        type: boolean
+        default: false
       dry_run:
         description: List and probe tracks, then stop without building or uploading
         type: boolean
@@ -81,6 +88,7 @@ jobs:
           SA_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           WANT_TRACK: ${{ inputs.track || 'internal' }}
           DRY_RUN: ${{ inputs.dry_run }}
+          UPLOAD_ONLY: ${{ inputs.upload_only }}
         run: |
           set -euo pipefail
           python3 -m pip install --quiet --disable-pip-version-check cryptography
@@ -243,7 +251,25 @@ jobs:
               ;;
           esac
 
+      # Two ways out, and they are genuinely different. Upload-only commits an
+      # edit that added a bundle and nothing else: the artifact is in Play, no
+      # release exists, no track moved. A draft release, by contrast, is still a
+      # release sitting on a track.
+      - name: Upload to Play, on no track
+        if: ${{ inputs.upload_only }}
+        env:
+          SA_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --disable-pip-version-check cryptography
+          printf '%s' "$SA_JSON" > "$RUNNER_TEMP/play-sa.json"
+          python3 tool/play_upload.py \
+            "$RUNNER_TEMP/play-sa.json" \
+            "$PACKAGE_NAME" \
+            app/build/app/outputs/bundle/release/app-release.aab
+
       - name: Upload to Play
+        if: ${{ !inputs.upload_only }}
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
