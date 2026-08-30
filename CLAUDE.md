@@ -77,6 +77,21 @@ make something feel faster — render optimistically and reconcile instead.
   board" followed by 128 piece characters. Any glyph, icon or spacer that a
   screen reader should not read needs the same treatment.
 
+- **The app icon is the board's king.** `kingPiece()` in `clay_piece.dart` is
+  one path shared by the piece and the mark (ADR 0010), so restyling the king
+  restyles the icon. Do not redraw a second king for branding. The king is
+  there for the name — ChessMate is checkmate — and it costs real geometry: it
+  fills 61% of a square icon's width where a knight's head fills 92%. ADR 0010
+  records the trade and what would reverse it.
+- **Android 13 themed icons tint the adaptive foreground flat.** Any mark whose
+  parts are told apart by colour rather than shape fuses into a blob there and
+  nowhere else. The candidate sheet's monochrome row is that check; the
+  monogram this replaced passed every other row.
+- **`flutter_test` draws text in a placeholder font.** Every glyph is a solid
+  rectangle, which is why labels in the golden sheets are white bars. Goldens
+  can judge shape and colour but never type — a wordmark cannot be reviewed
+  this way without loading a real font into the test.
+
 - **Puzzle solutions are generated, never hand-written** (`tool/generate_puzzles.dart`),
   and a position is rejected unless one move is clearly best. Same rule as the
   conformance corpus: author the inputs, generate the expectations.
