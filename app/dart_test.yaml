@@ -1,11 +1,22 @@
 tags:
-  # Golden tests render real pixels, so they are sensitive to the Flutter
-  # version and the host's font stack. They are the only way to actually look
-  # at the piece art, which is why they exist -- but they are excluded from CI
-  # by tag so a Flutter upgrade cannot fail the build over antialiasing.
+  # Both tags below mark files that render real pixels through
+  # `matchesGoldenFile`, which is sensitive to the Flutter version and the
+  # host's font stack. Neither may run in CI: the images are baselined on a
+  # developer's machine and the runner is Linux, where the same art rasterises
+  # a fraction of a percent differently and fails on a diff nobody caused.
   #
-  #   flutter test                      # everything, including goldens
-  #   flutter test --exclude-tags golden
-  #   flutter test --update-goldens     # after deliberately changing the art
+  # There are no longer any golden *tests* — the icon, piece and board sheets
+  # were removed. What is left uses the mechanism to WRITE assets, not to
+  # assert about them, so both tags are excluded together:
+  #
+  #   flutter test --exclude-tags "golden || export"   # what CI runs
+  #   flutter test                                     # everything, locally
   golden:
-    description: Renders pixels; re-baseline with --update-goldens.
+    description: >-
+      Exports the launcher icon. Rewrite with
+      `flutter test test/app_icon_export_test.dart --update-goldens`;
+      app/flutter_launcher_icons.yaml documents the rest of that procedure.
+  export:
+    description: >-
+      Exports the Play store listing assets. Rewrite with
+      `flutter test test/store_export_test.dart --update-goldens --tags export`.

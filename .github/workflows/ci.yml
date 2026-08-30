@@ -62,13 +62,14 @@ jobs:
       # Includes the conformance suite, which reads ../conformance/corpus.json
       # and holds dartchess to the same rules the server enforces.
       #
-      # Goldens are excluded, which is what `app/dart_test.yaml` says the tag is
-      # for: they are rasterised pixels, and the runner is Linux where they were
-      # authored on macOS. The diffs that produces are real but meaningless —
-      # 0.00% to 0.28%, two pixels to three thousand, on art nobody touched. Run
-      # them where they were baselined (`flutter test` with no flag) and
-      # re-baseline deliberately with `--update-goldens`.
-      - run: flutter test --exclude-tags golden
+      # Both pixel-rendering tags are excluded. They are asset exporters, not
+      # assertions: the launcher icon and the store listing are written by
+      # `matchesGoldenFile` rather than drawn by hand, so the images are
+      # baselined on a developer's machine and rasterise a fraction of a percent
+      # differently on this Linux runner. `export` has to be named explicitly —
+      # a tag does not exclude itself, and store_export_test.dart ran here
+      # unnoticed until it was committed.
+      - run: flutter test --exclude-tags "golden || export"
         working-directory: app
 
   licences:
