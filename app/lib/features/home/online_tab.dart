@@ -73,7 +73,6 @@ class _OnlineTabState extends State<OnlineTab> {
       const ['1+0', '3+2', '5+0', '10+0'];
 
   String get _api => widget.apiBaseUrl;
-  String get _ws => _api.replaceFirst('http', 'ws');
 
   @override
   void initState() {
@@ -102,7 +101,15 @@ class _OnlineTabState extends State<OnlineTab> {
   void _connect() {
     final token = widget.auth.accessToken;
     if (token == null || _client != null) return;
-    final client = MatchClient(baseUrl: _ws, accessToken: token);
+    // Build and platform are passed rather than left to default: they are what
+    // the server's version gate reads, and the config client is where the rest
+    // of the app already gets them from.
+    final client = MatchClient(
+      baseUrl: _api,
+      accessToken: token,
+      buildNumber: widget.config?.buildNumber,
+      platform: widget.config?.platform.name,
+    );
     _events = client.events.listen(_onEvent);
     client.open();
     setState(() => _client = client);
