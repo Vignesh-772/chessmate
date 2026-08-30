@@ -14,6 +14,10 @@ import '../result/result_card.dart';
 import '../result/result_sheet.dart';
 import '../board/chess_board.dart';
 import '../board/game_stage.dart';
+import '../engine/isolate_engine.dart';
+import '../eval/eval_bar.dart';
+import '../eval/eval_controller.dart';
+import '../../core/firebase/firebase_services.dart';
 import '../voice/moderation_client.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_controller.dart';
@@ -99,9 +103,50 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
     accessToken: widget.accessToken,
   );
 
+  /// Deliberately its own engine, never the one playing the game: Stockfish is
+  /// one per process (ADR 0007), and sharing it would make a move wait on the
+  /// bar. Off entirely unless both the player and the server say so.
+  EvalController? _eval;
+
+  /// Whether the bar is drawn at all.
+  ///
+  /// The server flag is the half that matters. Shipping this in an app update
+  /// alone would give it to players as they updated, and for a while one side
+  /// of a game would have it and the other would not — which is the only
+  /// arrangement in which it is unfair. The flag turns it on for everyone at
+  /// once.
+  bool get _showEval =>
+      Settings.instance.evalBar &&
+      FirebaseServices.instance.flag('eval_bar_enabled');
+
+  /// The position the bar was last asked about, so it is asked once per
+  /// position rather than once per frame.
+  String? _evaluatedFen;
+
+  /// Points the bar at whatever the board is showing.
+  ///
+  /// Driven from build rather than from each of the places the position
+  /// changes — a move arriving, a move sent, the timeline being scrubbed — so
+  /// that a path added later cannot forget to call it. The work is deferred to
+  /// after the frame because a decided position answers immediately, and
+  /// notifying a listener during build is an error.
+  void _syncEval() {
+    final controller = _eval;
+    if (controller == null) return;
+    final position = _shownPosition;
+    if (position.fen == _evaluatedFen) return;
+    _evaluatedFen = position.fen;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) controller.evaluate(position);
+    });
+  }
+
   @override
   void initState() {
     super.initState();
+    if (_showEval) {
+      _eval = EvalController(engine: IsolateEngine());
+    }
     _events = widget.client.events.listen(_onEvent);
     widget.client.addListener(_onConnectionChanged);
     widget.client.open();
@@ -267,6 +312,7 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
 
   @override
   void dispose() {
+    _eval?.dispose();
     _voice?.dispose();
     _tick?.cancel();
     _celebration?.cancel();
@@ -480,6 +526,7 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
 
   @override
   Widget build(BuildContext context) {
+    _syncEval();
     final theme = Theme.of(context);
     final waiting = _gameId == null;
     final yourTurn = !waiting && _finished == null && _position.turn == _colour;
@@ -553,6 +600,15 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
                     sans: _sanHistory,
                     previewPly: _previewPly,
                     onSeek: (ply) => setState(() => _previewPly = ply),
+                    evalBar: _eval == null
+                        ? null
+                        : ListenableBuilder(
+                            listenable: _eval!,
+                            builder: (context, _) => EvalBar(
+                              eval: _eval!.eval,
+                              orientation: _colour,
+                            ),
+                          ),
                     board: ChessBoard(
                       position: _shownPosition,
                       orientation: _colour,

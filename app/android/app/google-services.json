@@ -12,7 +12,12 @@
           "package_name": "in.vickapp.chessmate"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "336206871995-ah9evp0k744pgrke15fvseg74275astl.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyAGmE47PqCHFPNmyWwtb1kF3mEw_k6s23I"
@@ -20,7 +25,19 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "336206871995-ah9evp0k744pgrke15fvseg74275astl.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "336206871995-6fr5j8n9trj4mnqovnlc2e10gunvibf5.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "in.vickapp.chessmate"
+              }
+            }
+          ]
         }
       }
     }

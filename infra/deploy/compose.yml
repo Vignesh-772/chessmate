@@ -49,6 +49,12 @@ services:
       LIVEKIT_URL: ${LIVEKIT_URL}
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      # Every OAuth client id a Google token may be minted for. Android mints
+      # for the WEB client, iOS for the iOS one, so both belong here — one alone
+      # makes sign-in work on a platform and fail on the other with
+      # WrongAudience, and nothing in that failure names the audience. Unset,
+      # the server says so on boot and answers unknown_provider for google.
+      GOOGLE_CLIENT_IDS: ${GOOGLE_CLIENT_IDS:-}
       # Enables PUT /v1/app-config. Absent means the endpoint does not exist,
       # which is the right default: an unset secret must never mean "no check".
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}

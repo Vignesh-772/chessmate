@@ -20,6 +20,7 @@ class Settings extends ChangeNotifier {
   static const _levelKey = 'default_level';
   static const _hapticsKey = 'haptics_enabled';
   static const _pieceStyleKey = 'piece_style';
+  static const _evalBarKey = 'eval_bar_enabled';
 
   SharedPreferences? _prefs;
 
@@ -29,6 +30,7 @@ class Settings extends ChangeNotifier {
   int _defaultLevel = 3;
   bool _haptics = true;
   String _pieceSetId = PieceSets.fallback.id;
+  bool _evalBar = true;
 
   BoardPalette get palette => BoardPalette.byName(_paletteName);
   bool get sound => _sound;
@@ -41,6 +43,14 @@ class Settings extends ChangeNotifier {
   /// Separate from sound on purpose: a phone on silent in a meeting should
   /// still be able to tell you that you took a piece.
   bool get haptics => _haptics;
+
+  /// Whether the evaluation bar is drawn beside the board.
+  ///
+  /// On by default, and this switch only turns it off for the person who
+  /// touched it. Whether it exists at all in online games is a server flag —
+  /// see `eval_bar_enabled` — because half the players having it and half not
+  /// is the one arrangement that would be unfair.
+  bool get evalBar => _evalBar;
 
   /// Which set the pieces are drawn from.
   ///
@@ -63,6 +73,7 @@ class Settings extends ChangeNotifier {
       _defaultLevel = (prefs.getInt(_levelKey) ?? _defaultLevel).clamp(1, 8);
       _haptics = prefs.getBool(_hapticsKey) ?? _haptics;
       _pieceSetId = prefs.getString(_pieceStyleKey) ?? _pieceSetId;
+      _evalBar = prefs.getBool(_evalBarKey) ?? _evalBar;
     } on Object {
       // Keep the defaults.
     }
@@ -99,6 +110,12 @@ class Settings extends ChangeNotifier {
     _haptics = value;
     notifyListeners();
     await _prefs?.setBool(_hapticsKey, value);
+  }
+
+  Future<void> setEvalBar(bool value) async {
+    _evalBar = value;
+    notifyListeners();
+    await _prefs?.setBool(_evalBarKey, value);
   }
 
   Future<void> setPieceSet(PieceSet value) async {

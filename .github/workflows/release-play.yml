@@ -57,6 +57,14 @@ env:
   # missing flag, which is why it is set once here for every build step below
   # and checked in the artifact afterwards.
   CHESSMATE_API: ${{ vars.CHESSMATE_API || 'https://api.chessmate.vickyapp.in' }}
+  # Google sign-in. An id token is minted FOR a client id, and which one depends
+  # on the platform: Android mints for the WEB client, iOS for the iOS client.
+  # Without the define `isConfigured` is false and the button reports
+  # "misconfigured" rather than opening a chooser that could not have worked.
+  # Not secrets — an OAuth client id is a public identifier, and a `vars.` entry
+  # keeps it visible what a build was configured with. See docs/google-sign-in.md.
+  CHESSMATE_GOOGLE_SERVER_CLIENT_ID: ${{ vars.CHESSMATE_GOOGLE_SERVER_CLIENT_ID }}
+  CHESSMATE_GOOGLE_IOS_CLIENT_ID: ${{ vars.CHESSMATE_GOOGLE_IOS_CLIENT_ID }}
 
 jobs:
   # Split out from the build so that dry_run and a bad track name both stop
@@ -196,6 +204,8 @@ jobs:
         run: |
           flutter build appbundle --release \
             --dart-define=CHESSMATE_API="$CHESSMATE_API" \
+            --dart-define=CHESSMATE_GOOGLE_SERVER_CLIENT_ID="$CHESSMATE_GOOGLE_SERVER_CLIENT_ID" \
+            --dart-define=CHESSMATE_GOOGLE_IOS_CLIENT_ID="$CHESSMATE_GOOGLE_IOS_CLIENT_ID" \
             --dart-define=CHESSMATE_BUILD=${{ steps.version.outputs.code }} \
             --build-name=${{ steps.version.outputs.name }} \
             --build-number=${{ steps.version.outputs.code }}
@@ -248,6 +258,8 @@ jobs:
         run: |
           flutter build apk --release \
             --dart-define=CHESSMATE_API="$CHESSMATE_API" \
+            --dart-define=CHESSMATE_GOOGLE_SERVER_CLIENT_ID="$CHESSMATE_GOOGLE_SERVER_CLIENT_ID" \
+            --dart-define=CHESSMATE_GOOGLE_IOS_CLIENT_ID="$CHESSMATE_GOOGLE_IOS_CLIENT_ID" \
             --dart-define=CHESSMATE_BUILD=${{ steps.version.outputs.code }} \
             --build-name=${{ steps.version.outputs.name }} \
             --build-number=${{ steps.version.outputs.code }}

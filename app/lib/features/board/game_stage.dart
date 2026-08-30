@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 /// The board, with the game's moves as a strip beneath it.
@@ -19,10 +21,23 @@ class GameStage extends StatelessWidget {
     required this.sans,
     required this.previewPly,
     required this.onSeek,
+    this.evalBar,
   });
 
   /// The configured board. The stage does not know about chess.
   final Widget board;
+
+  /// Drawn down the left of the board, the same height as it. Null leaves the
+  /// board exactly where it was, so a screen that does not want one pays
+  /// nothing for the option.
+  final Widget? evalBar;
+
+  /// The lane the bar occupies, and the gap between it and the board. Fixed
+  /// rather than measured so the board is the same size whether or not the bar
+  /// is drawn — a board that resizes when you toggle a setting is worse than
+  /// either layout.
+  static const barWidth = 10.0;
+  static const _gap = 8.0;
 
   /// Moves in SAN, in order.
   final List<String> sans;
@@ -40,8 +55,31 @@ class GameStage extends StatelessWidget {
         Expanded(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Center(
-              child: AspectRatio(aspectRatio: 1, child: board),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                // The board is square, so its side is whichever of the two
+                // dimensions runs out first once the bar's lane is taken off.
+                final lane = evalBar == null ? 0.0 : barWidth + _gap;
+                final side = math.min(
+                  constraints.maxWidth - lane,
+                  constraints.maxHeight,
+                );
+                return Center(
+                  child: SizedBox(
+                    height: side,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (evalBar case final bar?) ...[
+                          SizedBox(width: barWidth, height: side, child: bar),
+                          const SizedBox(width: _gap),
+                        ],
+                        SizedBox(width: side, height: side, child: board),
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
           ),
         ),

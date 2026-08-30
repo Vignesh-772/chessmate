@@ -22,6 +22,9 @@ import '../board/game_stage.dart';
 import '../engine/difficulty.dart';
 import '../engine/engine_adapter.dart';
 import '../engine/engine_provider.dart';
+import '../engine/isolate_engine.dart';
+import '../eval/eval_bar.dart';
+import '../eval/eval_controller.dart';
 import 'pgn_export.dart';
 
 class PlayComputerPage extends StatefulWidget {
@@ -172,6 +175,11 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
   @override
   void initState() {
     super.initState();
+    // Offline the opponent is a machine already, so there is no fairness
+    // question here — only whether the player wants it.
+    if (Settings.instance.evalBar) {
+      _eval = EvalController(engine: IsolateEngine());
+    }
     final control = widget.timeControl;
     if (control != null) {
       _clock = GameClock.parse(control, startedAt: widget.now());
@@ -193,8 +201,31 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
     if (!_playerToMove) _letComputerMove();
   }
 
+  /// Its own engine, never `_engine`: that one is choosing the opponent's move,
+  /// and at the top levels it is Stockfish, which is one per process (ADR
+  /// 0007). Sharing it would make the opponent wait on the bar.
+  EvalController? _eval;
+
+  /// The position the bar was last asked about.
+  String? _evaluatedFen;
+
+  /// Points the bar at whatever the board is showing. Driven from build so a
+  /// path added later cannot forget it; deferred past the frame because a
+  /// decided position answers at once, and notifying during build is an error.
+  void _syncEval() {
+    final controller = _eval;
+    if (controller == null) return;
+    final position = _shownPosition;
+    if (position.fen == _evaluatedFen) return;
+    _evaluatedFen = position.fen;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) controller.evaluate(position);
+    });
+  }
+
   @override
   void dispose() {
+    _eval?.dispose();
     _tick?.cancel();
     _celebration?.cancel();
     _engine.dispose();
@@ -523,6 +554,7 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
 
   @override
   Widget build(BuildContext context) {
+    _syncEval();
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
@@ -593,6 +625,15 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
                 sans: [for (final ply in _history) ply.san],
                 previewPly: _previewPly,
                 onSeek: _seek,
+                evalBar: _eval == null
+                    ? null
+                    : ListenableBuilder(
+                        listenable: _eval!,
+                        builder: (context, _) => EvalBar(
+                          eval: _eval!.eval,
+                          orientation: widget.playerSide,
+                        ),
+                      ),
                 board: ChessBoard(
                   position: _shownPosition,
                   orientation: widget.playerSide,

@@ -105,6 +105,12 @@ class SettingsPage extends StatelessWidget {
               ),
             ),
             SwitchListTile(
+              value: settings.evalBar,
+              onChanged: settings.setEvalBar,
+              title: const Text('Evaluation bar'),
+              subtitle: const Text('A bar beside the board showing who is ahead'),
+            ),
+            SwitchListTile(
               value: settings.threatsByDefault,
               onChanged: settings.setThreatsByDefault,
               title: const Text('Show threats by default'),
