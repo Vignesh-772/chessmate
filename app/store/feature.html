@@ -1,0 +1,51 @@
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght,SOFT,WONK@9..144,300..900,0..100,0..1&family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{width:1024px;height:500px;overflow:hidden}
+  .fg{
+    position:relative;width:1024px;height:500px;
+    background:
+      radial-gradient(120% 140% at 8% 0%, #16291F 0%, #10201A 42%, #0A1712 100%);
+    font-family:"Instrument Sans",system-ui,sans-serif;
+    overflow:hidden;
+  }
+  /* No frame. The coordinate rail below is already the board cue, and a box
+     that fitted a knight's head bisects a king's crown. The king stands on
+     the rail instead. */
+  .king{
+    position:absolute; right:104px; bottom:8px; width:392px;
+    filter:drop-shadow(0 22px 34px rgba(0,0,0,.6));
+  }
+  .copy{position:absolute;left:74px;top:150px;width:520px}
+  .name{
+    font-family:"Fraunces",Georgia,serif;
+    font-variation-settings:"SOFT" 40,"WONK" 1,"opsz" 144;
+    font-weight:900; font-size:82px; line-height:.94; letter-spacing:-.025em;
+    color:#F2C14E;
+  }
+  .rule{width:64px;height:3px;background:#C9A227;margin:22px 0 20px;border-radius:2px}
+  .line{
+    font-size:25px; line-height:1.32; font-weight:500; color:#E8EBE3;
+    letter-spacing:-.005em; max-width:19ch;
+  }
+  .rail{
+    position:absolute;left:74px;right:74px;bottom:30px;
+    display:flex;justify-content:space-between;align-items:center;
+    font-family:"JetBrains Mono",monospace;font-size:13px;
+    color:#C9A227;opacity:.6;
+  }
+  .rail::before{
+    content:"";position:absolute;left:0;right:0;bottom:26px;height:1px;
+    background:linear-gradient(90deg,rgba(201,162,39,.45),rgba(201,162,39,.05));
+  }
+</style>
+<div class="fg">
+  <img class="king" src="king-brass.png" alt="">
+  <div class="copy">
+    <div class="name">ChessMate</div>
+    <div class="rule"></div>
+    <div class="line">A real engine offline.<br>Real people online.</div>
+  </div>
+  <div class="rail"><span>a</span><span>b</span><span>c</span><span>d</span><span>e</span><span>f</span><span>g</span><span>h</span></div>
+</div>

@@ -3,9 +3,11 @@
 #   cp test/goldens/launcher_icon.png assets/branding/icon.png
 #   cp test/goldens/launcher_foreground.png assets/branding/icon_foreground.png
 #   dart run flutter_launcher_icons
+#   flutter test test/store_export_test.dart --update-goldens --tags export
 #
-# The sources are drawn by the same code that draws the board, so the icon
-# cannot drift from the app it opens.
+# The mark IS the board's king -- one shared path, `kingPiece()` (ADR 0010)
+# -- so the icon cannot drift from the app it opens. The last line keeps the
+# store listing from drifting from the launcher.
 flutter_launcher_icons:
   image_path: "assets/branding/icon.png"
 

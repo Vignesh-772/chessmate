@@ -1,0 +1,95 @@
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{width:1200px;background:#F1F3F4;font-family:Roboto,system-ui,sans-serif;color:#202124;padding:36px 40px 44px}
+  h1{font-size:19px;font-weight:500;letter-spacing:-.01em}
+  .sub{font-size:13px;color:#5F6368;margin-top:3px}
+  .mono{font-family:"JetBrains Mono",monospace}
+  .grid{display:grid;grid-template-columns:428px 1fr;gap:30px;margin-top:26px;align-items:start}
+  /* --- mock Play listing --- */
+  .phone{background:#fff;border-radius:16px;box-shadow:0 1px 3px rgba(60,64,67,.3),0 4px 12px rgba(60,64,67,.15);overflow:hidden}
+  .ph-head{display:flex;gap:14px;padding:20px 18px 14px;align-items:center}
+  .ph-head img{width:66px;height:66px;border-radius:15px;flex:none}
+  .ph-name{font-size:20px;font-weight:500;line-height:1.2}
+  .ph-dev{font-size:13px;color:#01875F;margin-top:3px}
+  .ph-meta{font-size:11px;color:#5F6368;margin-top:5px}
+  .ph-btn{margin:4px 18px 16px;background:#01875F;color:#fff;text-align:center;
+    padding:9px;border-radius:8px;font-size:14px;font-weight:500}
+  .ph-fg{width:100%;display:block}
+  .ph-short{padding:16px 18px 8px;font-size:14px;line-height:1.45;color:#202124}
+  .ph-shots{display:flex;gap:9px;padding:14px 18px 20px;overflow:hidden}
+  .shot{width:112px;height:199px;border-radius:9px;flex:none;
+    background:#E8EAED;border:1px dashed #BDC1C6;display:grid;place-items:center;
+    font-size:9px;color:#80868B;text-align:center;padding:8px;line-height:1.35}
+  .shot img{width:100%;height:100%;object-fit:cover;border-radius:8px}
+  /* --- asset inspection --- */
+  .panel{background:#fff;border-radius:12px;padding:20px 22px;box-shadow:0 1px 2px rgba(60,64,67,.2)}
+  .panel + .panel{margin-top:16px}
+  h2{font-size:12px;font-weight:500;letter-spacing:.09em;text-transform:uppercase;color:#5F6368;margin-bottom:14px}
+  .sizes{display:flex;align-items:flex-end;gap:22px}
+  .sizes figure{text-align:center}
+  .sizes img{display:block;border-radius:22.5%;margin:0 auto 7px}
+  .sizes figcaption{font-family:"JetBrains Mono",monospace;font-size:10px;color:#5F6368}
+  .fgfull img{width:100%;display:block;border-radius:6px}
+  .cap{font-family:"JetBrains Mono",monospace;font-size:10.5px;color:#5F6368;margin-top:9px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  td{padding:7px 0;border-bottom:1px solid #E8EAED;vertical-align:top}
+  td:last-child{text-align:right;white-space:nowrap;font-family:"JetBrains Mono",monospace;font-size:11px;color:#5F6368}
+  .ok{color:#188038}
+  .todo{color:#C5221F}
+</style>
+<h1>ChessMate — Play listing preview</h1>
+<p class="sub">Assets shown on Play's own neutral chrome, not the app's palette, so they are judged as they will actually appear.</p>
+
+<div class="grid">
+  <div class="phone">
+    <div class="ph-head">
+      <img src="icon-512.png" alt="">
+      <div>
+        <div class="ph-name">ChessMate: Play Chess Online</div>
+        <div class="ph-dev">heatblast</div>
+        <div class="ph-meta">Contains no ads · In-app purchases: none</div>
+      </div>
+    </div>
+    <div class="ph-btn">Install</div>
+    <img class="ph-fg" src="feature-graphic-1024x500.png" alt="">
+    <div class="ph-short">Play chess offline against a real engine, or online with friends. No ads.</div>
+    <div class="ph-shots">
+      <div class="shot"><img src="screenshots/01-levels.png" alt=""></div>
+      <div class="shot"><img src="screenshots/02-offline.png" alt=""></div>
+      <div class="shot"><img src="screenshots/03-online.png" alt=""></div>
+      <div class="shot"><img src="screenshots/04-puzzles.png" alt=""></div>
+    </div>
+  </div>
+
+  <div>
+    <div class="panel">
+      <h2>Icon at the sizes Play uses it</h2>
+      <div class="sizes">
+        <figure><img src="icon-512.png" width="120" height="120"><figcaption>120 · card</figcaption></figure>
+        <figure><img src="icon-512.png" width="66" height="66"><figcaption>66 · listing</figcaption></figure>
+        <figure><img src="icon-512.png" width="48" height="48"><figcaption>48 · search</figcaption></figure>
+        <figure><img src="icon-512.png" width="32" height="32"><figcaption>32 · notification</figcaption></figure>
+      </div>
+      <p class="cap">Source is 512 square and unrounded; the rounding here is Play's mask.</p>
+    </div>
+
+    <div class="panel fgfull">
+      <h2>Feature graphic · 1024 × 500</h2>
+      <img src="feature-graphic-1024x500.png" alt="">
+      <p class="cap">Centre kept clear — Play overlays a play button there when a promo video is set.</p>
+    </div>
+
+    <div class="panel">
+      <h2>Listing fields</h2>
+      <table>
+        <tr><td>App name</td><td class="ok">28 / 30</td></tr>
+        <tr><td>Short description</td><td class="ok">73 / 80</td></tr>
+        <tr><td>Full description</td><td class="ok">under 4000</td></tr>
+        <tr><td>App icon</td><td class="ok">512 × 512 ✓</td></tr>
+        <tr><td>Feature graphic</td><td class="ok">1024 × 500 ✓</td></tr>
+        <tr><td>Phone screenshots</td><td class="ok">4 · 1080 × 1920 ✓</td></tr>
+      </table>
+    </div>
+  </div>
+</div>

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../branding/app_icon.dart';
 import '../home/home_style.dart';
 import 'app_version.dart';
+import 'debug_page.dart';
 
 /// What this is, what version of it, and what it is built on.
 class AboutPage extends StatefulWidget {
@@ -24,24 +25,52 @@ class _AboutPageState extends State<AboutPage> {
     });
   }
 
-  /// Everything a bug report needs, in one tap.
-  ///
-  /// Somebody describing a problem will not know the build number, the package
-  /// name or which server they are pointed at, and those three are most of
-  /// what makes a report actionable.
-  void _copyDiagnostics() {
+  /// Taps on the version so far. Reset once the diagnostics screen opens.
+  int _taps = 0;
+
+  void _copyVersion() {
     final version = _version;
     if (version == null) return;
-    Clipboard.setData(
-      ClipboardData(
-        text: 'ChessMate ${version.full}\n'
-            'Package: ${version.packageName}\n'
-            'Server: ${version.apiBaseUrl}',
-      ),
-    );
+    Clipboard.setData(ClipboardData(text: 'ChessMate ${version.full}'));
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Version details copied')),
+      const SnackBar(content: Text('Version copied')),
     );
+  }
+
+  /// Counts taps on the version towards the diagnostics screen.
+  ///
+  /// Silent for the first few, so nobody prodding the screen is told there is
+  /// something to find; once the count is clearly deliberate it says how many
+  /// are left, because a hidden thing you cannot finish reaching is a worse
+  /// experience than no hidden thing at all.
+  void _tapVersion() {
+    final version = _version;
+    if (version == null) return;
+
+    _taps++;
+    final left = DebugPage.tapsToOpen - _taps;
+    final messenger = ScaffoldMessenger.of(context);
+
+    if (left <= 0) {
+      _taps = 0;
+      messenger.hideCurrentSnackBar();
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => DebugPage(version: version)),
+      );
+      return;
+    }
+
+    if (_taps > DebugPage.tapsBeforeHint) {
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          duration: const Duration(milliseconds: 900),
+          content: Text(
+            left == 1 ? '1 more tap' : '$left more taps',
+          ),
+        ),
+      );
+    }
   }
 
   @override
@@ -63,7 +92,7 @@ class _AboutPageState extends State<AboutPage> {
             Center(
               child: Column(
                 children: [
-                  const AppIcon(option: IconOption.monogram, size: 88),
+                  const AppIcon(size: 88),
                   const SizedBox(height: 16),
                   const Text(
                     'ChessMate',
@@ -75,13 +104,26 @@ class _AboutPageState extends State<AboutPage> {
                     ),
                   ),
                   const SizedBox(height: 4),
-                  Text(
-                    version?.full ?? '…',
-                    style: const TextStyle(
-                      color: brass,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                      fontFeatures: [FontFeature.tabularFigures()],
+                  // The tap target for the diagnostics screen. Deliberately
+                  // undecorated: it should look like the version, because to
+                  // almost everybody that is all it is.
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _tapVersion,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 24,
+                        vertical: 6,
+                      ),
+                      child: Text(
+                        version?.full ?? '…',
+                        style: const TextStyle(
+                          color: brass,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
                     ),
                   ),
                 ],
@@ -91,17 +133,15 @@ class _AboutPageState extends State<AboutPage> {
             if (version != null) ...[
               _Row(label: 'Version', value: version.name),
               _Row(label: 'Build', value: version.build),
-              _Row(label: 'Package', value: version.packageName),
-              _Row(label: 'Server', value: version.apiBaseUrl),
               const SizedBox(height: 16),
               OutlinedButton.icon(
-                onPressed: _copyDiagnostics,
+                onPressed: _copyVersion,
                 style: OutlinedButton.styleFrom(
                   foregroundColor: buff,
                   side: const BorderSide(color: hairline),
                 ),
                 icon: const Icon(Icons.copy, size: 16),
-                label: const Text('Copy for a bug report'),
+                label: const Text('Copy version'),
               ),
             ],
             const SizedBox(height: 32),

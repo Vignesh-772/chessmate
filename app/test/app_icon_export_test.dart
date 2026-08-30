@@ -39,7 +39,7 @@ void main() {
       tester,
       const SizedBox.square(
         dimension: 1024,
-        child: AppIcon(option: IconOption.monogram, size: 1024, rounded: false),
+        child: AppIcon(size: 1024, rounded: false),
       ),
       'goldens/launcher_icon.png',
     );

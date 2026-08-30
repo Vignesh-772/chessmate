@@ -1,6 +1,5 @@
 import 'dart:math' as math;
 
-import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 
 import '../pieces/clay_piece.dart';
@@ -10,21 +9,50 @@ const _ground = Color(0xFF10201A);
 const _deep = Color(0xFF0A1712);
 const _brass = Color(0xFFC9A227);
 const _brassLow = Color(0xFF9C7A18);
-const _buff = Color(0xFFE8EBE3);
-const _felt = Color(0xFF3E6B54);
+
+/// The ChessMate mark: the king, flat, in one colour.
+///
+/// **Why the king.** The product is named for what happens to it. ChessMate is
+/// checkmate, and checkmate happens to exactly one piece on the board — no
+/// other piece has any claim on the name. The cross on top is also the single
+/// most nameable silhouette in the set: it is the piece you can identify from
+/// across a room.
+///
+/// **Why this king.** The path is [kingPiece] — the same one the board draws —
+/// rather than a king drawn for the icon. Drawing the mark from the board is
+/// this file's whole premise; two drawings of the same piece drift the moment
+/// either is touched.
+///
+/// **Why flat and why one colour.** Android 13 themed icons tint the adaptive
+/// foreground to a single colour, so any mark whose parts are told apart by
+/// colour rather than by shape collapses there. The moulded shading the board
+/// uses would also turn to mud at 48 pixels. A silhouette survives both.
+///
+/// **What this costs.** A king is a tall, symmetrical column: 56 wide by 92
+/// high, so fitted into a square icon it can occupy only 61% of the width
+/// where the knight's near-square head occupies 92%. It therefore reads
+/// smaller in the same tile, and its silhouette converges with the bishop's
+/// as it shrinks. That trade was made deliberately — see ADR 0010.
+class KingMark extends StatelessWidget {
+  const KingMark({super.key, this.colour = _brass});
+
+  final Color colour;
+
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(painter: _KingPainter(colour));
+}
 
 /// The candidate app icons.
 ///
-/// Drawn rather than exported, so every one of them is the same shapes the
-/// board uses. An icon that does not look like the app it opens is a small
-/// broken promise, repeated on every home screen.
+/// Two, not six: they differ only in polarity, which is the one question the
+/// drawing itself cannot answer. Everything else tried — a CM monogram, the
+/// knight, two knights facing across a board, a piece standing on a board
+/// square — lost for reasons recorded in ADR 0010 rather than kept here as
+/// options nobody would pick.
 enum IconOption {
-  knightOnBrass('Knight on brass', 'The piece everyone recognises, on the accent'),
-  brassOnDeep('Brass knight', 'Inverted — accent mark on the app’s own ground'),
-  cornerBoard('Board corner', 'Four squares and a knight standing on them'),
-  crownedKing('Crowned king', 'The one piece nameable from across a room'),
-  monogram('Monogram', 'A C and M cut by a board diagonal'),
-  splitPawn('Split pawn', 'A pawn straddling the light/dark divide');
+  king('King', 'Brass mark on the app’s own ground'),
+  kingInverted('King inverted', 'The ground and the accent swapped');
 
   const IconOption(this.label, this.blurb);
   final String label;
@@ -38,7 +66,7 @@ enum IconOption {
 class AppIcon extends StatelessWidget {
   const AppIcon({
     super.key,
-    required this.option,
+    this.option = IconOption.king,
     this.size = 192,
     this.rounded = true,
   });
@@ -53,137 +81,38 @@ class AppIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final (ground, mark) = switch (option) {
+      IconOption.king => (const [_ground, _deep], _brass),
+      IconOption.kingInverted => (const [_brass, _brassLow], _ground),
+    };
+
     return ClipRRect(
       // Android and iOS both mask this themselves; the radius is for the
       // preview sheet, so a choice is judged the way it will be seen.
       borderRadius: BorderRadius.circular(rounded ? size * 0.22 : 0),
       child: SizedBox.square(
         dimension: size,
-        child: switch (option) {
-          IconOption.knightOnBrass => _piece(
-              background: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [_brass, _brassLow],
-              ),
-              role: Role.knight,
-              side: Side.black,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: ground,
             ),
-          IconOption.brassOnDeep => _piece(
-              background: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [_ground, _deep],
-              ),
-              role: Role.knight,
-              side: Side.white,
-              tint: _brass,
+          ),
+          child: Center(
+            child: SizedBox.square(
+              // Taller than the knight's 0.66 was: this mark is height-bound,
+              // so the extra scale spends the width it is never going to use
+              // rather than pushing the silhouette towards the corners.
+              dimension: size * 0.72,
+              child: KingMark(colour: mark),
             ),
-          IconOption.cornerBoard => _cornerBoard(),
-          IconOption.crownedKing => _piece(
-              background: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [_ground, _deep],
-              ),
-              role: Role.king,
-              side: Side.white,
-              tint: _brass,
-            ),
-          IconOption.monogram => _monogram(),
-          IconOption.splitPawn => _splitPawn(),
-        },
+          ),
+        ),
       ),
     );
   }
-
-  Widget _piece({
-    required Gradient background,
-    required Role role,
-    required Side side,
-    Color? tint,
-  }) =>
-      DecoratedBox(
-        decoration: BoxDecoration(gradient: background),
-        child: Center(
-          child: SizedBox.square(
-            // Generous margin: launcher icons are masked to a circle on some
-            // Android skins, and anything near the edge loses its head.
-            dimension: size * 0.68,
-            child: tint == null
-                ? ClayPiece(role: role, side: side, shadow: false)
-                : ColorFiltered(
-                    colorFilter: ColorFilter.mode(tint, BlendMode.srcATop),
-                    child: ClayPiece(role: role, side: side, shadow: false),
-                  ),
-          ),
-        ),
-      );
-
-  Widget _cornerBoard() => Stack(
-        fit: StackFit.expand,
-        children: [
-          const ColoredBox(color: _buff),
-          // A 2x2 corner rather than a whole board: eight ranks at 48 pixels
-          // is a grey square, and four squares still says "chess".
-          Align(
-            alignment: Alignment.topRight,
-            child: FractionallySizedBox(
-              widthFactor: 0.5,
-              heightFactor: 0.5,
-              child: const ColoredBox(color: _felt),
-            ),
-          ),
-          Align(
-            alignment: Alignment.bottomLeft,
-            child: FractionallySizedBox(
-              widthFactor: 0.5,
-              heightFactor: 0.5,
-              child: const ColoredBox(color: _felt),
-            ),
-          ),
-          Center(
-            child: SizedBox.square(
-              dimension: size * 0.62,
-              child: ClayPiece(
-                role: Role.knight,
-                side: Side.black,
-                shadow: false,
-                style: PieceRendering.moulded,
-              ),
-            ),
-          ),
-        ],
-      );
-
-  Widget _monogram() => DecoratedBox(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [_ground, _deep],
-          ),
-        ),
-        child: CustomPaint(painter: _MonogramPainter()),
-      );
-
-  Widget _splitPawn() => Stack(
-        fit: StackFit.expand,
-        children: [
-          CustomPaint(painter: _DiagonalPainter()),
-          Center(
-            child: SizedBox.square(
-              dimension: size * 0.66,
-              child: const ClayPiece(
-                role: Role.pawn,
-                side: Side.black,
-                shadow: false,
-                style: PieceRendering.flat,
-              ),
-            ),
-          ),
-        ],
-      );
 }
 
 /// The chosen mark, on its own and on nothing.
@@ -192,6 +121,9 @@ class AppIcon extends StatelessWidget {
 /// mask the pair to whatever shape the launcher likes — a circle, a squircle,
 /// a teardrop. Only the middle two thirds is guaranteed to survive that, so
 /// the mark is drawn well inside its box rather than filling it.
+///
+/// This is also the Android 13 monochrome source, which the launcher tints
+/// flat. See [KingMark] for why that constrains the mark to a silhouette.
 class AppIconForeground extends StatelessWidget {
   const AppIconForeground({super.key, this.size = 1024});
 
@@ -202,13 +134,9 @@ class AppIconForeground extends StatelessWidget {
         dimension: size,
         child: Center(
           child: SizedBox.square(
-            // The painter's own content fills about seven tenths of the box
-            // it is given, so this scale lands the mark at roughly 62% of the
-            // icon -- inside Android's 66% guaranteed-visible zone with a
-            // little to spare, and not so small that the launcher shows mostly
-            // background.
-            dimension: size * 0.86,
-            child: CustomPaint(painter: _MonogramPainter()),
+            // Just inside Android's 66% guaranteed-visible zone.
+            dimension: size * 0.64,
+            child: const KingMark(),
           ),
         ),
       );
@@ -235,54 +163,30 @@ class AppIconBackground extends StatelessWidget {
       );
 }
 
-/// A C and an M.
-class _MonogramPainter extends CustomPainter {
+class _KingPainter extends CustomPainter {
+  const _KingPainter(this.colour);
+
+  final Color colour;
+
   @override
   void paint(Canvas canvas, Size size) {
-    final s = size.width / 100;
-    final stroke = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 11 * s
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..color = _brass;
-
-    // The C: an open arc, so it reads as a letter rather than a ring.
-    canvas.drawArc(
-      Rect.fromCircle(center: Offset(42 * s, 44 * s), radius: 22 * s),
-      math.pi * 0.35,
-      math.pi * 1.3,
-      false,
-      stroke,
+    final path = kingPiece();
+    // Fitted to the measured bounds rather than to constants. The piece path
+    // is authored for a board square, where it shares a coordinate space with
+    // five other pieces and stands on the bottom edge; alone in a square it
+    // would sit low. Measuring means the mark re-centres itself if that path
+    // is ever redrawn, instead of quietly drifting off centre.
+    final bounds = path.getBounds();
+    final scale =
+        math.min(size.width / bounds.width, size.height / bounds.height);
+    canvas.translate(
+      (size.width - bounds.width * scale) / 2 - bounds.left * scale,
+      (size.height - bounds.height * scale) / 2 - bounds.top * scale,
     );
-
-    // The M, overlapping the C's opening the way a ligature would.
-    final m = Path()
-      ..moveTo(52 * s, 74 * s)
-      ..lineTo(52 * s, 44 * s)
-      ..lineTo(66 * s, 60 * s)
-      ..lineTo(80 * s, 44 * s)
-      ..lineTo(80 * s, 74 * s);
-    canvas.drawPath(m, stroke..color = _buff);
+    canvas.scale(scale);
+    canvas.drawPath(path, Paint()..color = colour);
   }
 
   @override
-  bool shouldRepaint(_MonogramPainter old) => false;
-}
-
-/// The light/dark divide a chess board is built on.
-class _DiagonalPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.drawRect(Offset.zero & size, Paint()..color = _buff);
-    final dark = Path()
-      ..moveTo(size.width, 0)
-      ..lineTo(size.width, size.height)
-      ..lineTo(0, size.height)
-      ..close();
-    canvas.drawPath(dark, Paint()..color = _ground);
-  }
-
-  @override
-  bool shouldRepaint(_DiagonalPainter old) => false;
+  bool shouldRepaint(_KingPainter old) => old.colour != colour;
 }
