@@ -19,6 +19,15 @@ pub struct VerifiedIdentity {
     pub display_name: Option<String>,
 }
 
+/// Why a key set could not be fetched.
+#[derive(Debug, thiserror::Error)]
+pub enum JwksError {
+    #[error("could not reach the issuer's key endpoint: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("the issuer's key endpoint returned {0}")]
+    Status(reqwest::StatusCode),
+}
+
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum VerifyError {
     #[error("the token is not a well-formed JWT")]
@@ -69,7 +78,33 @@ pub struct OidcVerifier {
     provider: String,
     issuers: Vec<String>,
     audiences: Vec<String>,
-    keys: Jwks,
+    /// Swappable, because issuers rotate their signing keys.
+    ///
+    /// Google publishes a new key days before it signs anything with it and
+    /// keeps the old one up afterwards, so a set fetched at boot works for a
+    /// while and then starts rejecting every token with `UnknownKey` — days
+    /// later, with no deploy in between and nothing in the logs pointing at
+    /// key rotation. [`refresh_forever`] is what stops that.
+    keys: std::sync::RwLock<Jwks>,
+}
+
+/// Where Google publishes its signing keys.
+pub const GOOGLE_JWKS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
+
+/// Both spellings are valid in a Google id token and which one you get is not
+/// under our control, so both are accepted.
+pub const GOOGLE_ISSUERS: [&str; 2] = ["https://accounts.google.com", "accounts.google.com"];
+
+/// Fetches a key set from an issuer's JWKS endpoint.
+///
+/// # Errors
+/// [`JwksError`] if the endpoint could not be reached or refused.
+pub async fn fetch_jwks(http: &reqwest::Client, url: &str) -> Result<Jwks, JwksError> {
+    let response = http.get(url).send().await?;
+    if !response.status().is_success() {
+        return Err(JwksError::Status(response.status()));
+    }
+    Ok(response.json::<Jwks>().await?)
 }
 
 impl OidcVerifier {
@@ -84,8 +119,46 @@ impl OidcVerifier {
             provider: provider.into(),
             issuers,
             audiences,
-            keys,
+            keys: std::sync::RwLock::new(keys),
         }
+    }
+
+    /// A verifier for Google id tokens.
+    ///
+    /// `audiences` is every OAuth client id that may appear in `aud`, and there
+    /// is more than one on purpose: an Android token is minted for the **web**
+    /// client id (the `serverClientId` the app passes), while an iOS token is
+    /// minted for the **iOS** client id. Listing only one is the misconfiguration
+    /// that makes sign-in work on one platform and fail on the other with
+    /// `WrongAudience`.
+    #[must_use]
+    pub fn google(audiences: Vec<String>, keys: Jwks) -> Self {
+        Self::new(
+            "google",
+            GOOGLE_ISSUERS.iter().map(|i| (*i).to_owned()).collect(),
+            audiences,
+            keys,
+        )
+    }
+
+    /// Replaces the key set with a freshly fetched one.
+    pub fn adopt(&self, keys: Jwks) {
+        // A poisoned lock means some other thread panicked while holding it.
+        // Recovering beats leaving the server unable to verify anything ever
+        // again: the data behind it is a public key set, not an invariant.
+        let mut guard = self.keys.write().unwrap_or_else(|e| e.into_inner());
+        *guard = keys;
+    }
+
+    /// How many keys are currently held. Zero means every token will be
+    /// rejected as [`VerifyError::UnknownKey`] until a refresh succeeds.
+    #[must_use]
+    pub fn key_count(&self) -> usize {
+        self.keys
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys
+            .len()
     }
 
     /// # Errors
@@ -94,7 +167,15 @@ impl OidcVerifier {
     pub fn verify(&self, token: &str) -> Result<VerifiedIdentity, VerifyError> {
         let header = decode_header(token).map_err(|_| VerifyError::Malformed)?;
         let kid = header.kid.ok_or(VerifyError::Malformed)?;
-        let jwk = self.keys.key(&kid).ok_or(VerifyError::UnknownKey)?;
+
+        // Cloned so the lock is released before the signature check rather than
+        // held across it. The guard is not held over any await here, but a
+        // refresh that lands mid-verification should not be made to wait on an
+        // RSA verify either.
+        let jwk = {
+            let guard = self.keys.read().unwrap_or_else(|e| e.into_inner());
+            guard.key(&kid).cloned().ok_or(VerifyError::UnknownKey)?
+        };
 
         let key = DecodingKey::from_rsa_components(&jwk.n, &jwk.e)
             .map_err(|_| VerifyError::UnknownKey)?;
@@ -120,6 +201,35 @@ impl OidcVerifier {
             subject: data.claims.sub,
             display_name: data.claims.name,
         })
+    }
+}
+
+/// Keeps a verifier's key set current, forever. Spawned once at boot.
+///
+/// A failure keeps the keys already held rather than clearing them. Google
+/// being briefly unreachable is not a reason to stop believing tokens it signed
+/// with a key we already have — and clearing them would turn a blip at the
+/// issuer into every sign-in failing here.
+pub async fn refresh_forever(
+    verifier: std::sync::Arc<OidcVerifier>,
+    url: String,
+    every: std::time::Duration,
+) {
+    let http = reqwest::Client::new();
+    loop {
+        tokio::time::sleep(every).await;
+        match fetch_jwks(&http, &url).await {
+            Ok(keys) => {
+                let count = keys.keys.len();
+                verifier.adopt(keys);
+                tracing::debug!(count, url = %url, "refreshed signing keys");
+            }
+            Err(e) => tracing::warn!(
+                %e,
+                url = %url,
+                "could not refresh signing keys; keeping the ones we have"
+            ),
+        }
     }
 }
 

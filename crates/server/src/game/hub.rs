@@ -83,6 +83,12 @@ pub enum Event {
         white_ms: u64,
         black_ms: u64,
         your_colour: Colour,
+        /// Carried so the socket layer can name the players again. A client
+        /// that resumes after being killed never saw the `MatchFound` that
+        /// introduced them, and a board with two anonymous clocks is a
+        /// different screen from the one they left.
+        opponent: Uuid,
+        time_control: String,
     },
     /// Nobody suitable turned up. Better than a spinner.
     OfferBotGame {
@@ -529,6 +535,8 @@ impl Hub {
                     white_ms: room.remaining_ms(Colour::White, now_ms),
                     black_ms: room.remaining_ms(Colour::Black, now_ms),
                     your_colour: colour,
+                    opponent,
+                    time_control: room.time_control.clone(),
                 },
             },
             Outbound {

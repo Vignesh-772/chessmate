@@ -12,11 +12,33 @@ import '../../core/auth/auth_client.dart';
 /// whether voice is allowed, not when somebody was born, and storing the second
 /// to answer the first creates an obligation we would then have to protect,
 /// justify and delete on request.
-/// What the sheet came back with: an age, or a request to sign back in.
-typedef AgeGateChoice = ({AgeBracket? bracket, bool returning});
+/// How somebody wants to get into an account.
+enum AgeGateRoute {
+  /// A brand-new account on this device. Carries the bracket that was chosen.
+  guest,
+
+  /// An account that already exists, reached by email.
+  email,
+
+  /// An account reached by Google. No bracket: the server knows whether it has
+  /// seen this identity before, and only asks when it genuinely has not.
+  google,
+}
+
+/// What the sheet came back with: an age for a new account, or a way back into
+/// one that already exists.
+typedef AgeGateChoice = ({AgeBracket? bracket, AgeGateRoute route});
 
 class AgeGateSheet extends StatelessWidget {
-  const AgeGateSheet({super.key});
+  const AgeGateSheet({super.key, this.bracketOnly = false});
+
+  /// Drops the ways in to an existing account, leaving only the age question.
+  ///
+  /// For the one case where the account is already decided and only the bracket
+  /// is missing: a Google identity the server has never seen. Offering
+  /// "Continue with Google" again there would ask somebody to do the thing they
+  /// have just done.
+  final bool bracketOnly;
 
   /// Returns the choice, or null if they backed out.
   static Future<AgeGateChoice?> show(BuildContext context) =>
@@ -26,6 +48,15 @@ class AgeGateSheet extends StatelessWidget {
         showDragHandle: true,
         builder: (_) => const AgeGateSheet(),
       );
+
+  /// Asks only the age question. Returns null if they backed out.
+  static Future<AgeBracket?> showBracket(BuildContext context) async =>
+      (await showModalBottomSheet<AgeGateChoice>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (_) => const AgeGateSheet(bracketOnly: true),
+      ))?.bracket;
 
   @override
   Widget build(BuildContext context) {
@@ -60,24 +91,44 @@ class AgeGateSheet extends StatelessWidget {
                 child: _Choice(
                   title: choice.$2,
                   detail: choice.$3,
-                  onTap: () => Navigator.of(context)
-                      .pop((bracket: choice.$1, returning: false)),
+                  onTap: () =>
+                      Navigator.of(context)
+                          .pop((bracket: choice.$1, route: AgeGateRoute.guest)),
                 ),
               ),
-            const SizedBox(height: 4),
-            const Divider(),
-            const SizedBox(height: 4),
-            // For somebody who has played before. Signing back in must not ask
-            // the age question again: that answer governs whether voice is
-            // available, and making it re-answerable on a new phone would make
-            // the gate pointless.
-            Center(
-              child: TextButton(
-                onPressed: () => Navigator.of(context)
-                    .pop((bracket: null, returning: true)),
-                child: const Text('I already have an account'),
+            if (!bracketOnly) ...[
+              const SizedBox(height: 4),
+              const Divider(),
+              const SizedBox(height: 4),
+              // Both of these reach an account that may already exist, so
+              // neither asks the age question here. Signing back in must not ask
+              // it again: that answer governs whether voice is available, and
+              // making it re-answerable on a new phone would make the gate
+              // pointless. A Google account being seen for the first time is
+              // asked by `ensureSignedIn`, once the server says it needs to be.
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: OutlinedButton.icon(
+                  onPressed: () =>
+                      Navigator.of(context)
+                          .pop((bracket: null, route: AgeGateRoute.google)),
+                  // Not the Google wordmark: the brand guidelines require the
+                  // real asset at a fixed size, and a Text() stand-in drawn in
+                  // the placeholder test font would be a bare rectangle anyway.
+                  icon: const Icon(Icons.account_circle_outlined, size: 20),
+                  label: const Text('Continue with Google'),
+                ),
               ),
-            ),
+              const SizedBox(height: 4),
+              Center(
+                child: TextButton(
+                  onPressed: () => Navigator.of(context)
+                      .pop((bracket: null, route: AgeGateRoute.email)),
+                  child: const Text('I already have an account'),
+                ),
+              ),
+            ],
           ],
         ),
       ),

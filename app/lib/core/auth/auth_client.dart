@@ -144,10 +144,70 @@ class AuthClient extends ChangeNotifier {
     }
   }
 
+  /// Signs in with a Google identity token.
+  ///
+  /// The token is minted by the Google SDK and verified by the server against
+  /// Google's own published keys — the client is open source, so a token this
+  /// app merely *says* is valid means nothing.
+  ///
+  /// [bracket] is left null on the first attempt on purpose. A returning
+  /// account already answered the age question, and asking it again would let
+  /// somebody change the answer that governs whether they may use voice. The
+  /// server replies `age_bracket_required` when it genuinely has not seen this
+  /// identity before, which is the caller's cue to ask and try once more.
+  Future<bool> signInWithGoogle(String idToken, {AgeBracket? bracket}) =>
+      _exchange('google', idToken, bracket, null);
+
+  /// Attaches a Google identity to the account that is already signed in.
+  ///
+  /// This is how an account made on one phone becomes reachable from another.
+  /// It never creates or swaps accounts: the server refuses a token that
+  /// already belongs to somebody else rather than moving it, because taking a
+  /// rating history away from whoever had it is not a thing to do quietly.
+  Future<bool> linkGoogle(String idToken) async {
+    final token = _accessToken;
+    if (token == null) return false;
+
+    try {
+      final response = await _http
+          .post(
+            Uri.parse('$baseUrl/v1/auth/link'),
+            headers: {
+              'content-type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({'provider': 'google', 'token': idToken}),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (response.statusCode != 200) {
+        _lastError = _messageFrom(response.body) ??
+            'That Google account could not be linked.';
+        _lastFailure = AuthFailure.rejected;
+        notifyListeners();
+        return false;
+      }
+      // The reply is the updated user, not a new session: linking does not
+      // re-issue tokens, so only the account is refreshed here.
+      _account = Account.fromJson(
+        jsonDecode(response.body) as Map<String, dynamic>,
+      );
+      _lastError = null;
+      _lastFailure = null;
+      notifyListeners();
+      return true;
+    } on Object {
+      _lastError = 'Could not reach ChessMate.';
+      _lastFailure = AuthFailure.unreachable;
+      notifyListeners();
+      return false;
+    }
+  }
+
   Future<bool> _exchange(
     String provider,
     String token,
-    AgeBracket bracket,
+    AgeBracket? bracket,
     String? displayName,
   ) async {
     try {
@@ -158,7 +218,7 @@ class AuthClient extends ChangeNotifier {
             body: jsonEncode({
               'provider': provider,
               'token': token,
-              'age_bracket': bracket.wire,
+              'age_bracket': ?bracket?.wire,
               'display_name': ?displayName,
             }),
           )

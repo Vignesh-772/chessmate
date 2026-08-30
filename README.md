@@ -15,7 +15,7 @@ computer opponent with eight difficulty levels.
 | 4 Backend, identity, config layer | done |
 | 5 Online multiplayer | done — two clients play a rated game end to end |
 | 6 Voice | server done; real audio needs a LiveKit account |
-| 7 Platform services | **blocked** — needs Play Console and App Store Connect |
+| 7 Platform services | Google sign-in done, pending console setup; Play Games and Game Center still **blocked** |
 | 8 Hardening and submission | partly — runbook and gates in place; submission needs store accounts |
 
 ### What is genuinely blocked, and on what
@@ -23,10 +23,17 @@ computer opponent with eight difficulty levels.
 - **Real voice audio** needs a LiveKit project (API key and secret). Token
   minting, the age rules, the kill switch and the whole moderation model are
   implemented and tested; that two humans can hear each other is not.
+- **Google sign-in** is implemented on both sides and needs only console
+  configuration: OAuth clients, and the signing certificates registered against
+  them. `docs/google-sign-in.md` is the whole procedure. Until
+  `GOOGLE_CLIENT_IDS` is set the server answers `unknown_provider` and the app
+  says so rather than opening a chooser that cannot succeed.
 - **Play Games and Game Center** need a Google Play Console account with Play
   Games Services configured and App Store Connect with Game Center enabled, plus
-  real OAuth client ids. The identity-verification code is written and tested
-  against a throwaway key pair, but nothing can be pointed at the real issuers.
+  real OAuth client ids. The OIDC verifier is written and tested against a
+  throwaway key pair, but neither platform is wired to it: `Verifiers::verify`
+  has no `play_games` branch, and Play Games could not use this one anyway — it
+  issues a one-time server auth code rather than an id token.
 - **Store submission** needs both developer accounts, signing certificates and a
   registered bundle id.
 
