@@ -3,66 +3,199 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ChessMate</title>
-<meta name="description" content="ChessMate — online chess with an offline engine. Privacy policy, terms, and account deletion.">
-<link rel="stylesheet" href="/styles.css">
+<title>ChessMate — chess that keeps honest time</title>
+<meta name="description" content="Online chess with server-held clocks and an engine that plays with no signal. Privacy policy, terms, and account deletion.">
+<link rel="icon" href="/assets/icon-512.png" type="image/png">
+<link rel="apple-touch-icon" href="/assets/icon-512.png">
+<meta property="og:title" content="ChessMate">
+<meta property="og:description" content="Chess that keeps honest time.">
+<meta property="og:image" content="/assets/icon-512.png">
+<meta name="theme-color" content="#0d1b16">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..900;1,9..144,400..900&family=Public+Sans:wght@400;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css?v=e0fa287b">
 </head>
 <body>
-<div class="rank"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
-<header>
-  <div class="bar">
-    <a class="wordmark" href="/"><span class="knight">&#9822;</span> ChessMate</a>
+
+<header class="masthead">
+  <div class="shell">
+    <a class="mark" href="/">
+      <img src="/assets/knight-brass.png" alt="" width="32" height="32">
+      <b>ChessMate</b>
+    </a>
     <nav>
-      <a href="/privacy">Privacy</a>
-      <a href="/terms">Terms</a>
+      <a href="/privacy-policy">Privacy</a>
+      <a href="/terms-and-conditions">Terms</a>
       <a href="/delete-account">Delete account</a>
     </nav>
   </div>
 </header>
 
 <main>
-  <h1>ChessMate</h1>
-  <p class="lede">
-    Online chess with real clocks, an engine that plays offline, puzzles and
-    arenas. This site holds the documents the app is required to publish, and
-    the form for deleting your account.
-  </p>
+  <section class="hero">
+    <div class="shell">
+      <div>
+        <p class="eyebrow">Android &middot; free to play</p>
+        <h1>Chess that keeps <em>honest time</em>.</h1>
+        <p class="lede">
+          The server validates every move and holds both clocks, so a flag falls
+          when it actually falls. Offline, the engine plays eight strengths with
+          no signal at all. Puzzles, arenas and voice when you want company.
+        </p>
+        <div class="actions">
+          <a class="btn" href="/privacy-policy">What we collect</a>
+          <a class="btn ghost" href="/delete-account">Delete your account</a>
+        </div>
+      </div>
 
-  <ul class="routes">
-    <li>
-      <a href="/privacy">
-        <strong>Privacy policy</strong>
-        <span>What the app records, what it never records, and who else sees any of it.</span>
-      </a>
-    </li>
-    <li>
-      <a href="/terms">
-        <strong>Terms of use</strong>
-        <span>The rules for playing here, and what happens when somebody breaks them.</span>
-      </a>
-    </li>
-    <li>
-      <a href="/delete-account">
-        <strong>Delete your account</strong>
-        <span>Erase your account and its data. Possible from inside the app, or from here.</span>
-      </a>
-    </li>
-  </ul>
+      <figure class="board-figure">
+        <div class="board" id="board" role="img" aria-label="A chessboard playing the opening moves of the Italian Game.">
+        <i id="sq-a8" class="light"></i>
+        <i id="sq-b8" class="dark"></i>
+        <i id="sq-c8" class="light"></i>
+        <i id="sq-d8" class="dark"></i>
+        <i id="sq-e8" class="light"></i>
+        <i id="sq-f8" class="dark"></i>
+        <i id="sq-g8" class="light"></i>
+        <i id="sq-h8" class="dark"></i>
+        <i id="sq-a7" class="dark"></i>
+        <i id="sq-b7" class="light"></i>
+        <i id="sq-c7" class="dark"></i>
+        <i id="sq-d7" class="light"></i>
+        <i id="sq-e7" class="dark"></i>
+        <i id="sq-f7" class="light"></i>
+        <i id="sq-g7" class="dark"></i>
+        <i id="sq-h7" class="light"></i>
+        <i id="sq-a6" class="light"></i>
+        <i id="sq-b6" class="dark"></i>
+        <i id="sq-c6" class="light"></i>
+        <i id="sq-d6" class="dark"></i>
+        <i id="sq-e6" class="light"></i>
+        <i id="sq-f6" class="dark"></i>
+        <i id="sq-g6" class="light"></i>
+        <i id="sq-h6" class="dark"></i>
+        <i id="sq-a5" class="dark"></i>
+        <i id="sq-b5" class="light"></i>
+        <i id="sq-c5" class="dark"></i>
+        <i id="sq-d5" class="light"></i>
+        <i id="sq-e5" class="dark"></i>
+        <i id="sq-f5" class="light"></i>
+        <i id="sq-g5" class="dark"></i>
+        <i id="sq-h5" class="light"></i>
+        <i id="sq-a4" class="light"></i>
+        <i id="sq-b4" class="dark"></i>
+        <i id="sq-c4" class="light"></i>
+        <i id="sq-d4" class="dark"></i>
+        <i id="sq-e4" class="light"></i>
+        <i id="sq-f4" class="dark"></i>
+        <i id="sq-g4" class="light"></i>
+        <i id="sq-h4" class="dark"></i>
+        <i id="sq-a3" class="dark"></i>
+        <i id="sq-b3" class="light"></i>
+        <i id="sq-c3" class="dark"></i>
+        <i id="sq-d3" class="light"></i>
+        <i id="sq-e3" class="dark"></i>
+        <i id="sq-f3" class="light"></i>
+        <i id="sq-g3" class="dark"></i>
+        <i id="sq-h3" class="light"></i>
+        <i id="sq-a2" class="light"></i>
+        <i id="sq-b2" class="dark"></i>
+        <i id="sq-c2" class="light"></i>
+        <i id="sq-d2" class="dark"></i>
+        <i id="sq-e2" class="light"></i>
+        <i id="sq-f2" class="dark"></i>
+        <i id="sq-g2" class="light"></i>
+        <i id="sq-h2" class="dark"></i>
+        <i id="sq-a1" class="dark"></i>
+        <i id="sq-b1" class="light"></i>
+        <i id="sq-c1" class="dark"></i>
+        <i id="sq-d1" class="light"></i>
+        <i id="sq-e1" class="dark"></i>
+        <i id="sq-f1" class="light"></i>
+        <i id="sq-g1" class="dark"></i>
+        <i id="sq-h1" class="light"></i>
+        </div>
+        <p class="score" id="score" aria-hidden="true"></p>
+      </figure>
+    </div>
+  </section>
 
-  <h2>Getting in touch</h2>
-  <p>
-    Questions about any of the above, including anything to do with your data,
-    go to <a href="mailto:vigneshsrinivasan772@gmail.com">vigneshsrinivasan772@gmail.com</a>.
-  </p>
+  <section class="strip">
+    <div class="shell">
+      <div>
+        <h3>Server-side truth</h3>
+        <p>Every move is checked against the server's own board, and both clocks live there too.</p>
+      </div>
+      <div>
+        <h3>Plays without signal</h3>
+        <p>The engine ships inside the app. Eight strengths, from one that blunders to one that does not.</p>
+      </div>
+      <div>
+        <h3>Review that makes sense</h3>
+        <p>Moves are graded on winning chances, not raw centipawns, so a blunder is called a blunder.</p>
+      </div>
+      <div>
+        <h3>Arenas and puzzles</h3>
+        <p>Timed arenas with live standings, private rooms by code, and puzzles with one clear best move.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="docs">
+    <div class="shell">
+      <h2 class="section-head">The paperwork, in plain words</h2>
+      <p class="section-sub">
+        Three documents, written against what the app actually does rather than
+        copied from somewhere else.
+      </p>
+      <ul class="doc-list">
+        <li>
+          <a href="/privacy-policy">
+            <img src="/assets/pieces/light_king.png" alt="" width="40" height="40">
+            <span>
+              <strong>Privacy policy</strong>
+              <span>An age bracket instead of a birthday, voice that is never recorded, and who else sees anything.</span>
+            </span>
+            <span class="chev" aria-hidden="true">&rarr;</span>
+          </a>
+        </li>
+        <li>
+          <a href="/terms-and-conditions">
+            <img src="/assets/pieces/light_rook.png" alt="" width="40" height="40">
+            <span>
+              <strong>Terms and conditions</strong>
+              <span>How to play here fairly, and what happens to an account that does not.</span>
+            </span>
+            <span class="chev" aria-hidden="true">&rarr;</span>
+          </a>
+        </li>
+        <li>
+          <a class="danger" href="/delete-account">
+            <img src="/assets/pieces/dark_king.png" alt="" width="40" height="40">
+            <span>
+              <strong>Delete your account</strong>
+              <span>Immediate from inside the app. From here, if you can no longer sign in.</span>
+            </span>
+            <span class="chev" aria-hidden="true">&rarr;</span>
+          </a>
+        </li>
+      </ul>
+    </div>
+  </section>
 </main>
 
-<footer>
-  <div class="footer-inner">
-    <a href="/privacy">Privacy</a>
-    <a href="/terms">Terms</a>
+<footer class="foot">
+  <div class="shell">
+    <img class="foot-mark" src="/assets/knight-brass.png" alt="" width="44" height="44">
+    <a href="/privacy-policy">Privacy</a>
+    <a href="/terms-and-conditions">Terms</a>
     <a href="/delete-account">Delete account</a>
-    <span class="spacer">ChessMate</span>
+    <a href="mailto:vigneshsrinivasan772@gmail.com">Contact</a>
+    <span class="push">CHESSMATE</span>
   </div>
 </footer>
+
+<script src="/opening.js?v=b9dbd998"></script>
 </body>
 </html>

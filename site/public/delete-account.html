@@ -5,117 +5,130 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Delete your account — ChessMate</title>
 <meta name="description" content="Erase your ChessMate account and its data, from inside the app or by asking here.">
-<link rel="stylesheet" href="/styles.css">
+<link rel="icon" href="/assets/icon-512.png" type="image/png">
+<link rel="apple-touch-icon" href="/assets/icon-512.png">
+<meta name="theme-color" content="#0d1b16">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..900;1,9..144,400..900&family=Public+Sans:wght@400;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css?v=e0fa287b">
 </head>
 <body>
-<div class="rank"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
-<header>
-  <div class="bar">
-    <a class="wordmark" href="/"><span class="knight">&#9822;</span> ChessMate</a>
+
+<header class="masthead">
+  <div class="shell">
+    <a class="mark" href="/">
+      <img src="/assets/knight-brass.png" alt="" width="32" height="32">
+      <b>ChessMate</b>
+    </a>
     <nav>
-      <a href="/privacy">Privacy</a>
-      <a href="/terms">Terms</a>
-      <a href="/delete-account">Delete account</a>
+      <a href="/privacy-policy">Privacy</a>
+      <a href="/terms-and-conditions">Terms</a>
+      <a href="/delete-account" aria-current="page">Delete account</a>
     </nav>
   </div>
 </header>
 
-<main>
-  <h1>Delete your account</h1>
-  <p class="lede">
-    There are two ways. If you can still open the app, the first is immediate
-    and needs nothing from anyone.
-  </p>
-
-  <h2>From inside the app</h2>
-  <p>
-    Open <strong>Settings</strong>, scroll to <strong>Delete account</strong>,
-    and confirm. Because you are already signed in, this happens straight away —
-    your account is erased at once and you are signed out. Nothing is queued and
-    nobody reviews it.
-  </p>
-
-  <h2>By asking here</h2>
-  <p>
-    Use this if you can no longer sign in — a lost phone, a sign-in method you
-    cannot reach any more. Because this page cannot tell who you are, it records
-    a request rather than deleting anything. Your request is answered at the
-    address you give, and the account is erased once it is clear which one you
-    mean. This is completed within 30 days.
-  </p>
-
-  <div class="card">
-    <h3 class="flush-top">What is erased, either way</h3>
-    <ul>
-      <li>Your account, display name and age bracket</li>
-      <li>Every way of signing in to it, including any stored password hash</li>
-      <li>Your ratings, and the games you played</li>
-      <li>Tournament and private room membership</li>
-      <li>Push notification tokens, so notifications stop</li>
-      <li>Blocks you set, and reports you filed</li>
-    </ul>
-    <p class="flush-bottom">
-      This cannot be undone, and there is no way to recover an account
-      afterwards. Signing in again later builds a new account with a new rating.
+<main class="doc">
+  <div class="shell">
+    <h1>Delete your account</h1>
+    <p class="stamp">Two ways &middot; both permanent</p>
+    <p class="lede">
+      If you can still open the app, the first is immediate and needs nothing
+      from anyone.
     </p>
-  </div>
 
-  <div class="note">
+    <h2>From inside the app</h2>
     <p>
-      <strong>One thing that is kept.</strong> If you use the form below, the
-      request itself — the address you give and the date — is retained as the
-      record that you asked and that it was carried out. It is not linked to a
-      deleted account, because there is no longer one to link it to.
+      Open <strong>Settings</strong>, go to <strong>Delete account</strong>, and
+      confirm. You are already signed in, so this happens straight away &mdash;
+      your account is erased at once and you are signed out. Nothing is queued and
+      nobody reviews it.
+    </p>
+
+    <h2>By asking here</h2>
+    <p>
+      Use this if you can no longer sign in &mdash; a lost phone, a sign-in method
+      you cannot reach any more. This page cannot tell who you are, so it records
+      a request rather than deleting anything. You are answered at the address you
+      give, and the account is erased once it is clear which one you mean. This is
+      completed within 30 days.
+    </p>
+
+    <div class="panel">
+      <h3>What is erased, either way</h3>
+      <ul>
+        <li>Your account, display name and age bracket</li>
+        <li>Every way of signing in to it, including any stored password hash</li>
+        <li>Your ratings, and the games you played</li>
+        <li>Tournament and private room membership</li>
+        <li>Push notification tokens, so notifications stop</li>
+        <li>Blocks you set, and reports you filed</li>
+      </ul>
+      <p>
+        This cannot be undone, and there is no way to recover an account
+        afterwards. Signing in again later starts a new account with a new rating.
+      </p>
+    </div>
+
+    <div class="warn">
+      <p>
+        <strong>One thing is kept.</strong> If you use the form below, the request
+        itself &mdash; the address you give and the date &mdash; is retained as
+        the record that you asked and that it was carried out. It is not linked to
+        a deleted account, because there is no longer one to link it to.
+      </p>
+    </div>
+
+    <h2>Request deletion</h2>
+    <form id="form" novalidate>
+      <label for="email">Your email address</label>
+      <p class="hint">Where the confirmation goes. If you signed in with an email address, use that one.</p>
+      <input type="email" id="email" name="email" required autocomplete="email" placeholder="you@example.com">
+
+      <label for="account_ref">Anything that identifies the account</label>
+      <p class="hint">Optional, but it makes the account far easier to find &mdash; your display name in the app, or how you signed in.</p>
+      <input type="text" id="account_ref" name="account_ref" maxlength="500" placeholder="Display name, or how you signed in">
+
+      <label for="reason">Why, if you would like to say</label>
+      <p class="hint">Optional. Only used to spot a pattern in why people leave.</p>
+      <select id="reason" name="reason">
+        <option value="">Rather not say</option>
+        <option value="stopping">I have stopped playing</option>
+        <option value="privacy">Privacy reasons</option>
+        <option value="duplicate">I have another account</option>
+        <option value="problem">Something went wrong</option>
+        <option value="other">Something else</option>
+      </select>
+
+      <label class="check" for="confirm">
+        <input type="checkbox" id="confirm" name="confirm" required>
+        <span>I understand my account and its data will be permanently erased, and that this cannot be undone.</span>
+      </label>
+
+      <button type="submit" class="btn" id="submit">Request deletion</button>
+      <div class="result" id="result" role="status" aria-live="polite"></div>
+    </form>
+
+    <h2>Contact</h2>
+    <p>
+      If the form will not work for you, write to
+      <a href="mailto:vigneshsrinivasan772@gmail.com">vigneshsrinivasan772@gmail.com</a>
+      and it is handled the same way.
     </p>
   </div>
-
-  <h2>Request deletion</h2>
-  <form id="form" novalidate>
-    <label for="email">Your email address</label>
-    <p class="hint">Where the confirmation goes. If you signed in with an email address, use that one.</p>
-    <input type="email" id="email" name="email" required autocomplete="email" placeholder="you@example.com">
-
-    <label for="account_ref">Anything that identifies the account</label>
-    <p class="hint">Optional, but it makes the account far easier to find — your display name in the app, or how you signed in.</p>
-    <input type="text" id="account_ref" name="account_ref" maxlength="500" placeholder="Display name, or how you signed in">
-
-    <label for="reason">Why, if you would like to say</label>
-    <p class="hint">Optional. It is only used to spot a pattern in why people leave.</p>
-    <select id="reason" name="reason">
-      <option value="">Rather not say</option>
-      <option value="stopping">I have stopped playing</option>
-      <option value="privacy">Privacy reasons</option>
-      <option value="duplicate">I have another account</option>
-      <option value="problem">Something went wrong</option>
-      <option value="other">Something else</option>
-    </select>
-
-    <label class="confirm" for="confirm">
-      <input type="checkbox" id="confirm" name="confirm" required>
-      <span>I understand my account and its data will be permanently erased, and that this cannot be undone.</span>
-    </label>
-
-    <button type="submit" id="submit">Request deletion</button>
-    <div class="result" id="result" role="status" aria-live="polite"></div>
-  </form>
-
-  <h2>Contact</h2>
-  <p>
-    If the form will not work for you, write to
-    <a href="mailto:vigneshsrinivasan772@gmail.com">vigneshsrinivasan772@gmail.com</a>
-    and it will be handled the same way.
-  </p>
 </main>
 
-<footer>
-  <div class="footer-inner">
-    <a href="/privacy">Privacy</a>
-    <a href="/terms">Terms</a>
+<footer class="foot">
+  <div class="shell">
+    <img class="foot-mark" src="/assets/knight-brass.png" alt="" width="44" height="44">
+    <a href="/privacy-policy">Privacy</a>
+    <a href="/terms-and-conditions">Terms</a>
     <a href="/delete-account">Delete account</a>
-    <span class="spacer">ChessMate</span>
+    <a href="mailto:vigneshsrinivasan772@gmail.com">Contact</a>
+    <span class="push">CHESSMATE</span>
   </div>
 </footer>
-
-<script src="/delete-account.js"></script>
+<script src="/delete-account.js?v=624cfe59"></script>
 </body>
 </html>
