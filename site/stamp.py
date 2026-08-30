@@ -18,12 +18,20 @@ import re
 import sys
 
 PUBLIC = pathlib.Path(__file__).parent / "public"
-ASSETS = ["styles.css", "opening.js", "delete-account.js"]
+
+# Code, plus the images. A changed logo is exactly the case this exists for:
+# the file keeps its name, so without a new stamp the old one is served from
+# cache and the update looks like it did not happen.
+CODE = ["styles.css", "opening.js", "delete-account.js"]
 
 
 def main() -> int:
+    targets = list(CODE)
+    for image in sorted(PUBLIC.glob("assets/**/*.png")):
+        targets.append(str(image.relative_to(PUBLIC)))
+
     stamps = {}
-    for name in ASSETS:
+    for name in targets:
         path = PUBLIC / name
         if not path.exists():
             print(f"missing {name}", file=sys.stderr)
