@@ -175,6 +175,7 @@ class _HotSeatPageState extends State<HotSeatPage> {
           moves: [for (final ply in _history) ply.move],
           sans: [for (final ply in _history) ply.san],
           orientation: _orientation,
+          gameId: _recordedGameId,
         ),
       ),
     );
@@ -196,6 +197,9 @@ class _HotSeatPageState extends State<HotSeatPage> {
   /// one phone and it left no trace, which is a strange thing for a game to do.
   /// Recorded from White's point of view, since there is no "you" here — both
   /// players are sitting at the same device.
+  /// The id this game was filed under, once it has been.
+  String? _recordedGameId;
+
   void _recordResult(Position finished) {
     if (_history.isEmpty) return;
     final outcome = finished.isCheckmate
@@ -206,10 +210,12 @@ class _HotSeatPageState extends State<HotSeatPage> {
         : finished.isStalemate
             ? 'stalemate'
             : 'insufficient_material';
+    final id = const Uuid().v4();
+    _recordedGameId = id;
     unawaited(
       GameStore.instance.recordFinished(
         LocalGame(
-          id: const Uuid().v4(),
+          id: id,
           opponent: 'hot_seat',
           level: null,
           outcome: outcome,

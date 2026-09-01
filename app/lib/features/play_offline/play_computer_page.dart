@@ -283,6 +283,9 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
   }
 
   /// Files the finished game and stops offering to resume it.
+  /// The id this game was filed under, once it has been.
+  String? _recordedGameId;
+
   void _recordResult() {
     final label = _terminationLabel(_position);
     final outcome = _resigned
@@ -314,10 +317,14 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
       level: widget.level.level,
     ));
     _celebrate(outcome, termination);
+    // Kept so the review this game opens is filed against the same game the
+    // history list shows, rather than against nothing.
+    final id = const Uuid().v4();
+    _recordedGameId = id;
     unawaited(
       GameStore.instance.recordFinished(
         LocalGame(
-          id: const Uuid().v4(),
+          id: id,
           opponent: 'computer',
           level: widget.level.level,
           outcome: outcome,
@@ -522,6 +529,7 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
           moves: [for (final ply in _history) ply.move],
           sans: [for (final ply in _history) ply.san],
           orientation: widget.playerSide,
+          gameId: _recordedGameId,
         ),
       ),
     );

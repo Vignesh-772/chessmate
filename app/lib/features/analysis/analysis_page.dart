@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../core/settings.dart';
 import '../board/chess_board.dart';
 import '../puzzles/puzzle.dart';
+import '../record/game_review.dart';
 import '../engine/engine_adapter.dart';
 import '../engine/isolate_engine.dart';
 import '../eval/eval.dart';
@@ -20,14 +21,24 @@ class AnalysisPage extends StatefulWidget {
     required this.sans,
     this.orientation = Side.white,
     this.engine,
+    this.gameId,
   });
 
   /// One longer than [moves]: the position before each move, plus the final one.
   final List<Position> positions;
   final List<NormalMove> moves;
   final List<String> sans;
+
+  /// The side being reviewed. Everything the screen keeps — the mistakes, the
+  /// accuracy — is about this player's own moves.
   final Side orientation;
   final EngineAdapter? engine;
+
+  /// The game this is, as history knows it. Null for a position reached some
+  /// other way, in which case the review is shown and not filed: a record of
+  /// games has to be a record of games, and a number with no game behind it
+  /// cannot be looked up again.
+  final String? gameId;
 
   @override
   State<AnalysisPage> createState() => _AnalysisPageState();
@@ -64,7 +75,25 @@ class _AnalysisPageState extends State<AnalysisPage> {
     if (!mounted) return;
     setState(() => _done = true);
     await _keepWorstMistakes();
+    await _fileReview();
   }
+
+  /// Records how this game went, so a month of them adds up to a record.
+  ///
+  /// Only ever the reviewed player's own moves — see [GameReview.of]. Filed
+  /// here rather than at the end of the game because this is where the engine
+  /// has already done the work: running a full sweep on every finished game
+  /// would cost a minute of battery for a number nobody had asked to see.
+  Future<void> _fileReview() async {
+    final id = widget.gameId;
+    if (id == null) return;
+    final review = GameReview.of(id, _assessments, widget.orientation);
+    if (review == null) return;
+    await ReviewStore.instance.save(review);
+    if (mounted) setState(() => _review = review);
+  }
+
+  GameReview? _review;
 
   /// Files the player's worst moves as puzzles, without being asked.
   ///
@@ -149,7 +178,7 @@ class _AnalysisPageState extends State<AnalysisPage> {
           children: [
             if (!_done)
               LinearProgressIndicator(value: _progress == 0 ? null : _progress),
-            if (_done) _Summary(assessments: _assessments),
+            if (_done) _Summary(assessments: _assessments, review: _review),
             // Says where they went, so the practice set is somewhere the
             // player knows to look rather than a chip that quietly stops
             // being greyed out.
@@ -277,9 +306,12 @@ Color qualityColour(MoveQuality quality, ColorScheme scheme) =>
     };
 
 class _Summary extends StatelessWidget {
-  const _Summary({required this.assessments});
+  const _Summary({required this.assessments, this.review});
 
   final List<MoveAssessment> assessments;
+
+  /// The reviewed player's own figures, when this game is one that gets filed.
+  final GameReview? review;
 
   @override
   Widget build(BuildContext context) {
@@ -325,9 +357,39 @@ class _Summary extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(child: column(Side.white)),
           Expanded(child: column(Side.black)),
+          // One number for the whole game, for somebody who wants to know how
+          // it went without reading six categories. Only ever theirs.
+          if (review case final review?)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  '${review.accuracy.round()}%',
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: qualityColour(
+                      switch (review.accuracy) {
+                        >= 85 => MoveQuality.best,
+                        >= 70 => MoveQuality.good,
+                        >= 55 => MoveQuality.inaccuracy,
+                        _ => MoveQuality.mistake,
+                      },
+                      theme.colorScheme,
+                    ),
+                  ),
+                ),
+                Text(
+                  'your accuracy',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
         ],
       ),
     );

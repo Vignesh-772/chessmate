@@ -6,6 +6,7 @@ import '../../core/config/app_config.dart';
 import '../../core/config/config_client.dart';
 import '../analysis/analysis_page.dart';
 import '../home/home_style.dart';
+import '../record/record_page.dart';
 import 'history.dart';
 
 /// Every game, online and offline, newest first.
@@ -81,6 +82,7 @@ class _HistoryPageState extends State<HistoryPage> {
           moves: replayed.moves,
           sans: replayed.sans,
           orientation: game.playedWhite ? Side.white : Side.black,
+          gameId: game.id,
         ),
       ),
     );
@@ -94,6 +96,17 @@ class _HistoryPageState extends State<HistoryPage> {
           foregroundColor: buff,
           elevation: 0,
           title: const Text('Your games'),
+          actions: [
+            IconButton(
+              tooltip: 'Your record',
+              icon: const Icon(Icons.insights_outlined),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => RecordPage(client: widget.client),
+                ),
+              ),
+            ),
+          ],
         ),
         body: SafeArea(
           top: false,

@@ -277,6 +277,7 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
           moves: replayed.moves,
           sans: replayed.sans,
           orientation: _colour,
+          gameId: _gameId,
         ),
       ),
     );

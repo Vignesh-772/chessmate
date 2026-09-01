@@ -102,6 +102,7 @@ class _ProfilePageState extends State<ProfilePage> {
           moves: replayed.moves,
           sans: replayed.sans,
           orientation: game.playedWhite ? Side.white : Side.black,
+          gameId: game.id,
         ),
       ),
     );
