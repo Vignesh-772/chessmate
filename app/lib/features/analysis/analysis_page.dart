@@ -63,7 +63,49 @@ class _AnalysisPageState extends State<AnalysisPage> {
     }
     if (!mounted) return;
     setState(() => _done = true);
+    await _keepWorstMistakes();
   }
+
+  /// Files the player's worst moves as puzzles, without being asked.
+  ///
+  /// "Your mistakes" was permanently empty, and so permanently greyed out: the
+  /// only way in was to open review, scrub to a bad move and tap Practise,
+  /// which is a thing almost nobody does. The set is meant to be the one place
+  /// in the app with no content pipeline — every puzzle a position the player
+  /// has already got wrong — and that only works if finishing a game fills it.
+  ///
+  /// Only the player's own moves, and only the worst few: a bad game should
+  /// leave three things to work on, not thirty.
+  Future<void> _keepWorstMistakes() async {
+    final theirs = [
+      for (final a in _assessments)
+        if (a.mover == widget.orientation &&
+            a.bestMove != null &&
+            (a.quality == MoveQuality.blunder ||
+                a.quality == MoveQuality.mistake))
+          a,
+    ]..sort((a, b) => b.centipawnLoss.compareTo(a.centipawnLoss));
+
+    for (final assessment in theirs.take(_keepPerGame)) {
+      await PuzzleStore.instance.save(_puzzleFor(assessment));
+    }
+    if (mounted) setState(() => _kept = theirs.take(_keepPerGame).length);
+  }
+
+  /// Few enough that the set stays a to-do list rather than a backlog.
+  static const _keepPerGame = 3;
+
+  /// How many were filed from this game, so the screen can say so.
+  int _kept = 0;
+
+  Puzzle _puzzleFor(MoveAssessment assessment) => Puzzle(
+        name: 'Move ${assessment.moveNumber}',
+        theme: '${assessment.quality.label} in your game',
+        fen: widget.positions[assessment.ply].fen,
+        solution: assessment.bestMove!.uci,
+        solutionSan: assessment.bestSan ?? assessment.bestMove!.uci,
+        hint: 'You played ${assessment.san} here.',
+      );
 
   MoveAssessment? get _current =>
       _cursor > 0 && _cursor - 1 < _assessments.length
@@ -74,17 +116,7 @@ class _AnalysisPageState extends State<AnalysisPage> {
   /// answer. This is where the "your mistakes" set comes from: no content
   /// pipeline, and every puzzle is one they have already failed once.
   Future<void> _practise(MoveAssessment assessment) async {
-    final before = widget.positions[assessment.ply];
-    await PuzzleStore.instance.save(
-      Puzzle(
-        name: 'Move ${assessment.moveNumber}',
-        theme: '${assessment.quality.label} in your game',
-        fen: before.fen,
-        solution: assessment.bestMove!.uci,
-        solutionSan: assessment.bestSan ?? assessment.bestMove!.uci,
-        hint: 'You played ${assessment.san} here.',
-      ),
-    );
+    await PuzzleStore.instance.save(_puzzleFor(assessment));
     if (!mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(const SnackBar(content: Text('Saved to your mistakes')));
@@ -118,6 +150,31 @@ class _AnalysisPageState extends State<AnalysisPage> {
             if (!_done)
               LinearProgressIndicator(value: _progress == 0 ? null : _progress),
             if (_done) _Summary(assessments: _assessments),
+            // Says where they went, so the practice set is somewhere the
+            // player knows to look rather than a chip that quietly stops
+            // being greyed out.
+            if (_kept > 0)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Row(
+                  children: [
+                    Icon(Icons.school_outlined,
+                        size: 15, color: theme.colorScheme.onSurfaceVariant),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        _kept == 1
+                            ? 'Your worst move is saved under Your mistakes.'
+                            : 'Your $_kept worst moves are saved under Your '
+                                'mistakes.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             Expanded(
               flex: 5,
               child: Padding(

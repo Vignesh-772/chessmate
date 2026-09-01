@@ -31,14 +31,6 @@ Future<SignInOutcome> ensureSignedIn(
   if (!context.mounted) return SignInOutcome.cancelled;
 
   switch (choice.route) {
-    case AgeGateRoute.email:
-      if (!context.mounted) return SignInOutcome.cancelled;
-      final credentials = await EmailSignInSheet.show(context);
-      if (credentials == null) return SignInOutcome.cancelled;
-      if (await auth.signInWithEmail(credentials.email, credentials.password)) {
-        return SignInOutcome.signedIn;
-      }
-
     case AgeGateRoute.google:
       final outcome = await _signInWithGoogle(context, auth, google);
       // Only a network failure is worth the retry sheet. Everything else about
@@ -63,7 +55,7 @@ Future<SignInOutcome> ensureSignedIn(
 ///
 /// Returns null — and only null — when the caller should fall through to the
 /// shared "could not reach ChessMate" retry, which is the one failure Google
-/// and the other routes have in common.
+/// and starting a new account have in common.
 Future<SignInOutcome?> _signInWithGoogle(
   BuildContext context,
   AuthClient auth,
@@ -248,111 +240,6 @@ class ConnectionProblem extends StatelessWidget {
                   ),
                 ),
               ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Collects an email and password for signing back in.
-class EmailSignInSheet extends StatefulWidget {
-  const EmailSignInSheet({super.key});
-
-  static Future<({String email, String password})?> show(BuildContext context) =>
-      showModalBottomSheet<({String email, String password})>(
-        context: context,
-        isScrollControlled: true,
-        showDragHandle: true,
-        builder: (_) => const EmailSignInSheet(),
-      );
-
-  @override
-  State<EmailSignInSheet> createState() => _EmailSignInSheetState();
-}
-
-class _EmailSignInSheetState extends State<EmailSignInSheet> {
-  final _email = TextEditingController();
-  final _password = TextEditingController();
-  bool _reveal = false;
-
-  @override
-  void dispose() {
-    _email.dispose();
-    _password.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    final email = _email.text.trim();
-    if (email.isEmpty || _password.text.isEmpty) return;
-    Navigator.of(context).pop((email: email, password: _password.text));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          24,
-          4,
-          24,
-          24 + MediaQuery.of(context).viewInsets.bottom,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Welcome back', style: theme.textTheme.headlineSmall),
-            const SizedBox(height: 6),
-            Text(
-              'Your rating, games and player id are waiting where you left '
-              'them.',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 18),
-            TextField(
-              controller: _email,
-              autofocus: true,
-              keyboardType: TextInputType.emailAddress,
-              autofillHints: const [AutofillHints.email],
-              textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(
-                labelText: 'Email',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _password,
-              obscureText: !_reveal,
-              autofillHints: const [AutofillHints.password],
-              onSubmitted: (_) => _submit(),
-              decoration: InputDecoration(
-                labelText: 'Password',
-                border: const OutlineInputBorder(),
-                suffixIcon: IconButton(
-                  tooltip: _reveal ? 'Hide' : 'Show',
-                  icon: Icon(
-                    _reveal ? Icons.visibility_off : Icons.visibility,
-                    size: 18,
-                  ),
-                  onPressed: () => setState(() => _reveal = !_reveal),
-                ),
-              ),
-            ),
-            const SizedBox(height: 18),
-            SizedBox(
-              width: double.infinity,
-              height: 50,
-              child: FilledButton(
-                onPressed: _submit,
-                child: const Text('Sign in'),
-              ),
             ),
           ],
         ),

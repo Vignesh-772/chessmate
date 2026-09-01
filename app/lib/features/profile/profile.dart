@@ -252,21 +252,9 @@ class ProfileClient {
     }
   }
 
-  /// Attaches an email and password to this account.
+  /// Attaches a Google identity to this account.
   ///
-  /// Not a sign-up: the account already exists and is holding the player's
-  /// rating. This is how they get back to it from another phone.
-  Future<String?> linkEmail(String email, String password) =>
-      _authPost('/v1/auth/email/link', {
-        'email': email,
-        'password': password,
-      });
-
-  /// Attaches a Google or Apple identity to this account.
-  ///
-  /// Returns the server's message, or null on success. Until this deployment
-  /// has OAuth credentials the server says so plainly, which is the honest
-  /// thing to show rather than a button that appears to do nothing.
+  /// Returns the server's message, or null on success.
   Future<String?> link(String provider, String token) =>
       _authPost('/v1/auth/link', {'provider': provider, 'token': token});
 

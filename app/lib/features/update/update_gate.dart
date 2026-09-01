@@ -4,11 +4,23 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/config/app_config.dart';
 import '../../core/config/config_client.dart';
 
+/// The Android application id, as Gradle sets it.
+///
+/// Duplicated here because a Play listing URL is built from it and Dart cannot
+/// read build.gradle.kts. `update_gate_test.dart` reads the Gradle file and
+/// fails if the two drift — which they had: this pointed at
+/// `com.chessmate.chessmate`, a listing that does not exist, so the one button
+/// on a forced-update screen opened a Play page saying the app was not found.
+const androidApplicationId = 'in.vickapp.chessmate';
+
 /// Where to send someone who needs to update.
 const _storeUrls = {
   TargetPlatformKind.android:
-      'https://play.google.com/store/apps/details?id=com.chessmate.chessmate',
-  TargetPlatformKind.ios: 'https://apps.apple.com/app/id000000000',
+      'https://play.google.com/store/apps/details?id=$androidApplicationId',
+  // No App Store listing yet. Null rather than a placeholder id: an absent
+  // link hides the button, where `id000000000` opens a page that says the item
+  // is unavailable, which reads as the app being pulled.
+  TargetPlatformKind.ios: null,
 };
 
 /// Stands between the app and a build the server will not talk to.
@@ -38,6 +50,9 @@ class UpdateGate extends StatefulWidget {
 
 class _UpdateGateState extends State<UpdateGate> {
   bool _dismissed = false;
+
+  bool get _hasStore =>
+      widget.onOpenStore != null || _storeUrls[widget.config.platform] != null;
 
   Future<void> _openStore() async {
     if (widget.onOpenStore != null) {
@@ -70,9 +85,14 @@ class _UpdateGateState extends State<UpdateGate> {
                   ? 'This version can no longer play online. Everything you have '
                       'saved is still here.'
                   : widget.config.config.update.body),
-          primaryLabel:
-              gate == GateDecision.maintenance ? null : 'Get the update',
-          onPrimary: gate == GateDecision.maintenance ? null : _openStore,
+          // No label without somewhere to send them: a button that opens
+          // nothing is worse than a screen that only explains.
+          primaryLabel: gate == GateDecision.maintenance || !_hasStore
+              ? null
+              : 'Get the update',
+          onPrimary: gate == GateDecision.maintenance || !_hasStore
+              ? null
+              : _openStore,
           onContinueOffline: () => setState(() => _dismissed = true),
         );
       },

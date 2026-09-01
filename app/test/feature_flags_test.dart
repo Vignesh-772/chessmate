@@ -4,6 +4,7 @@ import 'package:chessmate/core/auth/auth_client.dart';
 import 'package:chessmate/core/config/app_config.dart';
 import 'package:chessmate/core/config/config_client.dart';
 import 'package:chessmate/core/config/remote_config_source.dart';
+import 'package:chessmate/core/storage/game_store.dart';
 import 'package:chessmate/features/engine/difficulty.dart';
 import 'package:chessmate/features/home/home_page.dart';
 import 'package:flutter/material.dart';
@@ -122,6 +123,42 @@ void main() {
 
       expect(find.text('Daily puzzle'), findsOneWidget);
       expect(find.text('Two players'), findsOneWidget);
+    });
+
+    testWidgets('a brand-new device is pointed at the course', (tester) async {
+      // The course sat in a chip near the bottom of a page whose top half is a
+      // board and a Play button. Somebody who does not know how a knight moves
+      // does not scroll looking for a lesson.
+      final config = await configWith(flags: {});
+      await pumpHome(tester, config);
+
+      expect(find.text('New to chess?'), findsOneWidget);
+    });
+
+    testWidgets('and stops being pointed at it once they have played',
+        (tester) async {
+      // The nudge is for the first minute, not for every launch.
+      final config = await configWith(flags: {});
+      SharedPreferences.setMockInitialValues({
+        'games_finished': jsonEncode([
+          {
+            'id': 'a',
+            'opponent': 'computer',
+            'level': 2,
+            'outcome': 'win',
+            'termination': 'checkmate',
+            'moves': 'e2e4 e7e5',
+            'ply_count': 2,
+            'played_white': true,
+            'played_at': '2026-08-01T00:00:00Z',
+            'synced': false,
+          }
+        ]),
+      });
+      GameStore.instance.resetForTesting();
+      await pumpHome(tester, config);
+
+      expect(find.text('New to chess?'), findsNothing);
     });
 
     testWidgets('takes the computer opponent away without emptying the tab',

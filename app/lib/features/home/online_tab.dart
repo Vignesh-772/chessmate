@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../core/auth/auth_client.dart';
+import '../../core/auth/google_identity.dart';
 import '../../core/config/app_config.dart';
 import '../../core/config/config_client.dart';
 import '../../core/firebase/push_registration.dart';
@@ -38,6 +39,7 @@ class OnlineTab extends StatefulWidget {
     required this.apiBaseUrl,
     this.voiceTransport,
     this.config,
+    this.googleIdentity,
   });
 
   final AuthClient auth;
@@ -46,6 +48,9 @@ class OnlineTab extends StatefulWidget {
 
   /// Which features are on. Null means everything.
   final ConfigClient? config;
+
+  /// Injected in tests so linking does not reach for the real SDK.
+  final GoogleIdentitySource? googleIdentity;
 
   @override
   State<OnlineTab> createState() => _OnlineTabState();
@@ -228,10 +233,31 @@ class _OnlineTabState extends State<OnlineTab> {
           client: ProfileClient(baseUrl: _api, accessToken: token),
           onOpenHistory: () => _openHistory(token),
           config: widget.config,
+          onLinkGoogle: _linkGoogle,
         ),
       ),
     );
     if (mounted) unawaited(_refresh());
+  }
+
+  /// Runs the Google flow and attaches the identity to this account.
+  ///
+  /// Lives here rather than in the profile screen because this is where the
+  /// `AuthClient` is: the profile used to post an empty token through its own
+  /// client, which could only ever be refused. Returns what to tell the
+  /// player, or null when it worked.
+  Future<String?> _linkGoogle() async {
+    final attempt = await (widget.googleIdentity ??
+            PluginGoogleIdentitySource())
+        .signIn();
+    final idToken = attempt.idToken;
+    if (idToken == null) {
+      // Backing out of the account chooser is a decision, not a failure.
+      if (attempt.trouble == GoogleTrouble.cancelled) return null;
+      return 'Google sign-in did not complete. Try again in a moment.';
+    }
+    if (await widget.auth.linkGoogle(idToken)) return null;
+    return widget.auth.lastError ?? 'That Google account could not be linked.';
   }
 
   Future<void> _openLeaderboard() async {

@@ -47,6 +47,12 @@ class _OfflineTabState extends State<OfflineTab> {
   /// anything worth opening the games list for.
   int _played = 0;
 
+  /// Nobody has played a game or opened a lesson on this device yet.
+  bool get _isNewHere =>
+      _played == 0 &&
+      _resumable == null &&
+      TutorialProgress.instance.completed == 0;
+
   DifficultyLadder _resolveLadder() {
     final served = widget.config?.config.difficulty;
     if (served == null || served.isEmpty) return DifficultyLadder.defaults();
@@ -201,6 +207,14 @@ class _OfflineTabState extends State<OfflineTab> {
 
     return CustomScrollView(
       slivers: [
+        // A first-time player lands on a board and a Play button, with the
+        // course filed under a chip near the bottom of the page. Somebody who
+        // does not know how a knight moves does not scroll looking for a
+        // lesson; they tap Play, lose, and leave. This is the one moment the
+        // nudge is worth making, and it stops the moment they have used
+        // either.
+        if (_isNewHere && _flag(Feature.tutorial))
+          SliverToBoxAdapter(child: _LearnCard(onStart: _openTutorial)),
         if (_resumable case final game? when computer)
           SliverToBoxAdapter(
             child: _ResumeCard(
@@ -529,6 +543,70 @@ class _ResumeCard extends StatelessWidget {
                 child: const Text('Resume'),
               ),
             ],
+          ),
+        ),
+      );
+}
+
+
+/// The one nudge a brand-new player gets towards the course.
+///
+/// Shown only until they have played a game or started a lesson, and it is a
+/// card rather than a chip because the whole problem it solves is that the
+/// course was findable only by somebody already looking for it.
+class _LearnCard extends StatelessWidget {
+  const _LearnCard({required this.onStart});
+
+  final VoidCallback onStart;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+        child: Material(
+          color: raised,
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            onTap: onStart,
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: brass.withValues(alpha: 0.45)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.school_outlined, color: brass, size: 22),
+                  const SizedBox(width: 14),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'New to chess?',
+                          style: TextStyle(
+                            color: buff,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        SizedBox(height: 3),
+                        Text(
+                          'Learn how every piece moves, one at a time, on a '
+                          'board you can touch.',
+                          style: TextStyle(
+                            color: muted,
+                            fontSize: 12.5,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right, color: muted),
+                ],
+              ),
+            ),
           ),
         ),
       );

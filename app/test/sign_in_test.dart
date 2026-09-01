@@ -52,6 +52,21 @@ void main() {
     sent = [];
   });
 
+  testWidgets('there is one way back into an account, and it is Google',
+      (tester) async {
+    // There were two: "Continue with Google" and "I already have an account",
+    // which took an email and a password. Two ways in is how somebody signs in
+    // with one of them and is then asked, on their own profile, to connect the
+    // other — the same question twice about an account they are already
+    // holding.
+    await run(tester, client());
+
+    expect(find.text('Continue with Google'), findsOneWidget);
+    expect(find.text('I already have an account'), findsNothing);
+    expect(find.byType(TextField), findsNothing,
+        reason: 'no email or password is collected anywhere in this flow');
+  });
+
   testWidgets('signing in asks for an age group instead of assuming one',
       (tester) async {
     // Regression guard. The old path called signInAsGuest(AgeBracket.adult)

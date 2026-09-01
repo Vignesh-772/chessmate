@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' as io;
 
 import 'package:chessmate/core/config/app_config.dart';
 import 'package:chessmate/core/config/config_client.dart';
@@ -27,6 +28,27 @@ Widget gated(ConfigClient config) => MaterialApp(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('the Play listing is the one this app is actually published under', () {
+    // The forced-update screen has exactly one button, and it pointed at
+    // `com.chessmate.chessmate` — a listing that does not exist. Somebody shut
+    // out of online play tapped Get the update and Play told them the app was
+    // not found, which reads as the app having been pulled.
+    //
+    // Gradle owns the id, so read it from Gradle rather than trusting two
+    // strings to stay equal.
+    final gradle =
+        io.File('android/app/build.gradle.kts').readAsStringSync();
+    final applicationId = RegExp(r'applicationId\s*=\s*"([^"]+)"')
+        .firstMatch(gradle)
+        ?.group(1);
+
+    expect(applicationId, isNotNull,
+        reason: 'no applicationId found in build.gradle.kts');
+    expect(androidApplicationId, applicationId,
+        reason: 'the store link is built from this, and a wrong id sends '
+            'everybody who is blocked to a Play page that does not exist');
+  });
 
   testWidgets('an allowed build sees the app and nothing else', (tester) async {
     final config = clientFor(200, body: jsonEncode(AppConfig.fallback.toJson()));
