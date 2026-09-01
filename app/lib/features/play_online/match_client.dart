@@ -62,6 +62,15 @@ class MatchClient extends ChangeNotifier {
   bool _connected = false;
   bool get isConnected => _connected;
 
+  /// Whether a retry is scheduled or in flight.
+  ///
+  /// Distinct from simply not being connected, and the distinction is the
+  /// whole of what a player needs to know: a drop the client is working on is
+  /// something to wait out, and a drop it has given up on — an expired session,
+  /// a build the server will not talk to — is something to act on. Both looked
+  /// identical, which is why a wobble on the train read as the game freezing.
+  bool get isReconnecting => !_connected && !_closedByUs && _reconnect != null;
+
   /// Increments per move so a rejection can be matched to the optimistic move
   /// that caused it.
   int _sequence = 0;
@@ -157,6 +166,10 @@ class MatchClient extends ChangeNotifier {
     final delay = Duration(milliseconds: 400 * (1 << (_attempt - 1)));
     _reconnect?.cancel();
     _reconnect = Timer(delay, _attach);
+    // Again, now that a retry is actually scheduled: the notification above
+    // went out while `isReconnecting` was still false, so a listener reading it
+    // there would have been told this was a dead connection.
+    notifyListeners();
   }
 
   void _send(Map<String, dynamic> message) {

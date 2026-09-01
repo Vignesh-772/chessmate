@@ -333,6 +333,7 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
     _voice?.dispose();
     _tick?.cancel();
     _celebration?.cancel();
+    _recovered?.cancel();
     _events?.cancel();
     widget.client.removeListener(_onConnectionChanged);
     // Deliberately NOT closing the client: the screen that opened this one owns
@@ -376,13 +377,45 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
     return false;
   }
 
+  /// True while the socket is down and the client is still retrying.
+  bool _reconnecting = false;
+
+  /// Cleared a few seconds after the connection returns.
+  Timer? _recovered;
+
+  /// Keeps the banner honest about what is happening to the connection.
+  ///
+  /// A drop used to put "Connection lost." on screen and then say nothing
+  /// further — not that it was retrying, and not when it came back. During a
+  /// rated game with both clocks running, silence is the worst of the three
+  /// things it could have said.
   void _onConnectionChanged() {
     if (!mounted) return;
+    final client = widget.client;
+    final wasDown = _reconnecting;
+
     setState(() {
-      _notice = widget.client.isConnected
-          ? null
-          : widget.client.lastDisconnect?.message;
+      _reconnecting = client.isReconnecting;
+      if (client.isConnected) {
+        // Only worth saying if they saw it go. The server pushes the game
+        // state on every fresh connection, so by the time this shows, the
+        // board and both clocks have already been reconciled against it.
+        _notice = wasDown ? 'Back online. Your game is up to date.' : null;
+      } else if (client.isReconnecting) {
+        _notice = 'Connection lost. Reconnecting…';
+      } else {
+        // Not retrying: an expired session, or a build the server refuses.
+        // That needs an answer from the player, so it stays on screen.
+        _notice = client.lastDisconnect?.message;
+      }
     });
+
+    _recovered?.cancel();
+    if (client.isConnected && wasDown) {
+      _recovered = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => _notice = null);
+      });
+    }
   }
 
   void _onEvent(ServerEvent event) {
