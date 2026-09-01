@@ -1,11 +1,17 @@
 import 'package:chessmate/features/about/about_page.dart';
 import 'package:chessmate/features/about/app_version.dart';
 import 'package:chessmate/features/about/debug_page.dart';
+import 'package:chessmate/core/auth/auth_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+  storeReviewAccessTests();
 
   group('the version', () {
     test('reads as a person would write it', () {
@@ -110,6 +116,87 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
 
       expect(find.text('Diagnostics'), findsNothing);
+    });
+  });
+}
+
+/// The one place email sign-in still exists, and the reasons it is there.
+void storeReviewAccessTests() {
+  const version = AppVersion(
+    name: '1.0.0',
+    build: '63',
+    packageName: 'in.vickapp.chessmate',
+    apiBaseUrl: 'https://api.chessmate.vickyapp.in',
+  );
+
+  AuthClient authWith(int status, {String body = '{}'}) => AuthClient(
+        baseUrl: 'https://example.invalid',
+        httpClient: MockClient((_) async => http.Response(body, status)),
+      );
+
+  /// Pumps diagnostics and scrolls to the bottom, where the sign-in lives —
+  /// the list is long enough that the section is off-screen on first paint.
+  Future<void> pumpDebug(WidgetTester tester, {AuthClient? auth}) async {
+    await tester.pumpWidget(
+      MaterialApp(home: DebugPage(version: version, auth: auth)),
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.pumpAndSettle();
+  }
+
+  group('store review access', () {
+    testWidgets('is not offered anywhere a player will find it',
+        (tester) async {
+      // The whole point of moving it here: a player who signs in with Google
+      // must never then be asked about an email. If this appears on About
+      // itself, that has happened again.
+      await tester.pumpWidget(const MaterialApp(home: AboutPage()));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.text('Sign in with email'), findsNothing);
+      expect(find.text('Store review access'), findsNothing);
+    });
+
+    testWidgets('is absent from diagnostics with no session to act on',
+        (tester) async {
+      await pumpDebug(tester);
+      expect(find.text('Store review access'), findsNothing);
+    });
+
+    testWidgets('opens a form once diagnostics has one', (tester) async {
+      await pumpDebug(tester, auth: authWith(200));
+      expect(find.text('Store review access'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Sign in with email'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(TextField), findsNWidgets(2));
+    });
+
+    testWidgets('shows the server\'s own words when it refuses',
+        (tester) async {
+      // A reviewer who mistypes a password has to be told that, not "something
+      // went wrong" — they get one attempt at understanding before they fail
+      // the submission.
+      final auth = authWith(
+        401,
+        body: '{"error":"bad_credentials",'
+            '"message":"That email and password do not match an account."}',
+      );
+      await pumpDebug(tester, auth: auth);
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Sign in with email'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField).first, 'a@b.test');
+      await tester.enterText(find.byType(TextField).last, 'wrong');
+      await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('That email and password do not match an account.'),
+        findsOneWidget,
+      );
     });
   });
 }

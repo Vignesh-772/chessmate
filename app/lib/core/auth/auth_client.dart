@@ -113,6 +113,42 @@ class AuthClient extends ChangeNotifier {
     return _exchange('device', await deviceId(), bracket, displayName);
   }
 
+  /// Signs in to an account that already has an email linked.
+  ///
+  /// Deliberately not reachable from the account flow — that is Google only.
+  /// This exists for one caller: the diagnostics screen behind the version
+  /// tap, which is how a store reviewer gets into the app without a Google
+  /// account on the test device. See `docs/store-review-access.md`.
+  ///
+  /// No age bracket: the account was created with one, and asking again would
+  /// let somebody change the answer that governs whether they may use voice.
+  Future<bool> signInWithEmail(String email, String password) async {
+    try {
+      final response = await _http
+          .post(
+            Uri.parse('$baseUrl/v1/auth/email/sign-in'),
+            headers: {'content-type': 'application/json'},
+            body: jsonEncode({'email': email.trim(), 'password': password}),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (response.statusCode != 200) {
+        _lastError = _messageFrom(response.body) ??
+            'That email and password do not match an account.';
+        _lastFailure = AuthFailure.rejected;
+        notifyListeners();
+        return false;
+      }
+      await _adopt(response.body);
+      return true;
+    } on Object {
+      _lastError = 'Could not reach ChessMate.';
+      _lastFailure = AuthFailure.unreachable;
+      notifyListeners();
+      return false;
+    }
+  }
+
   /// Signs in with a Google identity token.
   ///
   /// The token is minted by the Google SDK and verified by the server against

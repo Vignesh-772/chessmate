@@ -14,8 +14,9 @@ import '../engine/difficulty.dart';
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key, this.auth});
 
-  /// Absent where there is no session to act on — the delete entry is the only
-  /// thing here that needs one, and it hides rather than appearing dead.
+  /// Absent where there is no session to act on. The delete entry needs one,
+  /// and so does the store-reviewer sign-in behind the diagnostics screen;
+  /// both hide rather than appearing dead.
   final AuthClient? auth;
 
   @override
@@ -133,7 +134,7 @@ class SettingsPage extends StatelessWidget {
               subtitle: const Text('Version, and what it is built on'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const AboutPage()),
+                MaterialPageRoute<void>(builder: (_) => AboutPage(auth: auth)),
               ),
             ),
             if (auth?.isSignedIn ?? false) ...[
