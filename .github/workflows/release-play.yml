@@ -89,6 +89,41 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The tag check below needs enough history to ask whether a commit is
+          # on main; a shallow clone cannot answer that.
+          fetch-depth: 0
+
+      # Releases come from main, and only from main.
+      #
+      # A branch build that reaches the store is indistinguishable from a real
+      # release once it is installed — same package, same signing key, a
+      # version code that permanently consumes a number. Somebody testing a
+      # workflow change from a branch should not be able to ship it by
+      # accident, and this is the cheapest place to say so: it fails in seconds
+      # instead of after a fifteen-minute build.
+      #
+      # A tag is allowed when it names a commit that is already on main, which
+      # is what a release tag is. A tag cut from a branch is not.
+      - name: Releases come from main
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            echo "on main"
+            exit 0
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            git fetch --quiet origin main
+            if git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "tag $GITHUB_REF_NAME is on main"
+              exit 0
+            fi
+            echo "::error::$GITHUB_REF_NAME is not on main — merge it first"
+            exit 1
+          fi
+          echo "::error::releases run from main, not ${GITHUB_REF_NAME}. \
+          Merge first, then run this from main."
+          exit 1
 
       - name: List tracks and check the requested one exists
         env:
