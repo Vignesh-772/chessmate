@@ -14,31 +14,7 @@
       },
       "oauth_client": [
         {
-          "client_id": "336206871995-hmqp2quajmkc3agbs27ubq3jflah5fe1.apps.googleusercontent.com",
-          "client_type": 1,
-          "android_info": {
-            "package_name": "in.vickapp.chessmate",
-            "certificate_hash": "59bd02b85e455c3517fe36fae8e3c89b2b0319af"
-          }
-        },
-        {
-          "client_id": "336206871995-i280b6g68ruophojj55vb2d2bhp969oc.apps.googleusercontent.com",
-          "client_type": 1,
-          "android_info": {
-            "package_name": "in.vickapp.chessmate",
-            "certificate_hash": "7556fcc54750eaa9fdc5b18da0a7b720fae4c4e4"
-          }
-        },
-        {
-          "client_id": "336206871995-uo3aqmp8uo9dl2drgfgf77ehichf14an.apps.googleusercontent.com",
-          "client_type": 1,
-          "android_info": {
-            "package_name": "in.vickapp.chessmate",
-            "certificate_hash": "fae91aa7160160600ac24a73196d04a0ac030aed"
-          }
-        },
-        {
-          "client_id": "336206871995-8rid6a20h9r4e0hmgfcpbll8tfnm519g.apps.googleusercontent.com",
+          "client_id": "336206871995-ah9evp0k744pgrke15fvseg74275astl.apps.googleusercontent.com",
           "client_type": 3
         }
       ],
@@ -51,7 +27,7 @@
         "appinvite_service": {
           "other_platform_oauth_client": [
             {
-              "client_id": "336206871995-8rid6a20h9r4e0hmgfcpbll8tfnm519g.apps.googleusercontent.com",
+              "client_id": "336206871995-ah9evp0k744pgrke15fvseg74275astl.apps.googleusercontent.com",
               "client_type": 3
             },
             {
