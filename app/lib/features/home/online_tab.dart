@@ -244,20 +244,42 @@ class _OnlineTabState extends State<OnlineTab> {
   ///
   /// Lives here rather than in the profile screen because this is where the
   /// `AuthClient` is: the profile used to post an empty token through its own
-  /// client, which could only ever be refused. Returns what to tell the
-  /// player, or null when it worked.
-  Future<String?> _linkGoogle() async {
+  /// client, which could only ever be refused.
+  ///
+  /// Three outcomes, not two. It used to return a nullable message where null
+  /// meant success — so backing out of the account chooser reported "Connected.
+  /// Your games will follow you now", the profile reloaded, and the Continue
+  /// with Google button was still sitting there because nothing had been
+  /// linked. Cancelling and succeeding are not the same event and cannot share
+  /// a return value.
+  ///
+  /// A Google-side failure gets [GoogleProblem], which knows the difference
+  /// between an unregistered signing certificate and a missing Play Services —
+  /// a diagnosis this used to throw away and replace with "try again in a
+  /// moment", which is advice that cannot possibly work for either.
+  Future<GoogleLinkOutcome> _linkGoogle() async {
     final attempt = await (widget.googleIdentity ??
             PluginGoogleIdentitySource())
         .signIn();
+
     final idToken = attempt.idToken;
     if (idToken == null) {
-      // Backing out of the account chooser is a decision, not a failure.
-      if (attempt.trouble == GoogleTrouble.cancelled) return null;
-      return 'Google sign-in did not complete. Try again in a moment.';
+      final trouble = attempt.trouble ?? GoogleTrouble.failed;
+      if (trouble == GoogleTrouble.cancelled) {
+        return (linked: false, message: null);
+      }
+      if (mounted) await GoogleProblem.show(context, trouble);
+      return (linked: false, message: null);
     }
-    if (await widget.auth.linkGoogle(idToken)) return null;
-    return widget.auth.lastError ?? 'That Google account could not be linked.';
+
+    if (await widget.auth.linkGoogle(idToken)) {
+      return (linked: true, message: null);
+    }
+    return (
+      linked: false,
+      message:
+          widget.auth.lastError ?? 'That Google account could not be linked.',
+    );
   }
 
   Future<void> _openLeaderboard() async {

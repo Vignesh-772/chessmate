@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/chess/moves.dart';
+import '../../core/auth/google_identity.dart';
 import '../../core/config/app_config.dart';
 import '../../core/config/config_client.dart';
 import '../analysis/analysis_page.dart';
@@ -46,10 +47,10 @@ class ProfilePage extends StatefulWidget {
   /// config outage both look like.
   final ConfigClient? config;
 
-  /// Runs the Google flow and attaches the identity, returning a complaint or
-  /// null. Supplied by whoever holds the `AuthClient`; null hides the offer
-  /// entirely rather than showing a button that cannot work.
-  final Future<String?> Function()? onLinkGoogle;
+  /// Runs the Google flow and attaches the identity. Supplied by whoever holds
+  /// the `AuthClient`; null hides the offer entirely rather than showing a
+  /// button that cannot work.
+  final Future<GoogleLinkOutcome> Function()? onLinkGoogle;
 
   @override
   State<ProfilePage> createState() => _ProfilePageState();
@@ -166,15 +167,22 @@ class _ProfilePageState extends State<ProfilePage> {
     final link = widget.onLinkGoogle;
     if (link == null) return;
     setState(() => _linking = true);
-    final complaint = await link();
+    final outcome = await link();
     if (!mounted) return;
     setState(() => _linking = false);
+
+    // Backing out says nothing at all. It used to say "Connected", which was
+    // both untrue and immediately contradicted by the button still being here.
+    if (outcome.message case final message?) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+    if (!outcome.linked) return;
+
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(complaint ?? 'Connected. Your games will follow you now.'),
-      ),
+      const SnackBar(content: Text('Connected. Your games will follow you now.')),
     );
-    if (complaint == null) await _load();
+    await _load();
   }
 
   @override

@@ -53,9 +53,13 @@ Future<SignInOutcome> ensureSignedIn(
 
 /// The Google half of [ensureSignedIn].
 ///
-/// Returns null — and only null — when the caller should fall through to the
-/// shared "could not reach ChessMate" retry, which is the one failure Google
-/// and starting a new account have in common.
+/// Returns null when the caller should fall through to the shared problem
+/// sheet, which reads `auth.lastError` and so explains a rejection in the
+/// server's own words — "that token was minted for the wrong client", say —
+/// rather than leaving somebody looking at an unchanged screen.
+///
+/// A non-null outcome means there is nothing left to say: they backed out, or
+/// they have already been shown a sheet that said it.
 Future<SignInOutcome?> _signInWithGoogle(
   BuildContext context,
   AuthClient auth,
@@ -81,9 +85,15 @@ Future<SignInOutcome?> _signInWithGoogle(
   if (await auth.signInWithGoogle(idToken)) return SignInOutcome.signedIn;
 
   if (auth.lastFailure != AuthFailure.ageBracketRequired) {
-    return auth.lastFailure == AuthFailure.unreachable
-        ? null
-        : SignInOutcome.failed;
+    // Null both ways, so the shared sheet explains it.
+    //
+    // This returned `SignInOutcome.failed` for a rejection, and failed is a
+    // value the callers act on without ever showing anything — so Google
+    // handed back a token, the server said exactly what was wrong with it, and
+    // the app dropped the message and left the screen untouched. Picking an
+    // account and having nothing at all happen is the single least debuggable
+    // thing this flow could do, and it is what it did.
+    return null;
   }
 
   // First sight of this identity, so the age gate has to be answered before the
@@ -95,9 +105,7 @@ Future<SignInOutcome?> _signInWithGoogle(
   if (await auth.signInWithGoogle(idToken, bracket: bracket)) {
     return SignInOutcome.signedIn;
   }
-  return auth.lastFailure == AuthFailure.unreachable
-      ? null
-      : SignInOutcome.failed;
+  return null;
 }
 
 /// Says why Google sign-in did not work, in terms of what the player can do.

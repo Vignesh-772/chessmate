@@ -30,6 +30,13 @@ enum GoogleTrouble {
 /// A Google identity token, or why there isn't one.
 typedef GoogleAttempt = ({String? idToken, GoogleTrouble? trouble});
 
+/// What came of trying to attach a Google account to one that already exists.
+///
+/// Three states, because there are three: it worked, they backed out, or it
+/// failed for a reason worth saying out loud. Collapsing the first two into
+/// "no message" is how backing out came to report success.
+typedef GoogleLinkOutcome = ({bool linked, String? message});
+
 /// A source of Google identity tokens.
 ///
 /// Nothing above this interface imports `google_sign_in`. The plugin is one
@@ -114,22 +121,30 @@ class PluginGoogleIdentitySource implements GoogleIdentitySource {
       }
       return (idToken: idToken, trouble: null);
     } on GoogleSignInException catch (e) {
-      return (idToken: null, trouble: _troubleFrom(e.code));
+      return (idToken: null, trouble: _troubleFrom(e));
     } on Object {
       return (idToken: null, trouble: GoogleTrouble.failed);
     }
   }
 
-  static GoogleTrouble _troubleFrom(GoogleSignInExceptionCode code) =>
-      switch (code) {
-        GoogleSignInExceptionCode.canceled => GoogleTrouble.cancelled,
-        GoogleSignInExceptionCode.interrupted => GoogleTrouble.failed,
-        GoogleSignInExceptionCode.clientConfigurationError ||
-        GoogleSignInExceptionCode.providerConfigurationError =>
-          GoogleTrouble.misconfigured,
-        GoogleSignInExceptionCode.uiUnavailable => GoogleTrouble.unavailable,
-        _ => GoogleTrouble.failed,
-      };
+  static GoogleTrouble _troubleFrom(GoogleSignInException e) => switch (e.code) {
+    GoogleSignInExceptionCode.canceled => GoogleTrouble.cancelled,
+    GoogleSignInExceptionCode.interrupted => GoogleTrouble.failed,
+    GoogleSignInExceptionCode.clientConfigurationError ||
+    GoogleSignInExceptionCode.providerConfigurationError =>
+      GoogleTrouble.misconfigured,
+    GoogleSignInExceptionCode.uiUnavailable => GoogleTrouble.unavailable,
+    // Android's Credential Manager reports "no credential available" when the
+    // app's signing certificate is not registered against an Android OAuth
+    // client — and the plugin has nowhere better to put it than
+    // `unknownError`. Read straight through it becomes "something went wrong,
+    // worth a retry", which is advice that cannot possibly work: no number of
+    // retries registers a SHA-1. It is a misconfiguration and says so.
+    GoogleSignInExceptionCode.unknownError
+        when (e.description ?? '').contains('No credential available') =>
+      GoogleTrouble.misconfigured,
+    _ => GoogleTrouble.failed,
+  };
 
   @override
   Future<void> signOut() async {
