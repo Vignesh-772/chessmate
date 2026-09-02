@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/auth/auth_client.dart';
+import '../../core/auth/google_identity.dart';
 import '../../core/firebase/firebase_services.dart';
 import '../home/home_style.dart';
 import 'app_version.dart';
@@ -53,6 +54,15 @@ class DebugPage extends StatelessWidget {
     ('Platform', '${io.Platform.operatingSystem} ${io.Platform.operatingSystemVersion}'),
     ('Locale', io.Platform.localeName),
     ('Cores', '${io.Platform.numberOfProcessors}'),
+    // The two rows that answer "why doesn't Google sign-in work". The first
+    // says whether this build was given a client id at all; the second is
+    // whatever Google's SDK actually said last, before we classified it into
+    // something the interface could act on.
+    ('Google client', GoogleDiagnostics.serverClientId),
+    (
+      'Last Google try',
+      GoogleDiagnostics.lastAttempt ?? 'not tried since the app started',
+    ),
   ];
 
   String get _asText =>

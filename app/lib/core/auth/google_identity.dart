@@ -37,6 +37,40 @@ typedef GoogleAttempt = ({String? idToken, GoogleTrouble? trouble});
 /// "no message" is how backing out came to report success.
 typedef GoogleLinkOutcome = ({bool linked, String? message});
 
+/// What Google's SDK last said, kept for the diagnostics screen.
+///
+/// Every classification above this loses information, and one of them loses
+/// the information that matters: Android reports a sign-in that failed *after*
+/// the account chooser — an unregistered signing certificate, most often — as a
+/// cancellation, which is the one outcome the interface is required to stay
+/// silent about. So a misconfiguration and a change of mind arrive here
+/// identical, and the app correctly says nothing about both.
+///
+/// Staying silent is right for the player and useless for anybody trying to
+/// find out why sign-in does not work. This keeps the raw code and description
+/// where the diagnostics screen can show them, so the phone can answer the
+/// question instead of us guessing at it from a bug report.
+abstract final class GoogleDiagnostics {
+  /// The raw outcome of the last attempt, or null if there has not been one
+  /// this run.
+  static String? lastAttempt;
+  static DateTime? lastAttemptAt;
+
+  /// Whether this build was compiled with a server client id at all, and its
+  /// tail so two builds can be told apart. An OAuth client id is not a secret —
+  /// it ships in every copy of the app — so showing it costs nothing.
+  static String get serverClientId {
+    const id = PluginGoogleIdentitySource.configuredServerClientId;
+    if (id.isEmpty) return 'not set in this build';
+    return id.length <= 18 ? id : '...${id.substring(id.length - 18)}';
+  }
+
+  static void record(String outcome) {
+    lastAttempt = outcome;
+    lastAttemptAt = DateTime.now();
+  }
+}
+
 /// A source of Google identity tokens.
 ///
 /// Nothing above this interface imports `google_sign_in`. The plugin is one
@@ -89,6 +123,9 @@ class PluginGoogleIdentitySource implements GoogleIdentitySource {
   /// time, which the plugin documents as undefined behaviour.
   static Future<void>? _ready;
 
+  /// The compile-time value, for the diagnostics screen.
+  static const configuredServerClientId = _defaultServerClientId;
+
   bool get isConfigured => _serverClientId.isNotEmpty;
 
   Future<void> _initialize() => _ready ??= GoogleSignIn.instance.initialize(
@@ -102,6 +139,7 @@ class PluginGoogleIdentitySource implements GoogleIdentitySource {
     // so here is the difference between a bug report we can act on and one that
     // says "Google sign-in doesn't work".
     if (!isConfigured) {
+      GoogleDiagnostics.record('no server client id compiled into this build');
       return (idToken: null, trouble: GoogleTrouble.misconfigured);
     }
 
@@ -111,18 +149,28 @@ class PluginGoogleIdentitySource implements GoogleIdentitySource {
       // Not every platform can show a chooser — desktop and web want the
       // rendered button instead. Better to say so than to throw.
       if (!GoogleSignIn.instance.supportsAuthenticate()) {
+        GoogleDiagnostics.record('this platform cannot show a chooser');
         return (idToken: null, trouble: GoogleTrouble.unavailable);
       }
 
       final account = await GoogleSignIn.instance.authenticate();
       final idToken = account.authentication.idToken;
       if (idToken == null || idToken.isEmpty) {
+        GoogleDiagnostics.record(
+          'signed in as ${account.email}, but Google returned no id token',
+        );
         return (idToken: null, trouble: GoogleTrouble.noToken);
       }
+      GoogleDiagnostics.record('token received (${idToken.length} chars)');
       return (idToken: idToken, trouble: null);
     } on GoogleSignInException catch (e) {
+      // The raw code and description, before any of our classification. This
+      // is the line that says whether a "cancellation" was a person tapping
+      // away or Google refusing an app it does not recognise.
+      GoogleDiagnostics.record('${e.code.name}: ${e.description ?? "no detail"}');
       return (idToken: null, trouble: _troubleFrom(e));
-    } on Object {
+    } on Object catch (error) {
+      GoogleDiagnostics.record('$error');
       return (idToken: null, trouble: GoogleTrouble.failed);
     }
   }
