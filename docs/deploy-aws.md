@@ -91,73 +91,58 @@ gunzip -c <file>.sql.gz | docker exec -i chessmate-postgres-1 psql -U chessmate 
 - **One availability zone, one instance.** Losing it means restoring from the
   nightly dump. Acceptable before launch, not after.
 
-## Serving configuration from Remote Config
+## Where configuration comes from
 
-`CONFIG_SOURCE` decides where the served config document comes from. Unset it
-is `database`, edited through `PUT /v1/app-config`. Set to `firebase` the
-server reads the Remote Config template instead, so flags are changed in a
-console with history and a rollback rather than a curl against this box.
+Two documents, and the app decides which it reads.
 
-Either way the *app* still reads one document from `GET /v1/app-config`. This
-is only about where the server gets it, which is why it can be swapped without
-touching a single install.
+**The app reads Remote Config directly**, and that is the normal path. The
+client SDK holds a connection open, so a publish reaches every running app in
+seconds and a closed one picks it up on its next launch. Nothing polls.
 
-Two templates exist and they are not the same document. `firebase deploy
---only remoteconfig` writes the **client** one, which app SDKs fetch; the
-server reads the **server** one, under the `firebase-server` namespace. Publish
-to it with:
+**The server serves `GET /v1/app-config`** from its database row, edited with
+`PUT /v1/app-config`. That is the other path, and the app fetches it once at
+open — not on a timer.
+
+`config_source` in Remote Config chooses: `remote` or `server`. It lives there
+rather than on the server because moving traffic off a server that is having a
+bad day must not require asking that server. An unrecognised value falls back
+to what the build was compiled with, so a typo in the console cannot decide it.
+
+Publish the app-facing template with:
 
     python3 tool/publish_server_config.py infra/remoteconfig/remoteconfig.template.json
 
-Getting this wrong is quiet in both directions — publish to the client template
-and the server never sees the change, put a server flag there and it ships to
-every install instead — so the tool exists rather than a documented curl.
+which writes the **server** namespace, and the same file through
+`firebase deploy --only remoteconfig` from `infra/remoteconfig/`, which writes
+the **client** namespace the app actually reads. They are separate documents
+that share a console, and getting them out of step is quiet in both directions.
 
-### Turning it on
+### The server can read Remote Config too, and does not
 
-1. In the Google Cloud console for `chessmate-35e7d`, create a service account
-   with the **Firebase Remote Config Viewer** role and download its JSON key.
-2. Put the key on the host, readable only by root:
+`CONFIG_SOURCE=firebase` with `FIREBASE_SERVICE_ACCOUNT_FILE` makes the server
+read the `firebase-server` template instead of its database row. The code,
+the service account (`chessmate-config@`, read-only) and the template all
+exist and work.
 
-       sudo install -m 600 /dev/stdin /opt/chessmate/firebase-sa.json <<'EOF'
-       ...the JSON...
-       EOF
+It is not switched on, deliberately. A server has no realtime option — the
+Remote Config realtime endpoint authenticates as an app *installation*, which
+a backend does not have — so a server reading Remote Config can only poll, and
+polling was the thing worth getting rid of. The route is kept because the day
+the app has to stop talking to Remote Config directly, this is how the server
+carries the same values.
 
-3. Add to `/opt/chessmate/.env`:
+It fails safe either way: with no usable service account the server says so on
+boot and falls back to the database rather than refusing to start.
 
-       CONFIG_SOURCE=firebase
-       FIREBASE_SERVICE_ACCOUNT_HOST_PATH=/opt/chessmate/firebase-sa.json
-       FIREBASE_SERVICE_ACCOUNT_FILE=/run/secrets/firebase-sa.json
+### Going back to the database entirely
 
-   The file is mounted rather than passed as an environment variable: env is
-   visible in `docker inspect` and in anything that captures the environment on
-   a crash, and this is a private key.
-
-4. `docker compose up -d server`, then check the boot log says
-   `configuration from firebase`. If it says it fell back to the database, the
-   service account was missing or unreadable — deliberately a warning and not a
-   failure, because a config source that cannot be read must not stop the
-   server starting.
-
-### Watching for changes
-
-Remote Config cannot push to a server — the real-time listener is a client SDK
-feature and there is no webhook — so the server polls. `CONFIG_WATCH_SECONDS`
-sets how often (30 by default), and an unchanged template answers 304 with no
-body, which is what makes that affordable.
-
-A publish shows up in the log as `configuration changed from=N to=M`. If you
-edit the console and that line never appears, the server is not reading the
-template you think it is.
-
-### Going back to the database
-
-Dump what Remote Config is serving into the row, then flip `CONFIG_SOURCE`:
+Dump what Remote Config serves into the row, then point `config_source` at
+`server`:
 
     curl -sS https://api.chessmate.vickyapp.in/v1/app-config -o /tmp/cfg.json
     curl -sS -X PUT https://api.chessmate.vickyapp.in/v1/app-config \
       -H 'content-type: application/json' -H "x-admin-token: $ADMIN_TOKEN" \
       --data @/tmp/cfg.json
 
-Do it in that order. Flipping first serves whatever the row last held, which
-may be months stale.
+In that order. Switching first serves whatever the row last held, which may be
+months stale.
