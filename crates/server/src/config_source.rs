@@ -157,6 +157,33 @@ impl ConfigService {
     }
 }
 
+/// Polls the source forever, so a change lands without waiting for a request.
+///
+/// Firebase Remote Config has no way to push a template change to a server —
+/// the real-time listener is a client SDK feature and there is no webhook — and
+/// no conditional read either, so this is a plain poll fetching the whole
+/// template each time. Affordable because the template is about 7 KB, not
+/// because the request is cheap.
+///
+/// Without this, a change only lands when a request happens to arrive after
+/// the TTL expired — so on a quiet server a flag could sit unapplied
+/// indefinitely, which is the opposite of what a kill switch is for.
+pub async fn watch_forever(service: std::sync::Arc<ConfigService>, every: Duration) {
+    let mut tick = tokio::time::interval(every);
+    // The first tick is immediate and the boot path has already fetched, so
+    // skip straight to waiting.
+    tick.tick().await;
+    let mut last = service.current().await.config_version;
+    loop {
+        tick.tick().await;
+        let version = service.refresh().await.config_version;
+        if version != last {
+            tracing::info!(from = last, to = version, "configuration changed");
+            last = version;
+        }
+    }
+}
+
 // ---- Firebase Remote Config ----------------------------------------------
 
 /// A Google service account, as downloaded from the Firebase console.
@@ -275,10 +302,30 @@ impl RemoteConfig {
 
     /// # Errors
     /// If Google refuses the request or the response is not usable.
+    /// The template as it stands.
+    ///
+    /// There is no conditional GET here, and not for want of trying: the Remote
+    /// Config REST API returns no `ETag` header on a read at all. Its ETag is a
+    /// write concern — `If-Match` on the PUT, so two people publishing at once
+    /// cannot silently overwrite each other — and nothing on the read path ever
+    /// answers 304.
+    ///
+    /// So a poll costs the whole template every time. That is affordable
+    /// because the template is small, about 7 KB, and not because the request
+    /// is conditional. Worth being exact about: "it is only a 304" would
+    /// justify polling far harder than this actually supports.
     pub async fn fetch(&self) -> Result<AppConfig, RemoteConfigError> {
         let token = self.access_token().await?;
+        // The SERVER template, not the client one.
+        //
+        // Remote Config keeps two, and the default namespace is the client's —
+        // the one app SDKs fetch. This server is not an app SDK, and mixing the
+        // two would mean a flag meant for backends sitting in the template
+        // every install downloads, and a client flag change quietly altering
+        // what the API serves. They are separate on purpose; use the separate
+        // one.
         let url = format!(
-            "https://firebaseremoteconfig.googleapis.com/v1/projects/{}/remoteConfig",
+            "https://firebaseremoteconfig.googleapis.com/v1/projects/{}/namespaces/firebase-server/remoteConfig",
             self.account.project_id
         );
         let response = self
@@ -293,6 +340,14 @@ impl RemoteConfig {
             return Err(RemoteConfigError::Status(response.status()));
         }
         let template: Template = response.json().await?;
+        tracing::debug!(
+            version = template
+                .version
+                .as_ref()
+                .and_then(|v| v.version_number.as_deref())
+                .unwrap_or("unknown"),
+            "remote config template loaded"
+        );
         Ok(template.into_config())
     }
 }
@@ -302,6 +357,17 @@ impl RemoteConfig {
 struct Template {
     #[serde(default)]
     parameters: std::collections::BTreeMap<String, Parameter>,
+    #[serde(default)]
+    version: Option<TemplateVersion>,
+}
+
+/// Console metadata. Only the number is used, and only to say in the log which
+/// publish is now live — a config change nobody can see landing is a config
+/// change nobody trusts.
+#[derive(Debug, Deserialize, Default)]
+struct TemplateVersion {
+    #[serde(default, rename = "versionNumber")]
+    version_number: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]

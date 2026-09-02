@@ -90,3 +90,59 @@ gunzip -c <file>.sql.gz | docker exec -i chessmate-postgres-1 psql -U chessmate 
   Voice tokens cannot be minted until it holds the real secret.
 - **One availability zone, one instance.** Losing it means restoring from the
   nightly dump. Acceptable before launch, not after.
+
+## Where configuration comes from
+
+Two documents, and the app decides which it reads.
+
+**The app reads Remote Config directly**, and that is the normal path. The
+client SDK holds a connection open, so a publish reaches every running app in
+seconds and a closed one picks it up on its next launch. Nothing polls.
+
+**The server serves `GET /v1/app-config`** from its database row, edited with
+`PUT /v1/app-config`. That is the other path, and the app fetches it once at
+open — not on a timer.
+
+`config_source` in Remote Config chooses: `remote` or `server`. It lives there
+rather than on the server because moving traffic off a server that is having a
+bad day must not require asking that server. An unrecognised value falls back
+to what the build was compiled with, so a typo in the console cannot decide it.
+
+Publish the app-facing template with:
+
+    python3 tool/publish_server_config.py infra/remoteconfig/remoteconfig.template.json
+
+which writes the **server** namespace, and the same file through
+`firebase deploy --only remoteconfig` from `infra/remoteconfig/`, which writes
+the **client** namespace the app actually reads. They are separate documents
+that share a console, and getting them out of step is quiet in both directions.
+
+### The server can read Remote Config too, and does not
+
+`CONFIG_SOURCE=firebase` with `FIREBASE_SERVICE_ACCOUNT_FILE` makes the server
+read the `firebase-server` template instead of its database row. The code,
+the service account (`chessmate-config@`, read-only) and the template all
+exist and work.
+
+It is not switched on, deliberately. A server has no realtime option — the
+Remote Config realtime endpoint authenticates as an app *installation*, which
+a backend does not have — so a server reading Remote Config can only poll, and
+polling was the thing worth getting rid of. The route is kept because the day
+the app has to stop talking to Remote Config directly, this is how the server
+carries the same values.
+
+It fails safe either way: with no usable service account the server says so on
+boot and falls back to the database rather than refusing to start.
+
+### Going back to the database entirely
+
+Dump what Remote Config serves into the row, then point `config_source` at
+`server`:
+
+    curl -sS https://api.chessmate.vickyapp.in/v1/app-config -o /tmp/cfg.json
+    curl -sS -X PUT https://api.chessmate.vickyapp.in/v1/app-config \
+      -H 'content-type: application/json' -H "x-admin-token: $ADMIN_TOKEN" \
+      --data @/tmp/cfg.json
+
+In that order. Switching first serves whatever the row last held, which may be
+months stale.

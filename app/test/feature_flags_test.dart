@@ -62,6 +62,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   ladderRoundTripTests();
   remoteConfigSourceTests();
+  configSourceSwitchTests();
 
   group('the flag contract', () {
     test('an unknown flag is on', () {
@@ -320,6 +321,46 @@ void remoteConfigSourceTests() {
       expect(client.config.flag(Feature.rooms), isTrue);
       expect(client.gate, GateDecision.allowed,
           reason: 'a config outage must never lock anybody out');
+    });
+  });
+}
+
+/// The console decides where configuration comes from, and can change its mind
+/// while the app is running.
+void configSourceSwitchTests() {
+  group('choosing where config comes from', () {
+    test('the build-time value is only a fallback', () {
+      // With no Remote Config to ask — a device with no Play Services — the
+      // compiled-in preference is what is left, and it has to still work.
+      final client = ConfigClient(
+        baseUrl: 'https://example.invalid',
+        buildNumber: 1,
+        platform: TargetPlatformKind.android,
+        httpClient: MockClient((_) async => throw Exception('offline')),
+      );
+      expect(client.source, ConfigSource.server);
+      expect(client.effectiveSource, isNull,
+          reason: 'nothing has been decided until the first refresh');
+    });
+
+    test('the switch is read from the console, not from the server', () {
+      // The reason it lives in Remote Config: moving traffic off a server that
+      // is having a bad day must not require asking that server.
+      const forServer = ['server', 'backend', 'SERVER', ' Server '];
+      const forRemote = ['remote', 'firebase', 'remote_config'];
+      for (final raw in forServer) {
+        expect(configSourceFromName(raw), ConfigSource.server, reason: raw);
+      }
+      for (final raw in forRemote) {
+        expect(configSourceFromName(raw), ConfigSource.firebase, reason: raw);
+      }
+    });
+
+    test('a value nobody recognises falls back rather than guessing', () {
+      // A typo in the console must not decide where config comes from.
+      expect(configSourceFromName('yes'), isNull);
+      expect(configSourceFromName(''), isNull);
+      expect(configSourceFromName(null), isNull);
     });
   });
 }

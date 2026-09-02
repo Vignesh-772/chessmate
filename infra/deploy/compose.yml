@@ -55,10 +55,28 @@ services:
       # WrongAudience, and nothing in that failure names the audience. Unset,
       # the server says so on boot and answers unknown_provider for google.
       GOOGLE_CLIENT_IDS: ${GOOGLE_CLIENT_IDS:-}
+      # Where the served configuration comes from. `firebase` reads the Remote
+      # Config template, so flags are edited in a console with history and a
+      # rollback rather than through a curl against this box.
+      #
+      # It fails safe: with no usable service account the server says so on
+      # boot and falls back to the database, because a config source that
+      # cannot be read must not stop the server starting.
+      CONFIG_SOURCE: ${CONFIG_SOURCE:-database}
+      FIREBASE_SERVICE_ACCOUNT_FILE: ${FIREBASE_SERVICE_ACCOUNT_FILE:-}
+      # How often to ask Remote Config whether the template changed. Cheap:
+      # unchanged answers 304 with no body. 30s unless told otherwise.
+      CONFIG_WATCH_SECONDS: ${CONFIG_WATCH_SECONDS:-}
       # Enables PUT /v1/app-config. Absent means the endpoint does not exist,
       # which is the right default: an unset secret must never mean "no check".
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       RUST_LOG: server=info,tower_http=warn
+    # Read-only, and only when a path is configured. The file is a private key
+    # for a Google service account, so it is mounted rather than passed as an
+    # environment variable — env is visible in `docker inspect` and in any
+    # crash dump that captures the environment.
+    volumes:
+      - ${FIREBASE_SERVICE_ACCOUNT_HOST_PATH:-/dev/null}:${FIREBASE_SERVICE_ACCOUNT_FILE:-/dev/null}:ro
     # Never published to the host: Caddy is the only way in.
     expose: ["8080"]
 

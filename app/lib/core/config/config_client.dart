@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 
@@ -27,6 +28,19 @@ enum ConfigSource {
   /// install per interval, which is what Firebase bills for.
   firebase,
 }
+
+/// The console's name for a source, as a source.
+///
+/// Null for anything unrecognised, so a typo in the console falls back to what
+/// the build prefers rather than silently choosing. Public and free-standing
+/// because it is the whole of the parsing and deserves a test of its own — a
+/// test that reimplements this to check it is a test of nothing.
+ConfigSource? configSourceFromName(String? raw) =>
+    switch (raw?.trim().toLowerCase()) {
+      'server' || 'backend' => ConfigSource.server,
+      'remote' || 'firebase' || 'remote_config' => ConfigSource.firebase,
+      _ => null,
+    };
 
 class ConfigClient extends ChangeNotifier {
   ConfigClient({
@@ -59,6 +73,13 @@ class ConfigClient extends ChangeNotifier {
   GateDecision _gate = GateDecision.allowed;
   bool _everFetched = false;
 
+  /// Where the document actually came from last time, which is not necessarily
+  /// [source]: the console can move it. Null until the first refresh.
+  ConfigSource? _effective;
+  ConfigSource? get effectiveSource => _effective;
+
+  StreamSubscription<void>? _pushes;
+
   AppConfig get config => _config;
   GateDecision get gate => _gate;
 
@@ -81,12 +102,25 @@ class ConfigClient extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Fetches the document, honouring the cached ETag.
+  /// Fetches the document once.
+  ///
+  /// Called at app open and then not again on a timer. Nothing here polls:
+  /// the Remote Config path is pushed to (see [_listenForPushes]), and the
+  /// server path is a document that changes rarely enough that a launch is a
+  /// fine moment to read it. A client that polls a server is a client that
+  /// costs money in proportion to how many of them there are.
   ///
   /// Never throws. A failure leaves the previous configuration in place.
   Future<void> refresh() async {
-    if (source == ConfigSource.firebase) {
+    // Remote Config is consulted first whatever this build was compiled to
+    // prefer, because the switch that chooses the source lives in it. It is a
+    // local read after the SDK's own cached fetch, so this is cheap.
+    final chosen = await _chooseSource();
+    _effective = chosen;
+
+    if (chosen == ConfigSource.firebase) {
       await _refreshFromRemoteConfig();
+      _listenForPushes();
       return;
     }
     try {
@@ -133,6 +167,49 @@ class ConfigClient extends ChangeNotifier {
       // be the reason somebody cannot play.
     }
     notifyListeners();
+  }
+
+  /// Asks the console where the configuration should come from.
+  ///
+  /// Falls back to whatever this build was compiled with when Remote Config is
+  /// absent or silent — a device with no Play Services has no console to ask,
+  /// and must still be able to play.
+  Future<ConfigSource> _chooseSource() async {
+    final remote = this.remote;
+    if (remote == null) return source;
+    try {
+      // Activates the values, which is what makes the switch readable.
+      await remote.fetch();
+      return remote.sourceOverride() ?? source;
+    } on Object {
+      return source;
+    }
+  }
+
+  /// Subscribes to pushed config changes, once.
+  ///
+  /// This is the whole reason the app reads Remote Config directly rather than
+  /// through our server: the client SDK holds a connection open and Google
+  /// pushes the moment somebody publishes. A server has no equivalent — the
+  /// realtime endpoint authenticates as an app installation — so a backend
+  /// reading Remote Config can only poll, and polling was the thing worth
+  /// getting rid of.
+  void _listenForPushes() {
+    if (_pushes != null) return;
+    final remote = this.remote;
+    if (remote == null) return;
+    _pushes = remote.updates.listen(
+      (_) => unawaited(_refreshFromRemoteConfig()),
+      // A dropped stream must not take the app with it. Whatever was last
+      // fetched stays, and the next launch fetches again.
+      onError: (Object _) {},
+    );
+  }
+
+  @override
+  void dispose() {
+    unawaited(_pushes?.cancel());
+    super.dispose();
   }
 
   /// The Remote Config path.

@@ -37,10 +37,10 @@ Future<void> main() async {
   // Read the cached config before the first frame, then refresh in the
   // background. The app must never wait on the network to start: config is a
   // steering wheel, not an ignition key.
-  // Where configuration comes from. The server by default, and deliberately:
-  // whatever the SERVER reads from reaches every install through one fetch a
-  // minute, where reading Remote Config on the device is a fetch per install.
-  // Build with --dart-define=CHESSMATE_CONFIG_SOURCE=firebase to swap.
+  // Only the fallback. The console decides at runtime — `config_source` in
+  // Remote Config — so the source can be moved without a release, including
+  // moving off a server that is having a bad day. This is what happens when
+  // there is no console to ask: a device with no Play Services.
   const sourceName = String.fromEnvironment(
     'CHESSMATE_CONFIG_SOURCE',
     defaultValue: 'server',
@@ -56,9 +56,13 @@ Future<void> main() async {
     ),
     buildNumber: const int.fromEnvironment('CHESSMATE_BUILD', defaultValue: 1),
     source: source,
-    remote: source == ConfigSource.firebase
-        ? RemoteConfigSource(remoteConfig: FirebaseServices.instance.remoteConfig)
-        : null,
+    // Always supplied, whatever the fallback says. The switch that chooses
+    // the source lives in Remote Config, so it has to be readable before the
+    // choice is made — and the realtime subscription hangs off the same
+    // object.
+    remote: RemoteConfigSource(
+      remoteConfig: FirebaseServices.instance.remoteConfig,
+    ),
   );
   await config.loadCache();
   unawaited(config.refresh());
