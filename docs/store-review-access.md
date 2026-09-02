@@ -74,3 +74,32 @@ only purpose is to be handed out.
 Nothing needs undoing. If you would rather the account could not be used at
 all, delete it from inside the app (Settings → Delete account) or with
 `DELETE /v1/me`, and put a fresh one in the Console for the next submission.
+
+## The review account is a test account
+
+`play-review@vickyapp.in` is marked `is_test` in the database (migration
+`0009_test_accounts.sql`). Everything it creates — arenas, private rooms — is
+visible only to other test accounts.
+
+That exists because a reviewer has to *create* an arena and a room to check
+those features work, and both are things other people can see and join. Without
+the flag a review session leaves an arena called "test" at the top of the list
+for every real player, and a room somebody can stumble into. The reviewer cannot
+be asked to tidy up after themselves, and deleting rows behind them is worse.
+
+It grants nothing. A test account cannot see more, do more, or reach anything a
+normal account cannot; the flag only ever *removes* its output from other
+people's view.
+
+To mark an account:
+
+```sql
+update users set is_test = true
+where id in (
+  select user_id from identities
+  where provider = 'email' and lower(subject) = 'play-review@vickyapp.in'
+);
+```
+
+Re-run it if you ever recreate the review account — the flag lives on the user
+row, so a new account starts without it.

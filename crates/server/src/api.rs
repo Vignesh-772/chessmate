@@ -442,6 +442,16 @@ async fn refresh(
 }
 
 async fn issue_session(state: &AppState, user: store::User) -> Result<Json<Session>, ApiError> {
+    // Signing in is how a deleted account comes back. Here rather than in each
+    // sign-in handler because this is the one place all of them meet, and a
+    // way back that only works down some of the routes is worse than none.
+    //
+    // Safe against a stale token: refresh tokens were destroyed by the
+    // deletion, so reaching this line means the account was proved again.
+    if store::cancel_deletion(&state.db, user.id).await? {
+        tracing::info!(user = %user.id, "account restored inside the grace period");
+    }
+
     let now = Utc::now();
     let access = state
         .jwt
@@ -711,12 +721,19 @@ async fn delete_account(
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
     let me = caller(&state, &headers)?;
-    store::delete_user(&state.db, me).await?;
+    store::request_deletion(&state.db, me).await?;
 
-    // The access token stays valid until it expires — it is signed, not looked
-    // up, so nothing here can revoke it. It is now a token for a user that does
-    // not exist, and every handler resolving a user will refuse it. Refresh
-    // tokens were rows, and cascaded.
+    // Every refresh token is gone, so the account is unreachable on every
+    // device it was signed in on. The access token stays valid until it
+    // expires — it is signed rather than looked up, so nothing here can revoke
+    // it — but it cannot be renewed, and the client drops it on the floor the
+    // moment this returns.
+    //
+    // The row survives for 24 hours (`store::DELETION_GRACE`) and the sweeper
+    // in `main.rs` erases it after that. Signing in before then cancels the
+    // request, which is the entire reason for the delay: the thing people want
+    // straight after deleting an account by accident is it back, and there was
+    // nothing to give them.
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1835,7 +1852,7 @@ async fn join_tournament_by_code(
     let user = caller(&state, &headers)?;
     require_flag(&state, crate::config::flag::TOURNAMENTS).await?;
 
-    let id = store::tournament_for_code(&state.db, &body.code)
+    let id = store::tournament_for_code(&state.db, &body.code, user)
         .await?
         .ok_or_else(|| {
             ApiError::new(

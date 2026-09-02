@@ -82,14 +82,36 @@ class _OnlineTabState extends State<OnlineTab> {
   @override
   void initState() {
     super.initState();
+    widget.auth.addListener(_onSessionChanged);
     _restoreSession();
   }
 
   @override
   void dispose() {
+    widget.auth.removeListener(_onSessionChanged);
     _events?.cancel();
     _client?.close();
     super.dispose();
+  }
+
+  /// Drops everything belonging to a session that has ended.
+  ///
+  /// Nothing listened to the auth client before, so signing out — or deleting
+  /// the account — left this screen exactly as it was: the socket still open,
+  /// the profile still on screen, the arenas still listed. The session was
+  /// genuinely gone and the only part of the app that showed it was the next
+  /// request to fail.
+  void _onSessionChanged() {
+    if (!mounted || widget.auth.isSignedIn) return;
+    _events?.cancel();
+    _events = null;
+    _client?.close();
+    setState(() {
+      _client = null;
+      _profile = null;
+      _arenas = null;
+      _inGame = false;
+    });
   }
 
   /// Picks up a saved session without showing anything.

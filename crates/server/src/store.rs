@@ -229,9 +229,16 @@ pub async fn link_identity(
     Ok(())
 }
 
+/// The account behind an authenticated request.
+///
+/// An account inside its deletion grace period is deliberately invisible here,
+/// so a signed access token stops working the moment the button is pressed
+/// rather than lingering until it expires. Sign-in resolves accounts through
+/// the identity tables instead, which is what still lets somebody undo it.
 pub async fn user(pool: &PgPool, id: Uuid) -> Result<Option<User>, StoreError> {
     let row: Option<(Uuid, String, String, String, bool)> = sqlx::query_as(
-        "select id, public_id, display_name, age_bracket, is_guest from users where id = $1",
+        "select id, public_id, display_name, age_bracket, is_guest from users \
+         where id = $1 and deletion_requested_at is null",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -906,9 +913,16 @@ pub async fn claim_room(
     guest: Uuid,
 ) -> Result<Option<Room>, StoreError> {
     let row: Option<(Uuid, String, Uuid, String, bool)> = sqlx::query_as(
+        // The last clause is the test-account rule: a room a test account is
+        // hosting can only be claimed by another test account. A room code is
+        // five characters and gets read aloud, screenshotted and pasted into
+        // support threads, so "nobody will guess it" is not the protection
+        // people assume it is.
         "update rooms set guest_id = $2, status = 'started' \
          where upper(code) = upper($1) and status = 'open' and expires_at > now() \
            and host_id <> $2 \
+           and (coalesce((select u.is_test from users u where u.id = rooms.host_id), false) = false \
+                or coalesce((select u.is_test from users u where u.id = $2), false)) \
          returning id, code, host_id, time_control, rated",
     )
     .bind(code)
@@ -1072,12 +1086,26 @@ pub async fn create_tournament(
 }
 
 /// The arena a code names, if it is still open.
-pub async fn tournament_for_code(pool: &PgPool, code: &str) -> Result<Option<Uuid>, StoreError> {
+/// The arena a code names, if the caller is allowed to see it.
+///
+/// A test account's arena is invisible to everybody else, and that has to hold
+/// for the code as much as for the list — otherwise a reviewer reads a code out
+/// in a support thread, or a screenshot goes past, and a real player lands in
+/// it. Returning `None` gives them the same "no such arena" as a code that
+/// never existed, which is the truthful answer from where they stand.
+pub async fn tournament_for_code(
+    pool: &PgPool,
+    code: &str,
+    viewer: Uuid,
+) -> Result<Option<Uuid>, StoreError> {
     let row: Option<(Uuid,)> = sqlx::query_as(
-        "select id from tournaments \
-         where upper(code) = upper($1) and status in ('scheduled', 'running')",
+        "select t.id from tournaments t \
+         where upper(t.code) = upper($1) and t.status in ('scheduled', 'running') \
+           and (coalesce((select u.is_test from users u where u.id = t.created_by), false) = false \
+                or coalesce((select u.is_test from users u where u.id = $2), false))",
     )
     .bind(code.trim())
+    .bind(viewer)
     .fetch_optional(pool)
     .await?;
     Ok(row.map(|(id,)| id))
@@ -1131,6 +1159,13 @@ struct TournamentRow {
 /// A finished arena is only worth showing to somebody who was IN it: a list of
 /// other people's results is not history, it is clutter. Running and upcoming
 /// ones are shown to everybody, because those are the ones you can still join.
+///
+/// Except an arena a test account made, which only test accounts see. A store
+/// reviewer has to create one to check the feature works, and the alternative
+/// to hiding it is an arena called "test" sitting at the top of the list for
+/// every real player — or us deleting rows behind the reviewer to compensate.
+/// An arena whose creator has since been deleted (`created_by` is null) is
+/// treated as ordinary, because it is.
 pub async fn tournaments(pool: &PgPool, viewer: Uuid) -> Result<Vec<Tournament>, StoreError> {
     let rows: Vec<TournamentRow> = sqlx::query_as(
         "select t.id, t.code, t.name, t.time_control, t.status, t.starts_at, \
@@ -1150,9 +1185,11 @@ pub async fn tournaments(pool: &PgPool, viewer: Uuid) -> Result<Vec<Tournament>,
          left join tournament_players p on p.tournament_id = t.id \
          left join tournament_players mine \
                 on mine.tournament_id = t.id and mine.user_id = $1 \
-         where t.status in ('scheduled', 'running') \
-            or (t.status = 'finished' and mine.user_id is not null \
-                and t.starts_at > now() - interval '30 days') \
+         where (t.status in ('scheduled', 'running') \
+                or (t.status = 'finished' and mine.user_id is not null \
+                    and t.starts_at > now() - interval '30 days')) \
+           and (coalesce((select u.is_test from users u where u.id = t.created_by), false) = false \
+                or coalesce((select u.is_test from users u where u.id = $1), false)) \
          group by t.id, mine.user_id, mine.score, mine.games_played, mine.ready \
          order by case when mine.user_id is not null then 0 else 1 end, \
                   case t.status when 'running' then 0 when 'scheduled' then 1 else 2 end, \
@@ -2141,4 +2178,63 @@ pub async fn delete_user(pool: &PgPool, user_id: Uuid) -> Result<bool, StoreErro
         .execute(pool)
         .await?;
     Ok(done.rows_affected() > 0)
+}
+
+/// How long a deleted account can still be recovered by signing in.
+pub const DELETION_GRACE: chrono::Duration = chrono::Duration::hours(24);
+
+/// Marks an account for deletion and ends every session it has.
+///
+/// Revoking the refresh tokens is what makes this a deletion rather than a
+/// flag: from this moment the account is unreachable on every device it was
+/// signed in on, and the only way back is to prove it was yours by signing in
+/// again. The row survives so that is still possible.
+pub async fn request_deletion(pool: &PgPool, user_id: Uuid) -> Result<bool, StoreError> {
+    let done = sqlx::query(
+        "update users set deletion_requested_at = now() \
+         where id = $1 and deletion_requested_at is null",
+    )
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+
+    // Unconditionally, not only when the update changed something: asking
+    // twice must still end up with no live sessions.
+    sqlx::query("delete from refresh_tokens where user_id = $1")
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Cancels a pending deletion. Returns true if there was one to cancel.
+///
+/// Called from `issue_session`, so signing in is what restores the account —
+/// there is no second thing to find and no support conversation to have.
+pub async fn cancel_deletion(pool: &PgPool, user_id: Uuid) -> Result<bool, StoreError> {
+    let done = sqlx::query(
+        "update users set deletion_requested_at = null \
+         where id = $1 and deletion_requested_at is not null",
+    )
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Erases every account whose grace period has run out.
+///
+/// The half of the promise that is easy to forget to write: without this the
+/// accounts are marked and kept for ever, which is the one outcome a deletion
+/// feature must not have. Returns how many went.
+pub async fn purge_expired_deletions(pool: &PgPool) -> Result<u64, StoreError> {
+    let done = sqlx::query(
+        "delete from users \
+         where deletion_requested_at is not null \
+           and deletion_requested_at < now() - $1::interval",
+    )
+    .bind(DELETION_GRACE)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected())
 }

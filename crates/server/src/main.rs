@@ -132,6 +132,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ));
     }
 
+    // Deleted accounts are erased an hour at a time rather than on a timer set
+    // per account: a sweep is idempotent, survives a restart mid-grace-period,
+    // and cannot leave a row behind because a process died at the wrong moment.
+    //
+    // Without this the "deletion" is a flag that never becomes a deletion,
+    // which is the one outcome the feature must not have.
+    {
+        let db = db.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60 * 60));
+            loop {
+                tick.tick().await;
+                match server::store::purge_expired_deletions(&db).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(count = n, "erased accounts past their grace period"),
+                    // A sweep that cannot run is not a reason to stop serving
+                    // chess. The next tick tries again.
+                    Err(error) => tracing::error!(%error, "could not sweep deleted accounts"),
+                }
+            }
+        });
+    }
+
     let state = AppState {
         db,
         cache: redis::Client::open(valkey_url)?,
