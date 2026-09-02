@@ -90,3 +90,63 @@ gunzip -c <file>.sql.gz | docker exec -i chessmate-postgres-1 psql -U chessmate 
   Voice tokens cannot be minted until it holds the real secret.
 - **One availability zone, one instance.** Losing it means restoring from the
   nightly dump. Acceptable before launch, not after.
+
+## Serving configuration from Remote Config
+
+`CONFIG_SOURCE` decides where the served config document comes from. Unset it
+is `database`, edited through `PUT /v1/app-config`. Set to `firebase` the
+server reads the Remote Config template instead, so flags are changed in a
+console with history and a rollback rather than a curl against this box.
+
+Either way the *app* still reads one document from `GET /v1/app-config`. This
+is only about where the server gets it, which is why it can be swapped without
+touching a single install.
+
+### Turning it on
+
+1. In the Google Cloud console for `chessmate-35e7d`, create a service account
+   with the **Firebase Remote Config Viewer** role and download its JSON key.
+2. Put the key on the host, readable only by root:
+
+       sudo install -m 600 /dev/stdin /opt/chessmate/firebase-sa.json <<'EOF'
+       ...the JSON...
+       EOF
+
+3. Add to `/opt/chessmate/.env`:
+
+       CONFIG_SOURCE=firebase
+       FIREBASE_SERVICE_ACCOUNT_HOST_PATH=/opt/chessmate/firebase-sa.json
+       FIREBASE_SERVICE_ACCOUNT_FILE=/run/secrets/firebase-sa.json
+
+   The file is mounted rather than passed as an environment variable: env is
+   visible in `docker inspect` and in anything that captures the environment on
+   a crash, and this is a private key.
+
+4. `docker compose up -d server`, then check the boot log says
+   `configuration from firebase`. If it says it fell back to the database, the
+   service account was missing or unreadable — deliberately a warning and not a
+   failure, because a config source that cannot be read must not stop the
+   server starting.
+
+### Watching for changes
+
+Remote Config cannot push to a server — the real-time listener is a client SDK
+feature and there is no webhook — so the server polls. `CONFIG_WATCH_SECONDS`
+sets how often (30 by default), and an unchanged template answers 304 with no
+body, which is what makes that affordable.
+
+A publish shows up in the log as `configuration changed from=N to=M`. If you
+edit the console and that line never appears, the server is not reading the
+template you think it is.
+
+### Going back to the database
+
+Dump what Remote Config is serving into the row, then flip `CONFIG_SOURCE`:
+
+    curl -sS https://api.chessmate.vickyapp.in/v1/app-config -o /tmp/cfg.json
+    curl -sS -X PUT https://api.chessmate.vickyapp.in/v1/app-config \
+      -H 'content-type: application/json' -H "x-admin-token: $ADMIN_TOKEN" \
+      --data @/tmp/cfg.json
+
+Do it in that order. Flipping first serves whatever the row last held, which
+may be months stale.

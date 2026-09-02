@@ -132,6 +132,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ));
     }
 
+    // A config change should land without waiting for somebody to make a
+    // request. See `watch_forever`: Remote Config cannot push to a server, so
+    // this is a poll — made affordable by the ETag, which turns "has anything
+    // changed" into a request with no body.
+    {
+        let config_service = config_service.clone();
+        let every = std::env::var("CONFIG_WATCH_SECONDS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map_or(Duration::from_secs(30), Duration::from_secs);
+        tokio::spawn(server::config_source::watch_forever(config_service, every));
+    }
+
     // Deleted accounts are erased an hour at a time rather than on a timer set
     // per account: a sweep is idempotent, survives a restart mid-grace-period,
     // and cannot leave a row behind because a process died at the wrong moment.
