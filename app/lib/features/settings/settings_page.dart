@@ -14,8 +14,9 @@ import '../engine/difficulty.dart';
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key, this.auth});
 
-  /// Absent where there is no session to act on — the delete entry is the only
-  /// thing here that needs one, and it hides rather than appearing dead.
+  /// Absent where there is no session to act on. The delete entry needs one,
+  /// and so does the store-reviewer sign-in behind the diagnostics screen;
+  /// both hide rather than appearing dead.
   final AuthClient? auth;
 
   @override
@@ -24,7 +25,10 @@ class SettingsPage extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
       body: ListenableBuilder(
-        listenable: settings,
+        // Both, because the account entries below depend on the session and
+        // the rest depends on preferences. Listening to only one leaves a
+        // "Sign out" button on screen after signing out.
+        listenable: Listenable.merge([settings, ?auth]),
         builder: (context, _) => ListView(
           padding: const EdgeInsets.symmetric(vertical: 8),
           children: [
@@ -133,12 +137,30 @@ class SettingsPage extends StatelessWidget {
               subtitle: const Text('Version, and what it is built on'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const AboutPage()),
+                MaterialPageRoute<void>(builder: (_) => AboutPage(auth: auth)),
               ),
             ),
             if (auth?.isSignedIn ?? false) ...[
               const Divider(height: 24),
               const _SectionHeader('Account'),
+              // There was no way out of an account at all — only deleting one.
+              // Handing somebody a door marked "erase everything" when what
+              // they wanted was to hand the phone to a friend is not a choice.
+              ListTile(
+                leading: const Icon(Icons.logout),
+                title: const Text('Sign out'),
+                subtitle: const Text(
+                  'Keeps your account. Games saved on this phone stay here.',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  await auth!.signOut();
+                  messenger.showSnackBar(
+                    const SnackBar(content: Text('Signed out.')),
+                  );
+                },
+              ),
               ListTile(
                 leading: Icon(
                   Icons.delete_outline,
@@ -149,7 +171,7 @@ class SettingsPage extends StatelessWidget {
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
                 subtitle: const Text(
-                  'Erases your account and its data straight away',
+                  'Signs you out now; erased for good in 24 hours',
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => DeleteAccount.show(context, auth!),

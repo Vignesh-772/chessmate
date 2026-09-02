@@ -87,6 +87,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     sent = [];
   });
+  silentFailureTests();
 
   testWidgets('a returning Google account is never asked its age again', (
     tester,
@@ -259,5 +260,70 @@ void main() {
 
     expect(await auth.linkGoogle('google-id-token'), isFalse);
     expect(called, isFalse, reason: 'there is no account to link it to');
+  });
+}
+
+/// The two ways this flow used to fail without saying anything.
+void silentFailureTests() {
+  const rejected = '{"error":"bad_identity_token",'
+      '"message":"that token was minted for a different client"}';
+
+  group('a token the server refuses', () {
+    testWidgets('says why, instead of leaving the screen exactly as it was',
+        (tester) async {
+      // The bug reported over and over: pick a Google account, watch the sheet
+      // close, and nothing happens. Google handed back a token, the server
+      // said precisely what was wrong with it, and the app dropped the message
+      // on the floor and returned a failure nobody renders. Picking an account
+      // and having *nothing* happen is the least debuggable outcome this flow
+      // has, and it was the one it produced.
+      final auth = client([(status: 401, body: rejected)]);
+      await run(tester, auth, FakeGoogle.token('a-real-looking-token'));
+      await tester.tap(find.text('Continue with Google'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Couldn\'t sign you in'), findsOneWidget);
+      expect(
+        find.text('that token was minted for a different client'),
+        findsOneWidget,
+        reason: 'the server already knows what is wrong; show it',
+      );
+    });
+
+    testWidgets('offers no retry, because retrying cannot help', (tester) async {
+      final auth = client([(status: 401, body: rejected)]);
+      await run(tester, auth, FakeGoogle.token('a-real-looking-token'));
+      await tester.tap(find.text('Continue with Google'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Try again'), findsNothing);
+      expect(find.text('Close'), findsOneWidget);
+    });
+
+    testWidgets('a network failure still offers the retry', (tester) async {
+      // The one case where trying again is real advice.
+      final auth = AuthClient(
+        baseUrl: 'https://example.invalid',
+        httpClient: MockClient((_) async => throw Exception('offline')),
+      );
+      await run(tester, auth, FakeGoogle.token('t'));
+      await tester.tap(find.text('Continue with Google'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Can\'t reach ChessMate'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+    });
+  });
+
+  group('backing out of the chooser', () {
+    testWidgets('is still silent, because it is a decision', (tester) async {
+      final auth = client([(status: 200, body: _session)]);
+      await run(tester, auth, FakeGoogle.trouble(GoogleTrouble.cancelled));
+      await tester.tap(find.text('Continue with Google'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Couldn\'t sign you in'), findsNothing);
+      expect(find.textContaining('Google sign-in isn\'t set up'), findsNothing);
+    });
   });
 }

@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../../core/storage/game_store.dart';
+
 /// One game somebody played, wherever it was played.
 class HistoryEntry {
   const HistoryEntry({
@@ -75,6 +77,37 @@ class HistoryEntry {
         _ => termination,
       };
 
+  /// The same game as this device recorded it.
+  ///
+  /// A game played against the computer or across one phone is written to
+  /// local storage the moment it ends, and only reaches the server later —
+  /// once there is an account to attach it to, if there ever is one. Reading
+  /// the local copy is what lets somebody who has never signed in see the
+  /// games they have actually played.
+  ///
+  /// Deliberately the same mapping the server's history query performs, down
+  /// to the opponent's name, so a game does not change how it reads on the day
+  /// it syncs.
+  factory HistoryEntry.fromLocal(LocalGame game) => HistoryEntry(
+        id: game.id,
+        // `LocalGame.opponent` holds "computer" or "hot_seat", which is the
+        // kind rather than a name; the server reads the same column the same
+        // way.
+        kind: game.opponent,
+        opponent: game.opponent == 'hot_seat'
+            ? 'Two players'
+            : (game.level == null ? 'Computer' : 'Level ${game.level}'),
+        outcome: game.outcome,
+        termination: game.termination,
+        timeControl: null,
+        level: game.level,
+        ratingDelta: null,
+        playedWhite: game.playedWhite,
+        plyCount: game.plyCount,
+        moves: game.moves,
+        playedAt: game.playedAt,
+      );
+
   factory HistoryEntry.fromJson(Map<String, dynamic> json) => HistoryEntry(
         id: json['id'] as String,
         kind: json['kind'] as String? ?? 'online',
@@ -126,4 +159,35 @@ class HistoryClient {
       return null;
     }
   }
+}
+
+/// Every game this player can see, newest first.
+///
+/// Local storage is the source of truth for offline play (see `GameSync`), so
+/// the device's own games are always in the list — with no account, with the
+/// server down, and before a sync has ever run. The server's copy is folded in
+/// on top of them where there is one.
+///
+/// Returns null only when there was a server to ask and asking failed *and*
+/// this device has nothing of its own: that is the one case the screen has to
+/// describe as an error rather than as an empty shelf.
+Future<List<HistoryEntry>?> allGames({
+  HistoryClient? client,
+  GameStore? store,
+}) async {
+  final games = store ?? GameStore.instance;
+  await games.load();
+  final local = [for (final g in games.finished) HistoryEntry.fromLocal(g)];
+
+  final remote = client == null ? const <HistoryEntry>[] : await client.fetch();
+  if (remote == null) return local.isEmpty ? null : local;
+
+  // Keyed by id, server last: a synced offline game comes back from both, and
+  // the server's row is the same game with anything it knows extra on it.
+  final merged = <String, HistoryEntry>{
+    for (final g in local) g.id: g,
+    for (final g in remote) g.id: g,
+  };
+  return merged.values.toList()
+    ..sort((a, b) => b.playedAt.compareTo(a.playedAt));
 }

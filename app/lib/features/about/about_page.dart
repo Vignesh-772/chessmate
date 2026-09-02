@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/auth/auth_client.dart';
 import '../branding/app_icon.dart';
 import '../home/home_style.dart';
 import 'app_version.dart';
@@ -8,7 +9,12 @@ import 'debug_page.dart';
 
 /// What this is, what version of it, and what it is built on.
 class AboutPage extends StatefulWidget {
-  const AboutPage({super.key});
+  const AboutPage({super.key, this.auth});
+
+  /// Passed through to the diagnostics screen, which is the one place email
+  /// sign-in still exists — for store reviewers, who cannot be assumed to have
+  /// a Google account on the test device. Null hides that section entirely.
+  final AuthClient? auth;
 
   @override
   State<AboutPage> createState() => _AboutPageState();
@@ -55,7 +61,9 @@ class _AboutPageState extends State<AboutPage> {
       _taps = 0;
       messenger.hideCurrentSnackBar();
       Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => DebugPage(version: version)),
+        MaterialPageRoute<void>(
+          builder: (_) => DebugPage(version: version, auth: widget.auth),
+        ),
       );
       return;
     }

@@ -115,6 +115,11 @@ class AuthClient extends ChangeNotifier {
 
   /// Signs in to an account that already has an email linked.
   ///
+  /// Deliberately not reachable from the account flow — that is Google only.
+  /// This exists for one caller: the diagnostics screen behind the version
+  /// tap, which is how a store reviewer gets into the app without a Google
+  /// account on the test device. See `docs/store-review-access.md`.
+  ///
   /// No age bracket: the account was created with one, and asking again would
   /// let somebody change the answer that governs whether they may use voice.
   Future<bool> signInWithEmail(String email, String password) async {

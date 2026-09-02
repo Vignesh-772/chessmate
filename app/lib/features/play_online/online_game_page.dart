@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 
+import '../../core/config/app_config.dart';
+import '../../core/config/config_client.dart';
 import '../../core/haptics.dart';
 import '../../core/settings.dart';
 import '../../core/sound.dart';
@@ -17,7 +19,6 @@ import '../board/game_stage.dart';
 import '../engine/isolate_engine.dart';
 import '../eval/eval_bar.dart';
 import '../eval/eval_controller.dart';
-import '../../core/firebase/firebase_services.dart';
 import '../voice/moderation_client.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_controller.dart';
@@ -39,6 +40,7 @@ class OnlineGamePage extends StatefulWidget {
     required this.accessToken,
     this.voiceTransport,
     this.initialMatch,
+    this.config,
   });
 
   final MatchClient client;
@@ -54,6 +56,10 @@ class OnlineGamePage extends StatefulWidget {
   /// The page starts from that match instead of joining the queue, because
   /// queueing would put the player back in the pool for a second game.
   final MatchFound? initialMatch;
+
+  /// Which features are on. Null means everything, which is what a test and a
+  /// config outage both look like.
+  final ConfigClient? config;
 
   @override
   State<OnlineGamePage> createState() => _OnlineGamePageState();
@@ -122,8 +128,9 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
   /// arrangement in which it is unfair. The flag turns it on for everyone at
   /// once.
   bool get _showEval =>
-      Settings.instance.evalBar &&
-      FirebaseServices.instance.flag('eval_bar_enabled');
+      Settings.instance.evalBar && _flag(Feature.evalBar);
+
+  bool _flag(String name) => widget.config?.config.flag(name) ?? true;
 
   /// The position the bar was last asked about, so it is asked once per
   /// position rather than once per frame.
@@ -254,7 +261,8 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
               ? null
               : '${change.speed} ${change.label}',
         ),
-        onReview: _sanHistory.isEmpty ? null : _review,
+        onReview:
+            _sanHistory.isEmpty || !_flag(Feature.analysis) ? null : _review,
       );
     });
   }
@@ -269,6 +277,7 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
           moves: replayed.moves,
           sans: replayed.sans,
           orientation: _colour,
+          gameId: _gameId,
         ),
       ),
     );
@@ -324,6 +333,7 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
     _voice?.dispose();
     _tick?.cancel();
     _celebration?.cancel();
+    _recovered?.cancel();
     _events?.cancel();
     widget.client.removeListener(_onConnectionChanged);
     // Deliberately NOT closing the client: the screen that opened this one owns
@@ -367,13 +377,45 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
     return false;
   }
 
+  /// True while the socket is down and the client is still retrying.
+  bool _reconnecting = false;
+
+  /// Cleared a few seconds after the connection returns.
+  Timer? _recovered;
+
+  /// Keeps the banner honest about what is happening to the connection.
+  ///
+  /// A drop used to put "Connection lost." on screen and then say nothing
+  /// further — not that it was retrying, and not when it came back. During a
+  /// rated game with both clocks running, silence is the worst of the three
+  /// things it could have said.
   void _onConnectionChanged() {
     if (!mounted) return;
+    final client = widget.client;
+    final wasDown = _reconnecting;
+
     setState(() {
-      _notice = widget.client.isConnected
-          ? null
-          : widget.client.lastDisconnect?.message;
+      _reconnecting = client.isReconnecting;
+      if (client.isConnected) {
+        // Only worth saying if they saw it go. The server pushes the game
+        // state on every fresh connection, so by the time this shows, the
+        // board and both clocks have already been reconciled against it.
+        _notice = wasDown ? 'Back online. Your game is up to date.' : null;
+      } else if (client.isReconnecting) {
+        _notice = 'Connection lost. Reconnecting…';
+      } else {
+        // Not retrying: an expired session, or a build the server refuses.
+        // That needs an answer from the player, so it stays on screen.
+        _notice = client.lastDisconnect?.message;
+      }
     });
+
+    _recovered?.cancel();
+    if (client.isConnected && wasDown) {
+      _recovered = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => _notice = null);
+      });
+    }
   }
 
   void _onEvent(ServerEvent event) {

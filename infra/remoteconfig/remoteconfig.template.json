@@ -1,37 +1,107 @@
 {
   "parameters": {
-    "eval_bar_enabled": {
+    "flag_online": {
       "defaultValue": {
         "value": "true"
       },
       "valueType": "BOOLEAN",
-      "description": "The evaluation bar in online games. A flag rather than a build: shipped in an update it reaches players at different times, leaving one side of a game with it and the other without. This turns it on or off for everyone at once."
+      "description": "Matchmade rated games."
     },
-    "arenas_enabled": {
-      "defaultValue": {
-        "value": "true"
-      },
-      "valueType": "BOOLEAN",
-      "description": "Timed arenas. Off hides the entry point rather than failing at it."
-    },
-    "rooms_enabled": {
+    "flag_rooms": {
       "defaultValue": {
         "value": "true"
       },
       "valueType": "BOOLEAN",
       "description": "Private rooms joined by code or QR."
     },
-    "tutorial_prompt": {
+    "flag_tournaments": {
       "defaultValue": {
         "value": "true"
       },
       "valueType": "BOOLEAN",
-      "description": "Whether a new player is nudged towards the tutorial."
+      "description": "Timed arenas. Off hides the entry point rather than failing at it."
+    },
+    "flag_leaderboard": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "The rating board."
+    },
+    "flag_voice": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Player-to-player audio."
+    },
+    "flag_ratings": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Whether finished games move ratings."
+    },
+    "flag_game_sync": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Uploading games played offline."
+    },
+    "flag_push": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Push notifications."
+    },
+    "flag_puzzles": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "The puzzle trainer."
+    },
+    "flag_tutorial": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "The how-to-play course."
+    },
+    "flag_analysis": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Post-game review. Off leaves the games list showing results and nothing to tap."
+    },
+    "flag_hot_seat": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Two players on one phone."
+    },
+    "flag_offline": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Playing the computer offline."
+    },
+    "flag_eval_bar": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "The evaluation bar beside the board. A flag rather than a build: shipped in an update it reaches players at different times, leaving one side of a game with it and the other without. This turns it on or off for everyone at once."
     }
   },
   "parameterGroups": {},
   "conditions": [],
   "version": {
-    "description": "Initial flags: eval bar, arenas, rooms, tutorial prompt."
+    "description": "One flag_<feature> switch per feature, matching flag::ALL."
   }
 }

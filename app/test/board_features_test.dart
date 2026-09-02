@@ -1,5 +1,6 @@
 import 'package:chessmate/core/chess/moves.dart';
-import 'package:chessmate/features/analysis/eval_bar.dart';
+import 'package:chessmate/features/eval/eval.dart';
+import 'package:chessmate/features/eval/eval_bar.dart';
 import 'package:chessmate/features/board/chess_board.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
@@ -135,34 +136,64 @@ void main() {
   });
 
   group('evaluation bar', () {
-    testWidgets('describes a centipawn score in words', (tester) async {
-      final handle = tester.ensureSemantics();
+    // The bar's own colours, so a test can tell the two halves apart.
+    final whiteHalf = find.byWidgetPredicate(
+      (w) => w is ColoredBox && w.color == const Color(0xFFEFEFEA),
+    );
+
+    Future<void> pumpBar(
+      WidgetTester tester,
+      Eval eval, {
+      Side orientation = Side.white,
+    }) async {
       await tester.pumpWidget(wrap(
-        const EvalBar(centipawns: 250, orientation: Side.white),
+        EvalBar(eval: eval, orientation: orientation, showScore: true),
       ));
       await tester.pumpAndSettle();
-      expect(semanticsLabelled(tester, 'Evaluation')!.value, 'White by 2.5');
+    }
+
+    testWidgets('describes a centipawn score in words', (tester) async {
+      final handle = tester.ensureSemantics();
+      await pumpBar(tester, Eval.ofScore(centipawns: 250));
+      expect(semanticsLabelled(tester, 'White ahead by 2.5'), isNotNull);
       handle.dispose();
     });
 
     testWidgets('says checkmate rather than a number', (tester) async {
       final handle = tester.ensureSemantics();
-      await tester.pumpWidget(wrap(
-        const EvalBar(centipawns: 100000, orientation: Side.white, mateIn: 0),
-      ));
-      await tester.pumpAndSettle();
-      expect(semanticsLabelled(tester, 'Evaluation')!.value, 'Checkmate');
+      await pumpBar(tester, Eval.ofScore(centipawns: 100000, mateIn: 0));
+      expect(semanticsLabelled(tester, 'Checkmate'), isNotNull);
       handle.dispose();
     });
 
     testWidgets('names who is mating and in how many', (tester) async {
       final handle = tester.ensureSemantics();
-      await tester.pumpWidget(wrap(
-        const EvalBar(centipawns: -99990, orientation: Side.white, mateIn: -3),
-      ));
-      await tester.pumpAndSettle();
-      expect(semanticsLabelled(tester, 'Evaluation')!.value, 'Black mates in 3');
+      await pumpBar(tester, Eval.ofScore(centipawns: -99990, mateIn: -3));
+      expect(semanticsLabelled(tester, 'Black mates in 3 moves'), isNotNull);
       handle.dispose();
+    });
+
+    testWidgets('keeps the colours meaning White and Black when flipped',
+        (tester) async {
+      // Turning the board around changes which END White grows from. It must
+      // never change which colour stands for whom: reviewing a game you played
+      // as Black, a won position was drawn as a lost one, while the bar's own
+      // label still said you were winning.
+      final winning = Eval.ofScore(centipawns: 600);
+
+      await pumpBar(tester, winning);
+      final whiteUp = tester.getRect(whiteHalf);
+
+      await pumpBar(tester, winning, orientation: Side.black);
+      final blackUp = tester.getRect(whiteHalf);
+
+      expect(whiteUp.height, greaterThan(200),
+          reason: 'White is winning, so White owns most of the bar');
+      expect(blackUp.height, closeTo(whiteUp.height, 1),
+          reason: 'the same evaluation seen from the other side of the board '
+              'is the same evaluation');
+      expect(blackUp.top, lessThan(whiteUp.top),
+          reason: 'only the end White grows from changes');
     });
   });
 }

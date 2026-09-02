@@ -111,8 +111,8 @@ pub mod flag {
     pub const HOT_SEAT: &str = "hot_seat";
     /// Playing the computer offline.
     pub const OFFLINE: &str = "offline";
-    /// Premove.
-    pub const PREMOVE: &str = "premove";
+    /// The evaluation bar beside the board.
+    pub const EVAL_BAR: &str = "eval_bar";
 
     pub const ALL: [&str; 14] = [
         ONLINE,
@@ -128,7 +128,7 @@ pub mod flag {
         ANALYSIS,
         HOT_SEAT,
         OFFLINE,
-        PREMOVE,
+        EVAL_BAR,
     ];
 }
 

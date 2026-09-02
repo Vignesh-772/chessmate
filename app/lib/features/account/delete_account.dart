@@ -6,12 +6,15 @@ import '../../core/auth/auth_client.dart';
 ///
 /// Google Play requires this route to exist alongside the one on the website,
 /// and the two are not the same thing. Here the person is already signed in, so
-/// the account is proven and the server erases it immediately — there is no
-/// request to file and nobody to wait for. The web form exists for somebody who
-/// can no longer get this far.
+/// the account is proven and no request has to be filed. The web form exists
+/// for somebody who can no longer get this far.
 ///
-/// The confirmation is deliberately a second, destructive step rather than a
-/// switch: this is the one action in the app with nothing behind it to undo.
+/// It is not instant, and that is deliberate. Every session ends at once and
+/// the account becomes unreachable, but the row survives for 24 hours — long
+/// enough that somebody who did this in a temper or by accident can sign in
+/// again and have it back, which is exactly what people want in the hour
+/// afterwards and what an immediate erasure could never give them. After that
+/// the server erases it for good.
 abstract final class DeleteAccount {
   /// Asks, then deletes. Returns true when the account is gone.
   static Future<bool> show(BuildContext context, AuthClient auth) async {
@@ -39,7 +42,8 @@ abstract final class DeleteAccount {
       SnackBar(
         content: Text(
           gone
-              ? 'Your account has been deleted.'
+              ? 'Signed out. Your account is deleted in 24 hours — sign in '
+                  'before then to keep it.'
               : auth.lastError ?? 'Could not delete the account just now.',
         ),
       ),
@@ -60,7 +64,7 @@ class _ConfirmDialog extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('This erases, for good:'),
+          Text('In 24 hours this erases, for good:'),
           SizedBox(height: 12),
           _Gone('Your account and display name'),
           _Gone('Every way of signing in to it'),
@@ -69,8 +73,9 @@ class _ConfirmDialog extends StatelessWidget {
           _Gone('Blocks you set, and reports you filed'),
           SizedBox(height: 12),
           Text(
-            'It cannot be undone. Signing in again later starts a new account '
-            'with a new rating.',
+            'You will be signed out everywhere straight away. Change your mind '
+            'within 24 hours and signing in again brings it all back — after '
+            'that there is nothing to bring back.',
           ),
         ],
       ),

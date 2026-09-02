@@ -30,6 +30,13 @@ on:
         description: List and probe tracks, then stop without building or uploading
         type: boolean
         default: false
+      sideload_apk:
+        description: >-
+          Also build the universal APK for sideloading onto a test device. Off
+          by default because it is a second full Flutter build — a fifth of the
+          run — and most releases never touch it. arm64 only when on.
+        type: boolean
+        default: false
       status:
         description: >-
           draft leaves the release un-submitted in the Console. An app that has
@@ -82,6 +89,41 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The tag check below needs enough history to ask whether a commit is
+          # on main; a shallow clone cannot answer that.
+          fetch-depth: 0
+
+      # Releases come from main, and only from main.
+      #
+      # A branch build that reaches the store is indistinguishable from a real
+      # release once it is installed — same package, same signing key, a
+      # version code that permanently consumes a number. Somebody testing a
+      # workflow change from a branch should not be able to ship it by
+      # accident, and this is the cheapest place to say so: it fails in seconds
+      # instead of after a fifteen-minute build.
+      #
+      # A tag is allowed when it names a commit that is already on main, which
+      # is what a release tag is. A tag cut from a branch is not.
+      - name: Releases come from main
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            echo "on main"
+            exit 0
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            git fetch --quiet origin main
+            if git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "tag $GITHUB_REF_NAME is on main"
+              exit 0
+            fi
+            echo "::error::$GITHUB_REF_NAME is not on main — merge it first"
+            exit 1
+          fi
+          echo "::error::releases run from main, not ${GITHUB_REF_NAME}. \
+          Merge first, then run this from main."
+          exit 1
 
       - name: List tracks and check the requested one exists
         env:
@@ -110,8 +152,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The version code is the commit count, so the full history has to be
-          # here — a shallow clone would silently produce versionCode 1.
+          # Tags and history for the version-name check below. The version code
+          # no longer comes from the commit count, but a shallow clone still
+          # hides the tag a release build validates itself against.
           fetch-depth: 0
 
       # Stockfish is compiled for every ABI, which is heavy on both axes.
@@ -143,22 +186,76 @@ jobs:
           channel: stable
           cache: true
 
+      # Stockfish is compiled from source for every ABI on every run, and that
+      # is most of the build. The sources change perhaps once a release, so
+      # nearly every one of those compiles reproduces a byte-identical object
+      # file that already existed.
+      #
+      # The `.cxx` directories are CMake's own build trees; restoring them lets
+      # ninja see its work is done. They are keyed on the engine sources and
+      # the NDK, so a change to either misses the cache and rebuilds from
+      # scratch — a stale object cannot be linked, because the thing that would
+      # make it stale also changes the key.
+      #
+      # `~/.gradle` is the ordinary dependency cache and carries no such risk.
+      - name: Cache Gradle and the compiled engine
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            packages/chessmate_engine/android/.cxx
+            app/android/app/.cxx
+          key: >-
+            gradle-${{ runner.os }}-ndk${{ env.NDK_VERSION }}-${{
+              hashFiles('packages/chessmate_engine/src/**',
+                        'packages/chessmate_engine/android/build.gradle',
+                        'app/android/**/*.gradle*',
+                        'app/android/gradle/wrapper/gradle-wrapper.properties') }}
+          # Dependencies are worth restoring even when the engine changed; the
+          # `.cxx` trees in a partial hit are ignored by ninja, which rebuilds
+          # what does not match.
+          restore-keys: |
+            gradle-${{ runner.os }}-ndk${{ env.NDK_VERSION }}-
+            gradle-${{ runner.os }}-
+
       - run: flutter pub get
         working-directory: app
 
       # versionName comes from pubspec so there is one source of truth; the tag,
-      # when there is one, only has to agree with it. versionCode is the commit
-      # count, which is what local.properties has always used.
+      # when there is one, only has to agree with it.
+      #
+      # versionCode is one more than the highest Play already holds. It used to
+      # be the commit count — monotonic, and therefore correct, but not
+      # contiguous: five commits between two releases took it from 68 to 73, and
+      # a number that jumps by five reads as four builds having gone missing.
+      # Play is the only thing that knows what the real ceiling is, including
+      # artifacts on tracks nobody is looking at, so it is the thing to ask.
       - name: Derive version
         id: version
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
         run: |
           set -euo pipefail
           name=$(sed -n 's/^version: *\([0-9][^+]*\).*/\1/p' app/pubspec.yaml)
-          code=$(git rev-list --count HEAD)
           if [ -z "$name" ]; then
             echo "::error::could not read version from app/pubspec.yaml"
             exit 1
           fi
+
+          printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" > /tmp/play-sa.json
+          code=$(python3 tool/play_next_version.py /tmp/play-sa.json "$PACKAGE_NAME")
+          rm -f /tmp/play-sa.json
+
+          # Never guess. A version code invented while Play was unreachable can
+          # land below one already uploaded, and that build can then never be
+          # superseded — the only fix is burning another number.
+          case "$code" in
+            ''|*[!0-9]*)
+              echo "::error::could not read the next version code from Play"
+              exit 1
+              ;;
+          esac
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             tag=${GITHUB_REF_NAME#v}
             if [ "$tag" != "$name" ]; then
@@ -203,7 +300,14 @@ jobs:
           org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -XX:ReservedCodeCacheSize=256m -XX:+HeapDumpOnOutOfMemoryError
           kotlin.daemon.jvmargs=-Xmx2g
           org.gradle.daemon=false
+          # Left off deliberately. Parallel module execution is what killed a
+          # 16 GB runner 18 minutes in, and the C++ compile is already using
+          # every core through ninja regardless of this setting — so turning it
+          # on buys almost nothing and costs the memory headroom.
           org.gradle.parallel=false
+          # Reuse task outputs across runs. Pairs with the cache step above:
+          # the cache carries the directory, this is what lets Gradle trust it.
+          org.gradle.caching=true
           EOF
           tail -8 app/android/gradle.properties
 
@@ -279,10 +383,17 @@ jobs:
           status: ${{ inputs.status || 'completed' }}
 
       # Not what the store serves — this is for sideloading onto a test device.
+      #
+      # arm64 only, and that is the whole point of it being fast: a universal
+      # APK carries three ABIs and every test device made in the last several
+      # years is arm64. If you genuinely need a 32-bit build, take the .aab and
+      # run bundletool against the device.
       - name: Build sideloadable APK
+        if: ${{ inputs.sideload_apk }}
         working-directory: app
         run: |
           flutter build apk --release \
+            --target-platform android-arm64 \
             --dart-define=CHESSMATE_API="$CHESSMATE_API" \
             --dart-define=CHESSMATE_GOOGLE_SERVER_CLIENT_ID="$CHESSMATE_GOOGLE_SERVER_CLIENT_ID" \
             --dart-define=CHESSMATE_GOOGLE_IOS_CLIENT_ID="$CHESSMATE_GOOGLE_IOS_CLIENT_ID" \

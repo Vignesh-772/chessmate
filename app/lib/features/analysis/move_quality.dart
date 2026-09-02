@@ -62,3 +62,29 @@ MoveQuality classify({
   if (lost >= 0.02) return MoveQuality.good;
   return MoveQuality.excellent;
 }
+
+/// How accurate one move was, 0..100.
+///
+/// Graded on winning probability given away, for the same reason [classify]
+/// is: centipawns are not linear in how much a mistake matters, so an accuracy
+/// built on them flatters a sloppy game that stayed winning and punishes a
+/// careful one played from a bad position.
+///
+/// The curve is an exponential falling off from 100: giving away nothing is
+/// 100, a couple of percentage points barely registers, and the score drops
+/// steeply through the range where a game actually turns. It is deliberately
+/// generous at the top — the difference between a good move and the very best
+/// one is not something a player can act on, and a metric that says otherwise
+/// just makes everybody look bad.
+///
+/// Scores are from the mover's point of view, as [MoveAssessment] stores them.
+double moveAccuracy({required int scoreBefore, required int scoreAfter}) {
+  // In percentage points of winning probability, which is the scale the
+  // constants below are fitted to.
+  final lost =
+      (winProbability(scoreBefore) - winProbability(scoreAfter)) * 100;
+  // A move that improved the position is not more than accurate.
+  if (lost <= 0) return 100;
+  final raw = 103.1668 * exp(-0.04354 * lost) - 3.1669;
+  return raw.clamp(0, 100).toDouble();
+}

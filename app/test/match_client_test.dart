@@ -238,6 +238,43 @@ void main() {
       expect(client.isConnected, isFalse);
     });
 
+    test('a network drop is retried, and says so while it is', () async {
+      // "Not connected" covered two situations a player has to tell apart: one
+      // the client is working on, which you wait out, and one it has given up
+      // on, which you have to act on. Both showed the same thing, so a wobble
+      // on the train read as the game having frozen.
+      final channel = FakeChannel();
+      final client = clientOn(channel)..open();
+      expect(client.isReconnecting, isFalse);
+
+      channel.serverCloses();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      expect(client.isConnected, isFalse);
+      expect(client.isReconnecting, isTrue,
+          reason: 'an ordinary drop is worth waiting out');
+    });
+
+    test('a terminal close is not described as reconnecting', () async {
+      // Nothing is coming back, so telling somebody to wait is a lie that
+      // costs them the game.
+      final channel = FakeChannel();
+      final client = clientOn(channel)..open();
+      channel.serverCloses(code: CloseCode.authExpired);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      expect(client.isConnected, isFalse);
+      expect(client.isReconnecting, isFalse);
+      expect(client.lastDisconnect!.message, contains('session expired'));
+    });
+
+    test('closing on purpose is not a reconnect either', () async {
+      final channel = FakeChannel();
+      final client = clientOn(channel)..open();
+      await client.close();
+      expect(client.isReconnecting, isFalse);
+    });
+
     test('queueing and resigning reach the wire', () {
       final channel = FakeChannel();
       final client = clientOn(channel)..open();

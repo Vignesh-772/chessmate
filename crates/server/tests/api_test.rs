@@ -890,13 +890,55 @@ async fn deleting_your_account_takes_its_sign_in_identity_with_it() {
         "a token for a deleted account must stop working, signed or not"
     );
 
-    // The identity row is what would otherwise survive and silently re-attach
-    // this device to an account that was supposed to be gone.
+    // Signing in again inside the grace period is how somebody undoes this.
+    // It is the same account, not a new one wearing the same device identity.
+    let (status, restored) = call(&app, sign_in()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        original_id, restored["user"]["id"],
+        "signing in within the grace period must give the account back, \
+         because deleting one by accident is the commonest reason to want it"
+    );
+
+    let restored_token = restored["access_token"].as_str().expect("token");
+    let (status, _) = call(
+        &app,
+        Request::builder()
+            .uri("/v1/me")
+            .header(header::AUTHORIZATION, format!("Bearer {restored_token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a restored account works again immediately"
+    );
+
+    // ...and once the grace period is behind it, the row really goes. Backdated
+    // rather than slept through: the sweeper's rule is a comparison, and the
+    // test should exercise the rule rather than the clock.
+    let (status, _) = call(&app, delete(restored_token)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    sqlx::query("update users set deletion_requested_at = now() - interval '25 hours'")
+        .execute(&db.pool)
+        .await
+        .expect("backdate the request");
+
+    let purged = server::store::purge_expired_deletions(&db.pool)
+        .await
+        .expect("sweep");
+    assert_eq!(
+        purged, 1,
+        "the sweeper erases what the grace period has passed"
+    );
+
     let (status, fresh) = call(&app, sign_in()).await;
     assert_eq!(status, StatusCode::OK);
     assert_ne!(
         original_id, fresh["user"]["id"],
-        "signing in again after deletion must build a new account, not recover the old one"
+        "once erased there is nothing to restore, so signing in builds a new account"
     );
 
     db.drop_it().await;
@@ -1045,4 +1087,186 @@ async fn the_deletion_form_is_allowed_to_post_from_the_site() {
     );
 
     db.drop_it().await;
+}
+
+// ---- test accounts --------------------------------------------------------
+
+/// Signs in a device identity and returns its token and user id.
+async fn account(app: &axum::Router, device: &str, name: &str) -> (String, Uuid) {
+    let (status, session) = call(
+        app,
+        post_json(
+            "/v1/auth/exchange",
+            serde_json::json!({
+                "provider": "device",
+                "token": device,
+                "age_bracket": "adult",
+                "display_name": name,
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "sign in {name}");
+    (
+        session["access_token"].as_str().expect("token").to_owned(),
+        session["user"]["id"]
+            .as_str()
+            .expect("id")
+            .parse()
+            .expect("uuid"),
+    )
+}
+
+/// A store reviewer has to create an arena to check the feature works, and an
+/// arena is a thing every other player can see and join. Marking the account
+/// keeps their testing out of everybody else's list without asking them to
+/// tidy up, and without us deleting rows behind them.
+#[tokio::test]
+async fn an_arena_a_test_account_makes_is_invisible_to_everybody_else() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    let (reviewer, reviewer_id) = account(&app, "device-reviewer-0000000001", "Reviewer").await;
+    let (player, _) = account(&app, "device-realplayer-000000001", "Real Player").await;
+
+    sqlx::query("update users set is_test = true where id = $1")
+        .bind(reviewer_id)
+        .execute(&db.pool)
+        .await
+        .expect("mark the reviewer");
+
+    let (status, arena) = call(
+        &app,
+        post_json_as(
+            "/v1/tournaments",
+            &reviewer,
+            serde_json::json!({"name": "Reviewing", "time_control": "3+2"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the reviewer can still create one");
+    let code = arena["code"].as_str().expect("code").to_owned();
+
+    let list = |token: &str| {
+        Request::builder()
+            .uri("/v1/tournaments")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let (_, theirs) = call(&app, list(&reviewer)).await;
+    assert_eq!(
+        theirs.as_array().map(Vec::len),
+        Some(1),
+        "a test account sees its own arena, or it cannot test anything"
+    );
+
+    let (_, others) = call(&app, list(&player)).await;
+    assert_eq!(
+        others.as_array().map(Vec::len),
+        Some(0),
+        "a real player must not see an arena that exists only to be tested"
+    );
+
+    // The code has to be as private as the listing. Codes get read aloud,
+    // screenshotted and pasted into support threads, so "nobody will guess it"
+    // is not the protection people assume it is.
+    let (status, _) = call(
+        &app,
+        post_json_as(
+            "/v1/tournaments/join-by-code",
+            &player,
+            serde_json::json!({"code": code}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "the code must not be a way around the hiding"
+    );
+}
+
+/// The same rule for private rooms, which are only ever reached by code.
+#[tokio::test]
+async fn a_room_a_test_account_hosts_cannot_be_joined_by_a_real_player() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    let (reviewer, reviewer_id) = account(&app, "device-reviewer-0000000002", "Reviewer").await;
+    let (player, _) = account(&app, "device-realplayer-000000002", "Real Player").await;
+
+    sqlx::query("update users set is_test = true where id = $1")
+        .bind(reviewer_id)
+        .execute(&db.pool)
+        .await
+        .expect("mark the reviewer");
+
+    let (status, room) = call(
+        &app,
+        post_json_as(
+            "/v1/rooms",
+            &reviewer,
+            serde_json::json!({"time_control": "5+0", "rated": false}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let code = room["code"].as_str().expect("code").to_owned();
+
+    let (status, _) = call(
+        &app,
+        post_json_as("/v1/rooms/join", &player, serde_json::json!({"code": code})),
+    )
+    .await;
+    assert_ne!(
+        status,
+        StatusCode::OK,
+        "a real player who is given the code must still not land in a test room"
+    );
+}
+
+/// The flag hides output. It must never become a way to see more.
+#[tokio::test]
+async fn a_test_account_is_not_a_privileged_account() {
+    let db = TestDb::create().await;
+    let app = router(state(db.pool.clone()));
+
+    let (reviewer, reviewer_id) = account(&app, "device-reviewer-0000000003", "Reviewer").await;
+    let (player, _) = account(&app, "device-realplayer-000000003", "Real Player").await;
+
+    sqlx::query("update users set is_test = true where id = $1")
+        .bind(reviewer_id)
+        .execute(&db.pool)
+        .await
+        .expect("mark the reviewer");
+
+    // A real player's arena is ordinary and visible to everyone, test accounts
+    // included — the rule is about whose output is hidden, not who may look.
+    let (status, _) = call(
+        &app,
+        post_json_as(
+            "/v1/tournaments",
+            &player,
+            serde_json::json!({"name": "Everybody", "time_control": "3+2"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, seen) = call(
+        &app,
+        Request::builder()
+            .uri("/v1/tournaments")
+            .header(header::AUTHORIZATION, format!("Bearer {reviewer}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        seen.as_array().map(Vec::len),
+        Some(1),
+        "a test account sees the ordinary product, which is what it is testing"
+    );
 }

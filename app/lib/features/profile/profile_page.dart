@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/chess/moves.dart';
+import '../../core/auth/google_identity.dart';
+import '../../core/config/app_config.dart';
+import '../../core/config/config_client.dart';
 import '../analysis/analysis_page.dart';
 import '../pieces/clay_piece.dart';
 import 'profile.dart';
@@ -26,6 +29,8 @@ class ProfilePage extends StatefulWidget {
     this.playerId,
     this.title,
     this.onOpenHistory,
+    this.config,
+    this.onLinkGoogle,
   });
 
   final ProfileClient client;
@@ -38,11 +43,22 @@ class ProfilePage extends StatefulWidget {
   /// history is theirs.
   final VoidCallback? onOpenHistory;
 
+  /// Which features are on. Null means everything, which is what a test and a
+  /// config outage both look like.
+  final ConfigClient? config;
+
+  /// Runs the Google flow and attaches the identity. Supplied by whoever holds
+  /// the `AuthClient`; null hides the offer entirely rather than showing a
+  /// button that cannot work.
+  final Future<GoogleLinkOutcome> Function()? onLinkGoogle;
+
   @override
   State<ProfilePage> createState() => _ProfilePageState();
 }
 
 class _ProfilePageState extends State<ProfilePage> {
+  bool _linking = false;
+
   Profile? _profile;
   bool _loading = true;
 
@@ -62,6 +78,8 @@ class _ProfilePageState extends State<ProfilePage> {
       _loading = false;
     });
   }
+
+  bool _flag(String name) => widget.config?.config.flag(name) ?? true;
 
   /// Opens the review screen for a finished game.
   ///
@@ -85,6 +103,7 @@ class _ProfilePageState extends State<ProfilePage> {
           moves: replayed.moves,
           sans: replayed.sans,
           orientation: game.playedWhite ? Side.white : Side.black,
+          gameId: game.id,
         ),
       ),
     );
@@ -134,48 +153,36 @@ class _ProfilePageState extends State<ProfilePage> {
     await _load();
   }
 
-  /// Adds an email and password to this account.
+  /// Attaches a Google identity to this account, for real.
   ///
-  /// Not a sign-up screen, and worded so: the account already exists and is
-  /// holding their rating. This is only about being able to reach it again.
-  Future<void> _linkEmail(Profile profile) async {
-    final result = await showModalBottomSheet<({String email, String password})>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      backgroundColor: _raised,
-      builder: (_) => const _EmailSheet(),
-    );
-    if (result == null || !mounted) return;
-
-    final complaint =
-        await widget.client.linkEmail(result.email, result.password);
+  /// This used to post an empty token and show whatever the server said about
+  /// it, which could only ever be a complaint. The SDK exists now and this is
+  /// the same call `ensureSignedIn` makes — the account keeps its rating, its
+  /// games and its player id, and gains a way back to itself.
+  ///
+  /// Only offered to an account that is not already reachable. Asking somebody
+  /// who has just signed in with Google to connect Google is the same question
+  /// twice about an account they are already holding.
+  Future<void> _linkGoogle() async {
+    final link = widget.onLinkGoogle;
+    if (link == null) return;
+    setState(() => _linking = true);
+    final outcome = await link();
     if (!mounted) return;
-    if (complaint != null) {
+    setState(() => _linking = false);
+
+    // Backing out says nothing at all. It used to say "Connected", which was
+    // both untrue and immediately contradicted by the button still being here.
+    if (outcome.message case final message?) {
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(complaint)));
-      return;
+          .showSnackBar(SnackBar(content: Text(message)));
     }
+    if (!outcome.linked) return;
+
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Email added. Your games will follow you now.'),
-      ),
+      const SnackBar(content: Text('Connected. Your games will follow you now.')),
     );
     await _load();
-  }
-
-  /// Links a platform account.
-  ///
-  /// There is no Google or Apple SDK wired up yet, so this asks the server and
-  /// shows what it says — which is currently that the provider is not set up.
-  /// That is a truthful answer, and better than a button that does nothing.
-  Future<void> _link(String provider) async {
-    final complaint = await widget.client.link(provider, '');
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(complaint ?? 'Linked.')),
-    );
-    if (complaint == null) await _load();
   }
 
   @override
@@ -213,8 +220,10 @@ class _ProfilePageState extends State<ProfilePage> {
                   const SizedBox(height: 18),
                   _AccountCard(
                     profile: p,
-                    onLink: _link,
-                    onLinkEmail: () => _linkEmail(p),
+                    onLinkGoogle: widget.onLinkGoogle == null
+                        ? null
+                        : _linkGoogle,
+                    linking: _linking,
                   ),
                   const SizedBox(height: 24),
                   _Ratings(ratings: p.ratings),
@@ -241,7 +250,14 @@ class _ProfilePageState extends State<ProfilePage> {
                     )
                   else
                     for (final game in p.recentGames)
-                      _GameRow(game: game, onTap: () => _review(game)),
+                      _GameRow(
+                        game: game,
+                        // Null leaves the row as a record rather than a
+                        // control, which is what it is with review off.
+                        onTap: _flag(Feature.analysis)
+                            ? () => _review(game)
+                            : null,
+                      ),
                 ],
               ),
             ),
@@ -379,13 +395,14 @@ class _Identity extends StatelessWidget {
 class _AccountCard extends StatelessWidget {
   const _AccountCard({
     required this.profile,
-    required this.onLink,
-    required this.onLinkEmail,
+    required this.onLinkGoogle,
+    required this.linking,
   });
 
   final Profile profile;
-  final void Function(String provider) onLink;
-  final VoidCallback onLinkEmail;
+  /// Null where there is no way to run the Google flow from here.
+  final VoidCallback? onLinkGoogle;
+  final bool linking;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -456,50 +473,30 @@ class _AccountCard extends StatelessWidget {
                   ),
                 ],
               )
-            else ...[
+            else if (onLinkGoogle != null) ...[
               const Text(
-                'Your rating and games are on this phone only. Add an email '
+                'Your rating and games are on this phone only. Connect Google '
                 'and they follow you to the next one.',
                 style: TextStyle(color: _muted, fontSize: 12.5, height: 1.4),
               ),
               const SizedBox(height: 12),
               SizedBox(
                 width: double.infinity,
+                height: 48,
                 child: FilledButton.icon(
-                  onPressed: onLinkEmail,
+                  onPressed: linking ? null : onLinkGoogle,
                   style: FilledButton.styleFrom(
                     backgroundColor: _brass,
                     foregroundColor: _ground,
                   ),
-                  icon: const Icon(Icons.mail_outline, size: 18),
-                  label: const Text('Add an email'),
+                  icon: linking
+                      ? const SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.account_circle_outlined, size: 18),
+                  label: Text(linking ? 'Connecting…' : 'Continue with Google'),
                 ),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => onLink('google'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: _buff,
-                        side: const BorderSide(color: _hairline),
-                      ),
-                      child: const Text('Google'),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => onLink('apple'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: _buff,
-                        side: const BorderSide(color: _hairline),
-                      ),
-                      child: const Text('Apple'),
-                    ),
-                  ),
-                ],
               ),
             ],
           ],
@@ -699,9 +696,9 @@ class _Wallet extends StatelessWidget {
 }
 
 class _GameRow extends StatelessWidget {
-  const _GameRow({required this.game, required this.onTap});
+  const _GameRow({required this.game, this.onTap});
   final GameSummary game;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -779,148 +776,6 @@ class _Eyebrow extends StatelessWidget {
           fontSize: 10.5,
           fontWeight: FontWeight.w700,
           letterSpacing: 1.6,
-        ),
-      );
-}
-
-
-/// Collects an email and a password.
-///
-/// One password field, not two. A confirmation field is a habit from an era
-/// before password managers and reveal buttons; it catches almost nothing and
-/// annoys everybody, and getting it wrong here is recoverable anyway.
-class _EmailSheet extends StatefulWidget {
-  const _EmailSheet();
-
-  @override
-  State<_EmailSheet> createState() => _EmailSheetState();
-}
-
-class _EmailSheetState extends State<_EmailSheet> {
-  final _email = TextEditingController();
-  final _password = TextEditingController();
-  bool _reveal = false;
-  String? _error;
-
-  @override
-  void dispose() {
-    _email.dispose();
-    _password.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    final email = _email.text.trim();
-    final password = _password.text;
-    if (!email.contains('@') || !email.contains('.')) {
-      setState(() => _error = 'That does not look like an email address.');
-      return;
-    }
-    if (password.length < 8) {
-      setState(() => _error = 'Use at least 8 characters.');
-      return;
-    }
-    Navigator.of(context).pop((email: email, password: password));
-  }
-
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          24,
-          4,
-          24,
-          24 + MediaQuery.of(context).viewInsets.bottom,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Add an email',
-              style: TextStyle(
-                color: _buff,
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              'Your account and rating already exist — this is how you get '
-              'back to them on a new phone.',
-              style: TextStyle(color: _muted, fontSize: 13, height: 1.4),
-            ),
-            const SizedBox(height: 18),
-            TextField(
-              controller: _email,
-              autofocus: true,
-              keyboardType: TextInputType.emailAddress,
-              autofillHints: const [AutofillHints.email],
-              textInputAction: TextInputAction.next,
-              style: const TextStyle(color: _buff),
-              decoration: const InputDecoration(
-                labelText: 'Email',
-                labelStyle: TextStyle(color: _muted),
-                enabledBorder: OutlineInputBorder(
-                  borderSide: BorderSide(color: _hairline),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderSide: BorderSide(color: _brass),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _password,
-              obscureText: !_reveal,
-              autofillHints: const [AutofillHints.newPassword],
-              onSubmitted: (_) => _submit(),
-              style: const TextStyle(color: _buff),
-              decoration: InputDecoration(
-                labelText: 'Password',
-                labelStyle: const TextStyle(color: _muted),
-                helperText: 'At least 8 characters.',
-                helperStyle: const TextStyle(color: _muted, fontSize: 11.5),
-                suffixIcon: IconButton(
-                  tooltip: _reveal ? 'Hide' : 'Show',
-                  icon: Icon(
-                    _reveal ? Icons.visibility_off : Icons.visibility,
-                    size: 18,
-                    color: _muted,
-                  ),
-                  onPressed: () => setState(() => _reveal = !_reveal),
-                ),
-                enabledBorder: const OutlineInputBorder(
-                  borderSide: BorderSide(color: _hairline),
-                ),
-                focusedBorder: const OutlineInputBorder(
-                  borderSide: BorderSide(color: _brass),
-                ),
-              ),
-            ),
-            if (_error case final message?) ...[
-              const SizedBox(height: 12),
-              Text(
-                message,
-                style: const TextStyle(color: _loss, fontSize: 13),
-              ),
-            ],
-            const SizedBox(height: 18),
-            SizedBox(
-              width: double.infinity,
-              height: 50,
-              child: FilledButton(
-                onPressed: _submit,
-                style: FilledButton.styleFrom(
-                  backgroundColor: _brass,
-                  foregroundColor: _ground,
-                ),
-                child: const Text(
-                  'Add email',
-                  style: TextStyle(fontWeight: FontWeight.w800),
-                ),
-              ),
-            ),
-          ],
         ),
       );
 }

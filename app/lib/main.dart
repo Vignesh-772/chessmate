@@ -7,6 +7,7 @@ import 'core/config/remote_config_source.dart';
 import 'core/firebase/firebase_services.dart';
 import 'core/settings.dart';
 import 'features/puzzles/puzzle.dart';
+import 'features/update/play_update.dart';
 import 'features/update/update_gate.dart';
 import 'core/theme.dart';
 import 'features/home/home_page.dart';
@@ -70,6 +71,13 @@ class ChessMateApp extends StatelessWidget {
 
   final ConfigClient config;
 
+  /// One for the life of the app.
+  ///
+  /// Built here rather than in `build`: this widget rebuilds on every settings
+  /// change, and handing `UpdateGate` a different object each time is the kind
+  /// of thing that works until the day it holds state.
+  static final _playUpdates = LivePlayUpdates();
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -79,7 +87,14 @@ class ChessMateApp extends StatelessWidget {
         debugShowCheckedModeBanner: false,
         theme: chessmateTheme(Brightness.light),
         darkTheme: chessmateTheme(Brightness.dark),
-        home: UpdateGate(config: config, child: HomePage(config: config)),
+        home: UpdateGate(
+          config: config,
+          // Play's own update flow. Which of immediate and flexible it runs
+          // is decided by the same config document that decides whether the
+          // gate's blocking screen appears — see `urgencyFor`.
+          playUpdates: _playUpdates,
+          child: HomePage(config: config),
+        ),
       ),
     );
   }

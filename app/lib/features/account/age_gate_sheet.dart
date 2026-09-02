@@ -17,11 +17,13 @@ enum AgeGateRoute {
   /// A brand-new account on this device. Carries the bracket that was chosen.
   guest,
 
-  /// An account that already exists, reached by email.
-  email,
-
   /// An account reached by Google. No bracket: the server knows whether it has
   /// seen this identity before, and only asks when it genuinely has not.
+  ///
+  /// The only way back into an account that already exists. There was an email
+  /// and password route beside it, and two ways in is how somebody signs in
+  /// with one and is then asked to link the other — the same question twice,
+  /// about an account they are already holding.
   google,
 }
 
@@ -100,9 +102,9 @@ class AgeGateSheet extends StatelessWidget {
               const SizedBox(height: 4),
               const Divider(),
               const SizedBox(height: 4),
-              // Both of these reach an account that may already exist, so
-              // neither asks the age question here. Signing back in must not ask
-              // it again: that answer governs whether voice is available, and
+              // This reaches an account that may already exist, so it does not
+              // ask the age question here. Signing back in must not ask it
+              // again: that answer governs whether voice is available, and
               // making it re-answerable on a new phone would make the gate
               // pointless. A Google account being seen for the first time is
               // asked by `ensureSignedIn`, once the server says it needs to be.
@@ -118,14 +120,6 @@ class AgeGateSheet extends StatelessWidget {
                   // the placeholder test font would be a bare rectangle anyway.
                   icon: const Icon(Icons.account_circle_outlined, size: 20),
                   label: const Text('Continue with Google'),
-                ),
-              ),
-              const SizedBox(height: 4),
-              Center(
-                child: TextButton(
-                  onPressed: () => Navigator.of(context)
-                      .pop((bracket: null, route: AgeGateRoute.email)),
-                  child: const Text('I already have an account'),
                 ),
               ),
             ],

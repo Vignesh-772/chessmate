@@ -43,3 +43,7 @@ play-service-account.json
 # Firebase CLI leaves this behind on deploy.
 firebase-debug.log
 .firebase/
+
+# Python bytecode from the tools in tool/
+__pycache__/
+*.pyc

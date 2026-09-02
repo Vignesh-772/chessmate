@@ -115,6 +115,22 @@ make something feel faster — render optimistically and reconcile instead.
   including the unregistered platform channel in every widget test. Audio must
   never turn into a move that did not happen.
 
+- **There is one flag system, and it is `Feature`.** Every switch is
+  `flag_<feature>` in Remote Config, read by the *server* and served through
+  `/v1/app-config`; `Feature`/`knownFeatures` and `flag::ALL` are the same list
+  in two languages, and `feature_flags_test.dart` is what keeps them the same.
+  `FirebaseServices` deliberately has no `flag()`: the eval bar once read its
+  switch straight off on-device Remote Config, which meant a second parameter
+  naming, a second staleness window, and — on a device with no Play Services —
+  a switch that answered "on" to everything. A flag that is in the list but
+  wired to nothing is worse than no flag: it reports success and changes
+  nothing. Wire it or delete it.
+- **Local storage is the source of truth for offline games, and the games list
+  works with no account.** `GameStore` records every computer and hot-seat
+  game; `allGames()` merges the server's copy on top of it, keyed by the id
+  this device chose, and `HistoryEntry.fromLocal` mirrors the server's history
+  query exactly so a game does not change how it reads on the day it syncs.
+
 ## Conventions
 
 - Tests state the rule they protect in the test name, and carry a message

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../core/auth/auth_client.dart';
+import '../../core/auth/google_identity.dart';
 import '../../core/config/app_config.dart';
 import '../../core/config/config_client.dart';
 import '../../core/firebase/push_registration.dart';
@@ -38,6 +39,7 @@ class OnlineTab extends StatefulWidget {
     required this.apiBaseUrl,
     this.voiceTransport,
     this.config,
+    this.googleIdentity,
   });
 
   final AuthClient auth;
@@ -46,6 +48,9 @@ class OnlineTab extends StatefulWidget {
 
   /// Which features are on. Null means everything.
   final ConfigClient? config;
+
+  /// Injected in tests so linking does not reach for the real SDK.
+  final GoogleIdentitySource? googleIdentity;
 
   @override
   State<OnlineTab> createState() => _OnlineTabState();
@@ -77,14 +82,36 @@ class _OnlineTabState extends State<OnlineTab> {
   @override
   void initState() {
     super.initState();
+    widget.auth.addListener(_onSessionChanged);
     _restoreSession();
   }
 
   @override
   void dispose() {
+    widget.auth.removeListener(_onSessionChanged);
     _events?.cancel();
     _client?.close();
     super.dispose();
+  }
+
+  /// Drops everything belonging to a session that has ended.
+  ///
+  /// Nothing listened to the auth client before, so signing out — or deleting
+  /// the account — left this screen exactly as it was: the socket still open,
+  /// the profile still on screen, the arenas still listed. The session was
+  /// genuinely gone and the only part of the app that showed it was the next
+  /// request to fail.
+  void _onSessionChanged() {
+    if (!mounted || widget.auth.isSignedIn) return;
+    _events?.cancel();
+    _events = null;
+    _client?.close();
+    setState(() {
+      _client = null;
+      _profile = null;
+      _arenas = null;
+      _inGame = false;
+    });
   }
 
   /// Picks up a saved session without showing anything.
@@ -174,6 +201,7 @@ class _OnlineTabState extends State<OnlineTab> {
           accessToken: token,
           voiceTransport: widget.voiceTransport,
           initialMatch: match,
+          config: widget.config,
         ),
       ),
     );
@@ -207,6 +235,7 @@ class _OnlineTabState extends State<OnlineTab> {
           apiBaseUrl: _api,
           accessToken: token,
           voiceTransport: widget.voiceTransport,
+          config: widget.config,
         ),
       ),
     );
@@ -225,10 +254,54 @@ class _OnlineTabState extends State<OnlineTab> {
         builder: (_) => ProfilePage(
           client: ProfileClient(baseUrl: _api, accessToken: token),
           onOpenHistory: () => _openHistory(token),
+          config: widget.config,
+          onLinkGoogle: _linkGoogle,
         ),
       ),
     );
     if (mounted) unawaited(_refresh());
+  }
+
+  /// Runs the Google flow and attaches the identity to this account.
+  ///
+  /// Lives here rather than in the profile screen because this is where the
+  /// `AuthClient` is: the profile used to post an empty token through its own
+  /// client, which could only ever be refused.
+  ///
+  /// Three outcomes, not two. It used to return a nullable message where null
+  /// meant success — so backing out of the account chooser reported "Connected.
+  /// Your games will follow you now", the profile reloaded, and the Continue
+  /// with Google button was still sitting there because nothing had been
+  /// linked. Cancelling and succeeding are not the same event and cannot share
+  /// a return value.
+  ///
+  /// A Google-side failure gets [GoogleProblem], which knows the difference
+  /// between an unregistered signing certificate and a missing Play Services —
+  /// a diagnosis this used to throw away and replace with "try again in a
+  /// moment", which is advice that cannot possibly work for either.
+  Future<GoogleLinkOutcome> _linkGoogle() async {
+    final attempt = await (widget.googleIdentity ??
+            PluginGoogleIdentitySource())
+        .signIn();
+
+    final idToken = attempt.idToken;
+    if (idToken == null) {
+      final trouble = attempt.trouble ?? GoogleTrouble.failed;
+      if (trouble == GoogleTrouble.cancelled) {
+        return (linked: false, message: null);
+      }
+      if (mounted) await GoogleProblem.show(context, trouble);
+      return (linked: false, message: null);
+    }
+
+    if (await widget.auth.linkGoogle(idToken)) {
+      return (linked: true, message: null);
+    }
+    return (
+      linked: false,
+      message:
+          widget.auth.lastError ?? 'That Google account could not be linked.',
+    );
   }
 
   Future<void> _openLeaderboard() async {
@@ -252,6 +325,7 @@ class _OnlineTabState extends State<OnlineTab> {
       MaterialPageRoute<void>(
         builder: (_) => HistoryPage(
           client: HistoryClient(baseUrl: _api, accessToken: token),
+          config: widget.config,
         ),
       ),
     );

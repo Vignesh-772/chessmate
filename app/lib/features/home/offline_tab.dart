@@ -7,6 +7,7 @@ import '../engine/difficulty.dart';
 import '../pieces/clay_piece.dart';
 import '../play_offline/hot_seat_page.dart';
 import '../play_offline/play_computer_page.dart';
+import '../history/history_page.dart';
 import '../puzzles/puzzle.dart';
 import '../puzzles/puzzle_page.dart';
 import 'dart:async';
@@ -41,6 +42,16 @@ class _OfflineTabState extends State<OfflineTab> {
   /// compiled-in ladder, which is why that is a real fallback and not dead
   /// code.
   late final DifficultyLadder _ladder = _resolveLadder();
+
+  /// How many finished games this device has kept. Drives whether there is
+  /// anything worth opening the games list for.
+  int _played = 0;
+
+  /// Nobody has played a game or opened a lesson on this device yet.
+  bool get _isNewHere =>
+      _played == 0 &&
+      _resumable == null &&
+      TutorialProgress.instance.completed == 0;
 
   DifficultyLadder _resolveLadder() {
     final served = widget.config?.config.difficulty;
@@ -84,7 +95,10 @@ class _OfflineTabState extends State<OfflineTab> {
     // rather than after somebody has already tapped past it.
     await TutorialProgress.instance.load();
     if (!mounted) return;
-    setState(() => _resumable = GameStore.instance.inProgress);
+    setState(() {
+      _resumable = GameStore.instance.inProgress;
+      _played = GameStore.instance.finished.length;
+    });
   }
 
   /// Picks up the unfinished game exactly where it stopped.
@@ -95,6 +109,7 @@ class _OfflineTabState extends State<OfflineTab> {
           level: _ladder.byLevel(game.level),
           playerSide: game.playedWhite ? Side.white : Side.black,
           resumeMoves: game.moves,
+          config: widget.config,
         ),
       ),
     );
@@ -118,6 +133,7 @@ class _OfflineTabState extends State<OfflineTab> {
               level: _opponent,
               playerSide: _resolveSide(),
               timeControl: _timeControl,
+              config: widget.config,
             ),
       ),
     ).then((_) {
@@ -150,6 +166,22 @@ class _OfflineTabState extends State<OfflineTab> {
     );
   }
 
+  /// Every game this device has recorded.
+  ///
+  /// The games list used to live only behind the online tab, which meant a
+  /// player without an account could finish a hundred games against the
+  /// computer and have no way to see one of them — even though every one was
+  /// saved on the phone the whole time. Signing in later folds the server's
+  /// copy in; it was never the source of them.
+  Future<void> _openGames() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => HistoryPage(config: widget.config),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
   Future<void> _openMistakes() async {
     final saved = PuzzleStore.instance.saved;
     if (saved.isEmpty) return;
@@ -166,9 +198,24 @@ class _OfflineTabState extends State<OfflineTab> {
     final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final saved = PuzzleStore.instance.saved.length;
 
+    // Everything about choosing and playing a computer opponent. The switch
+    // takes the opponent, the side picker, the Play button and the half-played
+    // game together, because a Play button above a hidden opponent, or a
+    // resume card for a game that can no longer be resumed, is worse than
+    // either the feature or its absence.
+    final computer = _flag(Feature.offline);
+
     return CustomScrollView(
       slivers: [
-        if (_resumable case final game?)
+        // A first-time player lands on a board and a Play button, with the
+        // course filed under a chip near the bottom of the page. Somebody who
+        // does not know how a knight moves does not scroll looking for a
+        // lesson; they tap Play, lose, and leave. This is the one moment the
+        // nudge is worth making, and it stops the moment they have used
+        // either.
+        if (_isNewHere && _flag(Feature.tutorial))
+          SliverToBoxAdapter(child: _LearnCard(onStart: _openTutorial)),
+        if (_resumable case final game? when computer)
           SliverToBoxAdapter(
             child: _ResumeCard(
               game: game,
@@ -177,8 +224,10 @@ class _OfflineTabState extends State<OfflineTab> {
               onDiscard: _discardResumable,
             ),
           ),
-        SliverToBoxAdapter(child: _opponentHero(reduceMotion)),
-        SliverToBoxAdapter(child: _sideAndPlay()),
+        if (computer) ...[
+          SliverToBoxAdapter(child: _opponentHero(reduceMotion)),
+          SliverToBoxAdapter(child: _sideAndPlay()),
+        ],
         SliverToBoxAdapter(child: _elsewhere(saved)),
       ],
     );
@@ -368,9 +417,27 @@ class _OfflineTabState extends State<OfflineTab> {
               const SizedBox(height: 10),
               ChipButton(
                 label: 'Two players',
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const HotSeatPage()),
-                ),
+                // Reloaded on the way back so a game those two just finished
+                // shows up in the count below without a restart.
+                onTap: () => Navigator.of(context)
+                    .push(MaterialPageRoute<void>(
+                      builder: (_) => HotSeatPage(config: widget.config),
+                    ))
+                    .then((_) {
+                      if (mounted) _loadResumable();
+                    }),
+              ),
+              const SizedBox(height: 24),
+            ],
+            // Only once there is something to look at. An entry that opens an
+            // empty list teaches somebody that the entry is empty.
+            if (_played > 0) ...[
+              const Eyebrow('Your record'),
+              const SizedBox(height: 10),
+              ChipButton(
+                label: '$_played finished '
+                    '${_played == 1 ? 'game' : 'games'}',
+                onTap: _openGames,
               ),
             ],
           ],
@@ -476,6 +543,70 @@ class _ResumeCard extends StatelessWidget {
                 child: const Text('Resume'),
               ),
             ],
+          ),
+        ),
+      );
+}
+
+
+/// The one nudge a brand-new player gets towards the course.
+///
+/// Shown only until they have played a game or started a lesson, and it is a
+/// card rather than a chip because the whole problem it solves is that the
+/// course was findable only by somebody already looking for it.
+class _LearnCard extends StatelessWidget {
+  const _LearnCard({required this.onStart});
+
+  final VoidCallback onStart;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+        child: Material(
+          color: raised,
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            onTap: onStart,
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: brass.withValues(alpha: 0.45)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.school_outlined, color: brass, size: 22),
+                  const SizedBox(width: 14),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'New to chess?',
+                          style: TextStyle(
+                            color: buff,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        SizedBox(height: 3),
+                        Text(
+                          'Learn how every piece moves, one at a time, on a '
+                          'board you can touch.',
+                          style: TextStyle(
+                            color: muted,
+                            fontSize: 12.5,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right, color: muted),
+                ],
+              ),
+            ),
           ),
         ),
       );
