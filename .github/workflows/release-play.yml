@@ -30,6 +30,13 @@ on:
         description: List and probe tracks, then stop without building or uploading
         type: boolean
         default: false
+      sideload_apk:
+        description: >-
+          Also build the universal APK for sideloading onto a test device. Off
+          by default because it is a second full Flutter build — a fifth of the
+          run — and most releases never touch it. arm64 only when on.
+        type: boolean
+        default: false
       status:
         description: >-
           draft leaves the release un-submitted in the Console. An app that has
@@ -144,6 +151,39 @@ jobs:
           channel: stable
           cache: true
 
+      # Stockfish is compiled from source for every ABI on every run, and that
+      # is most of the build. The sources change perhaps once a release, so
+      # nearly every one of those compiles reproduces a byte-identical object
+      # file that already existed.
+      #
+      # The `.cxx` directories are CMake's own build trees; restoring them lets
+      # ninja see its work is done. They are keyed on the engine sources and
+      # the NDK, so a change to either misses the cache and rebuilds from
+      # scratch — a stale object cannot be linked, because the thing that would
+      # make it stale also changes the key.
+      #
+      # `~/.gradle` is the ordinary dependency cache and carries no such risk.
+      - name: Cache Gradle and the compiled engine
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            packages/chessmate_engine/android/.cxx
+            app/android/app/.cxx
+          key: >-
+            gradle-${{ runner.os }}-ndk${{ env.NDK_VERSION }}-${{
+              hashFiles('packages/chessmate_engine/src/**',
+                        'packages/chessmate_engine/android/build.gradle',
+                        'app/android/**/*.gradle*',
+                        'app/android/gradle/wrapper/gradle-wrapper.properties') }}
+          # Dependencies are worth restoring even when the engine changed; the
+          # `.cxx` trees in a partial hit are ignored by ninja, which rebuilds
+          # what does not match.
+          restore-keys: |
+            gradle-${{ runner.os }}-ndk${{ env.NDK_VERSION }}-
+            gradle-${{ runner.os }}-
+
       - run: flutter pub get
         working-directory: app
 
@@ -225,7 +265,14 @@ jobs:
           org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -XX:ReservedCodeCacheSize=256m -XX:+HeapDumpOnOutOfMemoryError
           kotlin.daemon.jvmargs=-Xmx2g
           org.gradle.daemon=false
+          # Left off deliberately. Parallel module execution is what killed a
+          # 16 GB runner 18 minutes in, and the C++ compile is already using
+          # every core through ninja regardless of this setting — so turning it
+          # on buys almost nothing and costs the memory headroom.
           org.gradle.parallel=false
+          # Reuse task outputs across runs. Pairs with the cache step above:
+          # the cache carries the directory, this is what lets Gradle trust it.
+          org.gradle.caching=true
           EOF
           tail -8 app/android/gradle.properties
 
@@ -301,10 +348,17 @@ jobs:
           status: ${{ inputs.status || 'completed' }}
 
       # Not what the store serves — this is for sideloading onto a test device.
+      #
+      # arm64 only, and that is the whole point of it being fast: a universal
+      # APK carries three ABIs and every test device made in the last several
+      # years is arm64. If you genuinely need a 32-bit build, take the .aab and
+      # run bundletool against the device.
       - name: Build sideloadable APK
+        if: ${{ inputs.sideload_apk }}
         working-directory: app
         run: |
           flutter build apk --release \
+            --target-platform android-arm64 \
             --dart-define=CHESSMATE_API="$CHESSMATE_API" \
             --dart-define=CHESSMATE_GOOGLE_SERVER_CLIENT_ID="$CHESSMATE_GOOGLE_SERVER_CLIENT_ID" \
             --dart-define=CHESSMATE_GOOGLE_IOS_CLIENT_ID="$CHESSMATE_GOOGLE_IOS_CLIENT_ID" \
