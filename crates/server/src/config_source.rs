@@ -62,9 +62,6 @@ pub struct ConfigService {
     firebase: Option<RemoteConfig>,
     cache: RwLock<Option<Cached>>,
     ttl: Duration,
-    /// The ETag of the template behind the cached document, so a poll can ask
-    /// "has this changed" rather than "give me this again".
-    etag: RwLock<Option<String>>,
 }
 
 impl ConfigService {
@@ -76,7 +73,6 @@ impl ConfigService {
             firebase: None,
             cache: RwLock::new(None),
             ttl: DEFAULT_TTL,
-            etag: RwLock::new(None),
         }
     }
 
@@ -88,7 +84,6 @@ impl ConfigService {
             firebase: Some(remote),
             cache: RwLock::new(None),
             ttl: DEFAULT_TTL,
-            etag: RwLock::new(None),
         }
     }
 
@@ -125,28 +120,13 @@ impl ConfigService {
         let fetched = match self.source {
             Source::Database => store::load_config(&self.db).await.ok(),
             Source::Firebase => match self.firebase.as_ref() {
-                Some(remote) => {
-                    let known = self.etag.read().await.clone();
-                    match remote.fetch_if_changed(known.as_deref()).await {
-                        // Unchanged. Nothing to store, but the cached document
-                        // is provably current, so let the caller below restamp
-                        // it rather than re-asking on every request.
-                        Ok((None, _)) => {
-                            if let Some(cached) = self.cache.write().await.as_mut() {
-                                cached.fetched_at = Instant::now();
-                            }
-                            None
-                        }
-                        Ok((Some(document), tag)) => {
-                            *self.etag.write().await = tag;
-                            Some(document)
-                        }
-                        Err(error) => {
-                            tracing::warn!(%error, "remote config fetch failed");
-                            None
-                        }
+                Some(remote) => match remote.fetch().await {
+                    Ok(document) => Some(document),
+                    Err(error) => {
+                        tracing::warn!(%error, "remote config fetch failed");
+                        None
                     }
-                }
+                },
                 None => None,
             },
         };
@@ -174,19 +154,16 @@ impl ConfigService {
     /// take up to a TTL to take effect on the very server that just accepted it.
     pub async fn invalidate(&self) {
         *self.cache.write().await = None;
-        // The ETag has to go too, or the next fetch is answered 304 and the
-        // write that just happened is invisible to the server that made it.
-        *self.etag.write().await = None;
     }
 }
 
 /// Polls the source forever, so a change lands without waiting for a request.
 ///
 /// Firebase Remote Config has no way to push a template change to a server —
-/// the real-time listener is a client SDK feature and there is no webhook. So
-/// "listening" is a poll, and the ETag is what makes it honest: an unchanged
-/// template costs a request with no body, which is cheap enough to do every
-/// few seconds.
+/// the real-time listener is a client SDK feature and there is no webhook — and
+/// no conditional read either, so this is a plain poll fetching the whole
+/// template each time. Affordable because the template is about 7 KB, not
+/// because the request is cheap.
 ///
 /// Without this, a change only lands when a request happens to arrive after
 /// the TTL expired — so on a quiet server a flag could sit unapplied
@@ -325,59 +302,53 @@ impl RemoteConfig {
 
     /// # Errors
     /// If Google refuses the request or the response is not usable.
+    /// The template as it stands.
+    ///
+    /// There is no conditional GET here, and not for want of trying: the Remote
+    /// Config REST API returns no `ETag` header on a read at all. Its ETag is a
+    /// write concern — `If-Match` on the PUT, so two people publishing at once
+    /// cannot silently overwrite each other — and nothing on the read path ever
+    /// answers 304.
+    ///
+    /// So a poll costs the whole template every time. That is affordable
+    /// because the template is small, about 7 KB, and not because the request
+    /// is conditional. Worth being exact about: "it is only a 304" would
+    /// justify polling far harder than this actually supports.
     pub async fn fetch(&self) -> Result<AppConfig, RemoteConfigError> {
-        Ok(self.fetch_if_changed(None).await?.0.unwrap_or_default())
-    }
-
-    /// Fetches only if the template differs from the one behind [`etag`].
-    ///
-    /// Returns the new document and its ETag; `None` for the document means
-    /// Google answered 304 and nothing has changed. That is what makes polling
-    /// affordable: a watcher can ask every few seconds and pay for a body only
-    /// on the rare occasions somebody actually published something.
-    ///
-    /// [`etag`]: https://firebase.google.com/docs/reference/remote-config/rest
-    pub async fn fetch_if_changed(
-        &self,
-        etag: Option<&str>,
-    ) -> Result<(Option<AppConfig>, Option<String>), RemoteConfigError> {
         let token = self.access_token().await?;
+        // The SERVER template, not the client one.
+        //
+        // Remote Config keeps two, and the default namespace is the client's —
+        // the one app SDKs fetch. This server is not an app SDK, and mixing the
+        // two would mean a flag meant for backends sitting in the template
+        // every install downloads, and a client flag change quietly altering
+        // what the API serves. They are separate on purpose; use the separate
+        // one.
         let url = format!(
-            "https://firebaseremoteconfig.googleapis.com/v1/projects/{}/remoteConfig",
+            "https://firebaseremoteconfig.googleapis.com/v1/projects/{}/namespaces/firebase-server/remoteConfig",
             self.account.project_id
         );
-        let mut request = self
+        let response = self
             .http
             .get(&url)
             .bearer_auth(token)
-            .header("Accept-Encoding", "gzip");
-        if let Some(tag) = etag {
-            request = request.header(reqwest::header::IF_NONE_MATCH, tag);
-        }
-        let response = request.send().await?;
+            .header("Accept-Encoding", "gzip")
+            .send()
+            .await?;
 
-        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
-            return Ok((None, etag.map(str::to_owned)));
-        }
         if !response.status().is_success() {
             return Err(RemoteConfigError::Status(response.status()));
         }
-
-        let fresh = response
-            .headers()
-            .get(reqwest::header::ETAG)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
         let template: Template = response.json().await?;
-        let version = template
-            .version
-            .as_ref()
-            .and_then(|v| v.version_number.clone());
-        tracing::info!(
-            version = version.as_deref().unwrap_or("unknown"),
+        tracing::debug!(
+            version = template
+                .version
+                .as_ref()
+                .and_then(|v| v.version_number.as_deref())
+                .unwrap_or("unknown"),
             "remote config template loaded"
         );
-        Ok((Some(template.into_config()), fresh))
+        Ok(template.into_config())
     }
 }
 

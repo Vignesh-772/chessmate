@@ -102,6 +102,17 @@ Either way the *app* still reads one document from `GET /v1/app-config`. This
 is only about where the server gets it, which is why it can be swapped without
 touching a single install.
 
+Two templates exist and they are not the same document. `firebase deploy
+--only remoteconfig` writes the **client** one, which app SDKs fetch; the
+server reads the **server** one, under the `firebase-server` namespace. Publish
+to it with:
+
+    python3 tool/publish_server_config.py infra/remoteconfig/remoteconfig.template.json
+
+Getting this wrong is quiet in both directions — publish to the client template
+and the server never sees the change, put a server flag there and it ships to
+every install instead — so the tool exists rather than a documented curl.
+
 ### Turning it on
 
 1. In the Google Cloud console for `chessmate-35e7d`, create a service account

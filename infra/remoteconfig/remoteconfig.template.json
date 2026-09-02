@@ -96,12 +96,61 @@
         "value": "true"
       },
       "valueType": "BOOLEAN",
-      "description": "The evaluation bar beside the board. A flag rather than a build: shipped in an update it reaches players at different times, leaving one side of a game with it and the other without. This turns it on or off for everyone at once."
+      "description": "The evaluation bar beside the board. A flag rather than a build: shipped in an update it reaches players at different times, leaving one side of a game with it and the other without."
+    },
+    "config_version": {
+      "defaultValue": {
+        "value": "4"
+      },
+      "valueType": "NUMBER",
+      "description": "Bumped on every publish. The client uses it to notice a change; the server logs it so a console edit can be seen landing."
+    },
+    "min_supported_build": {
+      "defaultValue": {
+        "value": "{\"android\": 0, \"ios\": 0}"
+      },
+      "valueType": "JSON",
+      "description": "The floor. Below it a build cannot play online at all, and the update is immediate. NEVER raise this above a build that is live in the store — the reviewer hits the wall and rejects the app."
+    },
+    "latest_build": {
+      "defaultValue": {
+        "value": "{\"android\": 1, \"ios\": 1}"
+      },
+      "valueType": "JSON",
+      "description": "What is current. Optional-mode prompts compare against this; set it below the installed build and nobody is ever told there is an update."
+    },
+    "update": {
+      "defaultValue": {
+        "value": "{\"mode\": \"none\", \"title\": \"\", \"body\": \"\", \"nag_interval_hours\": 72, \"max_nags\": 3}"
+      },
+      "valueType": "JSON",
+      "description": "mode: none | optional | forced. forced and below-the-floor run Play's immediate flow; optional runs the flexible one, subject to max_nags and nag_interval_hours. title/body are the blocking screen only — Play writes its own dialogs."
+    },
+    "maintenance": {
+      "defaultValue": {
+        "value": "{\"active\": false}"
+      },
+      "valueType": "JSON",
+      "description": "active: true takes online play down with a message. Offline play is untouched, deliberately."
+    },
+    "time_controls": {
+      "defaultValue": {
+        "value": "[\"1+0\", \"3+2\", \"5+0\", \"10+0\", \"15+10\"]"
+      },
+      "valueType": "JSON",
+      "description": "Offered in the online tab. Adding one needs no release."
+    },
+    "difficulty": {
+      "defaultValue": {
+        "value": "[{\"blunder_rate\": 0.125, \"candidate_moves\": 99, \"description\": \"Grabs what is free. Still misses tactics.\", \"level\": 1, \"max_blunder_cp\": 900, \"max_nodes\": 6000, \"max_think_ms\": 900, \"min_think_ms\": 250, \"move_time_ms\": null, \"name\": \"Beginner\", \"search_depth\": 2, \"target_elo\": 900}, {\"blunder_rate\": 0.06, \"candidate_moves\": 99, \"description\": \"Sees a move ahead and punishes the obvious.\", \"level\": 2, \"max_blunder_cp\": 500, \"max_nodes\": 40000, \"max_think_ms\": 1100, \"min_think_ms\": 300, \"move_time_ms\": null, \"name\": \"Casual\", \"search_depth\": 3, \"target_elo\": 1200}, {\"blunder_rate\": 0.025, \"candidate_moves\": 20, \"description\": \"Spots simple tactics. Endgames are still shaky.\", \"level\": 3, \"max_blunder_cp\": 350, \"max_nodes\": 160000, \"max_think_ms\": 1400, \"min_think_ms\": 400, \"move_time_ms\": null, \"name\": \"Novice\", \"search_depth\": 4, \"target_elo\": 1500}, {\"blunder_rate\": 0.01, \"candidate_moves\": 10, \"description\": \"Punishes free material and short combinations.\", \"level\": 4, \"max_blunder_cp\": 200, \"max_nodes\": 600000, \"max_think_ms\": 1800, \"min_think_ms\": 500, \"move_time_ms\": null, \"name\": \"Club\", \"search_depth\": 5, \"target_elo\": 1800}, {\"blunder_rate\": 0.0, \"candidate_moves\": 1, \"description\": \"Real plans, and rarely an inaccuracy.\", \"level\": 5, \"max_blunder_cp\": 0, \"max_nodes\": null, \"max_think_ms\": 2200, \"min_think_ms\": 600, \"move_time_ms\": 1800, \"name\": \"Strong club\", \"search_depth\": 6, \"target_elo\": 2100}, {\"blunder_rate\": 0.0, \"candidate_moves\": 1, \"description\": \"Sharp tactics and solid technique.\", \"level\": 6, \"max_blunder_cp\": 0, \"max_nodes\": null, \"max_think_ms\": 2600, \"min_think_ms\": 700, \"move_time_ms\": 3000, \"name\": \"Expert\", \"search_depth\": 8, \"target_elo\": 2400}, {\"blunder_rate\": 0.0, \"candidate_moves\": 1, \"description\": \"Very few mistakes, and none that are cheap.\", \"level\": 7, \"max_blunder_cp\": 0, \"max_nodes\": null, \"max_think_ms\": 3000, \"min_think_ms\": 800, \"move_time_ms\": 4400, \"name\": \"Master\", \"search_depth\": 10, \"target_elo\": 2700}, {\"blunder_rate\": 0.0, \"candidate_moves\": 1, \"description\": \"Full strength and the whole opening book.\", \"level\": 8, \"max_blunder_cp\": 0, \"max_nodes\": null, \"max_think_ms\": 7000, \"min_think_ms\": 0, \"move_time_ms\": 7000, \"name\": \"Maximum\", \"search_depth\": 16, \"target_elo\": 3200}]"
+      },
+      "valueType": "JSON",
+      "description": "The computer opponent ladder, so rungs can be rebalanced from telemetry without shipping a build."
     }
   },
   "parameterGroups": {},
   "conditions": [],
   "version": {
-    "description": "One flag_<feature> switch per feature, matching flag::ALL."
+    "description": "The document the server was serving from the database, moved here verbatim so the swap changes nothing."
   }
 }
