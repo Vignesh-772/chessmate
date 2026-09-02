@@ -4,6 +4,7 @@ import 'package:firebase_remote_config/firebase_remote_config.dart';
 import 'package:flutter/foundation.dart';
 
 import 'app_config.dart';
+import 'config_client.dart';
 
 /// Builds an [AppConfig] out of Firebase Remote Config parameters.
 ///
@@ -22,6 +23,42 @@ class RemoteConfigSource {
       : _config = remoteConfig;
 
   final FirebaseRemoteConfig? _config;
+
+  /// Config changes as the console publishes them, pushed rather than polled.
+  ///
+  /// This is the thing a server cannot have. The client SDK holds a connection
+  /// open and Google pushes an invalidation the moment somebody publishes, so
+  /// a flag reaches every running app in seconds and a closed app picks it up
+  /// on its next launch — no polling anywhere, on any side.
+  ///
+  /// Empty when Remote Config is absent, which is a device with no Play
+  /// Services and a perfectly supported state.
+  Stream<void> get updates =>
+      _config?.onConfigUpdated.map((_) {}) ?? const Stream<void>.empty();
+
+  /// Which source the console says to use, or null if it has no opinion.
+  ///
+  /// The switch lives in Remote Config rather than beside the config it
+  /// selects, and deliberately: it is the one parameter that must be readable
+  /// before we know where to read anything else. Put it on the server and
+  /// moving traffic off a broken server would need the broken server.
+  ///
+  /// Read after [fetch], which is what activates the values.
+  ConfigSource? sourceOverride() =>
+      configSourceFromName(_raw('config_source'));
+
+  String? _raw(String key) {
+    final config = _config;
+    if (config == null) return null;
+    try {
+      final value = config.getValue(key);
+      if (value.source == ValueSource.valueStatic) return null;
+      final text = value.asString();
+      return text.isEmpty ? null : text;
+    } on Object {
+      return null;
+    }
+  }
 
   /// Fetches and builds. Null when Remote Config is not available at all,
   /// which the caller treats as "keep what you have".

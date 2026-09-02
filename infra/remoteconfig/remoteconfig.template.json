@@ -146,11 +146,18 @@
       },
       "valueType": "JSON",
       "description": "The computer opponent ladder, so rungs can be rebalanced from telemetry without shipping a build."
+    },
+    "config_source": {
+      "defaultValue": {
+        "value": "remote"
+      },
+      "valueType": "STRING",
+      "description": "Where the APP reads config: \"remote\" for these parameters, \"server\" for GET /v1/app-config. Lives here so it is readable before we know where to read anything else. Takes effect immediately — the client is pushed to."
     }
   },
   "parameterGroups": {},
   "conditions": [],
   "version": {
-    "description": "The document the server was serving from the database, moved here verbatim so the swap changes nothing."
+    "description": "The document the server serves, plus config_source. Read by the app directly, with realtime updates."
   }
 }
