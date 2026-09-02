@@ -59,10 +59,15 @@ abstract final class GoogleDiagnostics {
   /// Whether this build was compiled with a server client id at all, and its
   /// tail so two builds can be told apart. An OAuth client id is not a secret —
   /// it ships in every copy of the app — so showing it costs nothing.
+  /// The distinctive part, not the tail. Showing the last characters seemed
+  /// like the discreet thing to do and printed `gleusercontent.com` — the
+  /// suffix every OAuth client id on earth shares, identifying nothing. An
+  /// OAuth client id is not a secret: it ships in every copy of the app and
+  /// appears in the account chooser's own URL, so print the useful half.
   static String get serverClientId {
     const id = PluginGoogleIdentitySource.configuredServerClientId;
     if (id.isEmpty) return 'not set in this build';
-    return id.length <= 18 ? id : '...${id.substring(id.length - 18)}';
+    return id.replaceFirst('.apps.googleusercontent.com', '');
   }
 
   static void record(String outcome) {

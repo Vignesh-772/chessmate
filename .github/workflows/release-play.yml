@@ -110,8 +110,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The version code is the commit count, so the full history has to be
-          # here — a shallow clone would silently produce versionCode 1.
+          # Tags and history for the version-name check below. The version code
+          # no longer comes from the commit count, but a shallow clone still
+          # hides the tag a release build validates itself against.
           fetch-depth: 0
 
       # Stockfish is compiled for every ABI, which is heavy on both axes.
@@ -147,18 +148,39 @@ jobs:
         working-directory: app
 
       # versionName comes from pubspec so there is one source of truth; the tag,
-      # when there is one, only has to agree with it. versionCode is the commit
-      # count, which is what local.properties has always used.
+      # when there is one, only has to agree with it.
+      #
+      # versionCode is one more than the highest Play already holds. It used to
+      # be the commit count — monotonic, and therefore correct, but not
+      # contiguous: five commits between two releases took it from 68 to 73, and
+      # a number that jumps by five reads as four builds having gone missing.
+      # Play is the only thing that knows what the real ceiling is, including
+      # artifacts on tracks nobody is looking at, so it is the thing to ask.
       - name: Derive version
         id: version
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
         run: |
           set -euo pipefail
           name=$(sed -n 's/^version: *\([0-9][^+]*\).*/\1/p' app/pubspec.yaml)
-          code=$(git rev-list --count HEAD)
           if [ -z "$name" ]; then
             echo "::error::could not read version from app/pubspec.yaml"
             exit 1
           fi
+
+          printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" > /tmp/play-sa.json
+          code=$(python3 tool/play_next_version.py /tmp/play-sa.json "$PACKAGE_NAME")
+          rm -f /tmp/play-sa.json
+
+          # Never guess. A version code invented while Play was unreachable can
+          # land below one already uploaded, and that build can then never be
+          # superseded — the only fix is burning another number.
+          case "$code" in
+            ''|*[!0-9]*)
+              echo "::error::could not read the next version code from Play"
+              exit 1
+              ;;
+          esac
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             tag=${GITHUB_REF_NAME#v}
             if [ "$tag" != "$name" ]; then
