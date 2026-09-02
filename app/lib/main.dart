@@ -71,6 +71,13 @@ class ChessMateApp extends StatelessWidget {
 
   final ConfigClient config;
 
+  /// One for the life of the app.
+  ///
+  /// Built here rather than in `build`: this widget rebuilds on every settings
+  /// change, and handing `UpdateGate` a different object each time is the kind
+  /// of thing that works until the day it holds state.
+  static final _playUpdates = LivePlayUpdates();
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -85,7 +92,7 @@ class ChessMateApp extends StatelessWidget {
           // Play's own update flow. Which of immediate and flexible it runs
           // is decided by the same config document that decides whether the
           // gate's blocking screen appears — see `urgencyFor`.
-          playUpdates: LivePlayUpdates(),
+          playUpdates: _playUpdates,
           child: HomePage(config: config),
         ),
       ),
