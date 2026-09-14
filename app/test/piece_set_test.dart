@@ -17,7 +17,14 @@ void main() {
     // moves somebody onto a different set.
     final ids = {for (final set in PieceSets.all) set.id};
     expect(ids.length, PieceSets.all.length);
-    expect(ids, containsAll(<String>['clay', 'flat']));
+    expect(ids, containsAll(<String>['classic', 'walnut', 'clay', 'flat']));
+  });
+
+  test('the default set is the one drawn for screens', () {
+    // The Staunton image sets are realistic, which at phone size means a
+    // king, a queen and a bishop are the same tapering column. A player who
+    // never opens Settings must not be handed that board.
+    expect(PieceSets.fallback.id, 'classic');
   });
 
   test('an unknown id falls back rather than leaving an empty board', () {

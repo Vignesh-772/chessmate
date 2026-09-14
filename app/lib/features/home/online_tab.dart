@@ -74,8 +74,7 @@ class _OnlineTabState extends State<OnlineTab> {
 
   /// The time controls the server offers, so a new one needs no release.
   List<String> get _timeControls =>
-      widget.config?.config.timeControls ??
-      const ['1+0', '3+2', '5+0', '10+0'];
+      widget.config?.config.timeControls ?? const ['1+0', '3+2', '5+0', '10+0'];
 
   String get _api => widget.apiBaseUrl;
 
@@ -152,8 +151,7 @@ class _OnlineTabState extends State<OnlineTab> {
   Future<void> _refresh() async {
     final token = widget.auth.accessToken;
     if (token == null) return;
-    final profile =
-        await ProfileClient(baseUrl: _api, accessToken: token).me();
+    final profile = await ProfileClient(baseUrl: _api, accessToken: token).me();
     // Not asked for at all when arenas are off: the endpoint would refuse, and
     // a request made only to be refused is a request worth not making.
     final arenas = _flag(Feature.tournaments)
@@ -280,9 +278,8 @@ class _OnlineTabState extends State<OnlineTab> {
   /// a diagnosis this used to throw away and replace with "try again in a
   /// moment", which is advice that cannot possibly work for either.
   Future<GoogleLinkOutcome> _linkGoogle() async {
-    final attempt = await (widget.googleIdentity ??
-            PluginGoogleIdentitySource())
-        .signIn();
+    final attempt =
+        await (widget.googleIdentity ?? PluginGoogleIdentitySource()).signIn();
 
     final idToken = attempt.idToken;
     if (idToken == null) {
@@ -369,9 +366,7 @@ class _OnlineTabState extends State<OnlineTab> {
     // obviously useful, and a notification prompt before anything has happened
     // is how you get it refused for good.
     if (!arena.isRunning && _flag(Feature.push)) {
-      unawaited(
-        PushRegistration(baseUrl: _api, accessToken: token).enable(),
-      );
+      unawaited(PushRegistration(baseUrl: _api, accessToken: token).enable());
     }
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -409,7 +404,9 @@ class _OnlineTabState extends State<OnlineTab> {
     if (arena == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('That code does not match an arena that is still open.'),
+          content: Text(
+            'That code does not match an arena that is still open.',
+          ),
         ),
       );
       return;
@@ -585,7 +582,8 @@ class _PlayerCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    p?.displayName ?? (signedIn ? 'Your profile' : 'Not signed in'),
+                    p?.displayName ??
+                        (signedIn ? 'Your profile' : 'Not signed in'),
                     style: const TextStyle(
                       color: buff,
                       fontSize: 17,
@@ -657,53 +655,53 @@ class _BigAction extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => InkWell(
-        onTap: onTap,
+    onTap: onTap,
+    borderRadius: BorderRadius.circular(10),
+    child: Container(
+      padding: EdgeInsets.symmetric(
+        vertical: wide ? 14 : 16,
+        horizontal: wide ? 16 : 12,
+      ),
+      decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(10),
-        child: Container(
-          padding: EdgeInsets.symmetric(
-            vertical: wide ? 14 : 16,
-            horizontal: wide ? 16 : 12,
-          ),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: hairline),
-            color: const Color(0xFF1C3327),
-          ),
-          child: wide
-              ? Row(
-                  children: [
-                    Icon(icon, color: brass, size: 20),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        label,
-                        style: const TextStyle(
-                          color: buff,
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
+        border: Border.all(color: hairline),
+        color: const Color(0xFF1C3327),
+      ),
+      child: wide
+          ? Row(
+              children: [
+                Icon(icon, color: brass, size: 20),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: const TextStyle(
+                      color: buff,
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
                     ),
-                    const Icon(Icons.chevron_right, color: muted, size: 18),
-                  ],
-                )
-              : Column(
-                  children: [
-                    Icon(icon, color: brass, size: 22),
-                    const SizedBox(height: 8),
-                    Text(
-                      label,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: buff,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-        ),
-      );
+                const Icon(Icons.chevron_right, color: muted, size: 18),
+              ],
+            )
+          : Column(
+              children: [
+                Icon(icon, color: brass, size: 22),
+                const SizedBox(height: 8),
+                Text(
+                  label,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: buff,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+    ),
+  );
 }
 
 class _ArenaList extends StatelessWidget {
@@ -765,66 +763,66 @@ class _ArenaRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
-          child: Row(
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: arena.isRunning
-                      ? winGreen
-                      : (arena.isFinished ? muted : brass),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      arena.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: buff,
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '${arena.timeControl}  ·  ${arena.timing(now)}  ·  '
-                      '${arena.players} '
-                      '${arena.players == 1 ? 'player' : 'players'}',
-                      style: const TextStyle(color: muted, fontSize: 11.5),
-                    ),
-                    // Where this player stands, on the row. Somebody scanning
-                    // the list wants their own arenas and their own score, not
-                    // a directory of everyone else's.
-                    if (arena.yourStanding case final standing?) ...[
-                      const SizedBox(height: 3),
-                      Text(
-                        standing,
-                        style: const TextStyle(
-                          color: brass,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const Icon(Icons.chevron_right, color: muted, size: 18),
-            ],
+    onTap: onTap,
+    borderRadius: BorderRadius.circular(8),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+      child: Row(
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: arena.isRunning
+                  ? winGreen
+                  : (arena.isFinished ? muted : brass),
+            ),
           ),
-        ),
-      );
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  arena.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: buff,
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${arena.timeControl}  ·  ${arena.timing(now)}  ·  '
+                  '${arena.players} '
+                  '${arena.players == 1 ? 'player' : 'players'}',
+                  style: const TextStyle(color: muted, fontSize: 11.5),
+                ),
+                // Where this player stands, on the row. Somebody scanning
+                // the list wants their own arenas and their own score, not
+                // a directory of everyone else's.
+                if (arena.yourStanding case final standing?) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    standing,
+                    style: const TextStyle(
+                      color: brass,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const Icon(Icons.chevron_right, color: muted, size: 18),
+        ],
+      ),
+    ),
+  );
 }
 
 /// Opens a room and shows the code until somebody uses it.
@@ -847,8 +845,10 @@ class _HostRoomSheetState extends State<HostRoomSheet> {
       _working = true;
       _error = null;
     });
-    final result =
-        await widget.client.create(timeControl: _timeControl, rated: false);
+    final result = await widget.client.create(
+      timeControl: _timeControl,
+      rated: false,
+    );
     if (!mounted) return;
     setState(() {
       _working = false;
@@ -932,7 +932,10 @@ class _HostRoomSheetState extends State<HostRoomSheet> {
                 SizedBox(
                   width: 14,
                   height: 14,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: brass),
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: brass,
+                  ),
                 ),
                 SizedBox(width: 10),
                 Text(
@@ -996,7 +999,8 @@ class _JoinRoomSheetState extends State<JoinRoomSheet> {
   Future<void> _join() async {
     // Accepts a link as readily as a code: people paste whichever they were
     // sent, and refusing the link would be pedantry.
-    final code = JoinLinks.codeFrom(_controller.text) ?? _controller.text.trim();
+    final code =
+        JoinLinks.codeFrom(_controller.text) ?? _controller.text.trim();
     if (code.length < 4) {
       setState(() => _error = 'A room code is five characters.');
       return;
@@ -1025,79 +1029,77 @@ class _JoinRoomSheetState extends State<JoinRoomSheet> {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          24,
-          4,
-          24,
-          24 + MediaQuery.of(context).viewInsets.bottom,
+    padding: EdgeInsets.fromLTRB(
+      24,
+      4,
+      24,
+      24 + MediaQuery.of(context).viewInsets.bottom,
+    ),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Join with a code',
+          style: TextStyle(
+            color: buff,
+            fontSize: 20,
+            fontWeight: FontWeight.w800,
+          ),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Join with a code',
-              style: TextStyle(
-                color: buff,
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-              ),
+        const SizedBox(height: 18),
+        TextField(
+          controller: _controller,
+          autofocus: true,
+          textCapitalization: TextCapitalization.characters,
+          maxLength: 5,
+          textAlign: TextAlign.center,
+          onSubmitted: (_) => _join(),
+          style: const TextStyle(
+            color: brass,
+            fontSize: 32,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 8,
+          ),
+          decoration: InputDecoration(
+            counterText: '',
+            hintText: 'CODE',
+            hintStyle: TextStyle(
+              color: muted.withValues(alpha: 0.4),
+              letterSpacing: 8,
             ),
-            const SizedBox(height: 18),
-            TextField(
-              controller: _controller,
-              autofocus: true,
-              textCapitalization: TextCapitalization.characters,
-              maxLength: 5,
-              textAlign: TextAlign.center,
-              onSubmitted: (_) => _join(),
-              style: const TextStyle(
-                color: brass,
-                fontSize: 32,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 8,
-              ),
-              decoration: InputDecoration(
-                counterText: '',
-                hintText: 'CODE',
-                hintStyle: TextStyle(
-                  color: muted.withValues(alpha: 0.4),
-                  letterSpacing: 8,
-                ),
-                enabledBorder: const OutlineInputBorder(
-                  borderSide: BorderSide(color: hairline),
-                ),
-                focusedBorder: const OutlineInputBorder(
-                  borderSide: BorderSide(color: brass),
-                ),
-              ),
+            enabledBorder: const OutlineInputBorder(
+              borderSide: BorderSide(color: hairline),
             ),
-            const SizedBox(height: 12),
-            Center(
-              child: TextButton.icon(
-                onPressed: _working || _joined ? null : _scan,
-                style: TextButton.styleFrom(foregroundColor: brass),
-                icon: const Icon(Icons.qr_code_scanner, size: 18),
-                label: const Text('Scan their code instead'),
-              ),
+            focusedBorder: const OutlineInputBorder(
+              borderSide: BorderSide(color: brass),
             ),
-            const SizedBox(height: 12),
-            PrimaryButton(
-              label: _joined
-                  ? 'Starting…'
-                  : (_working ? 'Joining…' : 'Join'),
-              onPressed: _working || _joined ? null : _join,
-            ),
-            if (_error case final message?) ...[
-              const SizedBox(height: 14),
-              Text(
-                message,
-                style: const TextStyle(color: Color(0xFFC0563F), fontSize: 13),
-              ),
-            ],
-          ],
+          ),
         ),
-      );
+        const SizedBox(height: 12),
+        Center(
+          child: TextButton.icon(
+            onPressed: _working || _joined ? null : _scan,
+            style: TextButton.styleFrom(foregroundColor: brass),
+            icon: const Icon(Icons.qr_code_scanner, size: 18),
+            label: const Text('Scan their code instead'),
+          ),
+        ),
+        const SizedBox(height: 12),
+        PrimaryButton(
+          label: _joined ? 'Starting…' : (_working ? 'Joining…' : 'Join'),
+          onPressed: _working || _joined ? null : _join,
+        ),
+        if (_error case final message?) ...[
+          const SizedBox(height: 14),
+          Text(
+            message,
+            style: const TextStyle(color: Color(0xFFC0563F), fontSize: 13),
+          ),
+        ],
+      ],
+    ),
+  );
 }
 
 /// Schedules an arena.
@@ -1147,118 +1149,114 @@ class _CreateArenaSheetState extends State<CreateArenaSheet> {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          24,
-          4,
-          24,
-          24 + MediaQuery.of(context).viewInsets.bottom,
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+    padding: EdgeInsets.fromLTRB(
+      24,
+      4,
+      24,
+      24 + MediaQuery.of(context).viewInsets.bottom,
+    ),
+    child: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'New arena',
+            style: TextStyle(
+              color: buff,
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Players are paired continuously for as long as it runs, so '
+            'any number can take part and latecomers still get games.',
+            style: TextStyle(color: muted, fontSize: 12.5, height: 1.35),
+          ),
+          const SizedBox(height: 18),
+          TextField(
+            controller: _name,
+            maxLength: 60,
+            style: const TextStyle(color: buff),
+            decoration: const InputDecoration(
+              counterText: '',
+              labelText: 'Name',
+              labelStyle: TextStyle(color: muted),
+              enabledBorder: OutlineInputBorder(
+                borderSide: BorderSide(color: hairline),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderSide: BorderSide(color: brass),
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          const Eyebrow('Time control'),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
-              const Text(
-                'New arena',
-                style: TextStyle(
-                  color: buff,
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
+              for (final control in const ['1+0', '3+2', '5+0', '10+0'])
+                _Selectable(
+                  label: control,
+                  selected: _timeControl == control,
+                  onTap: () => setState(() => _timeControl = control),
                 ),
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                'Players are paired continuously for as long as it runs, so '
-                'any number can take part and latecomers still get games.',
-                style: TextStyle(color: muted, fontSize: 12.5, height: 1.35),
-              ),
-              const SizedBox(height: 18),
-              TextField(
-                controller: _name,
-                maxLength: 60,
-                style: const TextStyle(color: buff),
-                decoration: const InputDecoration(
-                  counterText: '',
-                  labelText: 'Name',
-                  labelStyle: TextStyle(color: muted),
-                  enabledBorder: OutlineInputBorder(
-                    borderSide: BorderSide(color: hairline),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderSide: BorderSide(color: brass),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 18),
-              const Eyebrow('Time control'),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final control in const ['1+0', '3+2', '5+0', '10+0'])
-                    _Selectable(
-                      label: control,
-                      selected: _timeControl == control,
-                      onTap: () => setState(() => _timeControl = control),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              const Eyebrow('Starts'),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final option in const [
-                    (0, 'Now'),
-                    (15, 'In 15m'),
-                    (60, 'In 1h'),
-                    (24 * 60, 'Tomorrow'),
-                  ])
-                    _Selectable(
-                      label: option.$2,
-                      selected: _startsIn == option.$1,
-                      onTap: () => setState(() => _startsIn = option.$1),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              const Eyebrow('Runs for'),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final option in const [
-                    (30, '30m'),
-                    (60, '1h'),
-                    (120, '2h'),
-                  ])
-                    _Selectable(
-                      label: option.$2,
-                      selected: _duration == option.$1,
-                      onTap: () => setState(() => _duration = option.$1),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 24),
-              PrimaryButton(
-                label: _working ? 'Creating…' : 'Create arena',
-                onPressed: _working ? null : _create,
-              ),
-              if (_error case final message?) ...[
-                const SizedBox(height: 14),
-                Text(
-                  message,
-                  style: const TextStyle(color: Color(0xFFC0563F), fontSize: 13),
-                ),
-              ],
             ],
           ),
-        ),
-      );
+          const SizedBox(height: 18),
+          const Eyebrow('Starts'),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final option in const [
+                (0, 'Now'),
+                (15, 'In 15m'),
+                (60, 'In 1h'),
+                (24 * 60, 'Tomorrow'),
+              ])
+                _Selectable(
+                  label: option.$2,
+                  selected: _startsIn == option.$1,
+                  onTap: () => setState(() => _startsIn = option.$1),
+                ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          const Eyebrow('Runs for'),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final option in const [(30, '30m'), (60, '1h'), (120, '2h')])
+                _Selectable(
+                  label: option.$2,
+                  selected: _duration == option.$1,
+                  onTap: () => setState(() => _duration = option.$1),
+                ),
+            ],
+          ),
+          const SizedBox(height: 24),
+          PrimaryButton(
+            label: _working ? 'Creating…' : 'Create arena',
+            onPressed: _working ? null : _create,
+          ),
+          if (_error case final message?) ...[
+            const SizedBox(height: 14),
+            Text(
+              message,
+              style: const TextStyle(color: Color(0xFFC0563F), fontSize: 13),
+            ),
+          ],
+        ],
+      ),
+    ),
+  );
 }
 
 class _Selectable extends StatelessWidget {
@@ -1274,28 +1272,27 @@ class _Selectable extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => InkWell(
-        onTap: onTap,
+    onTap: onTap,
+    borderRadius: BorderRadius.circular(8),
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+      decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(8),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: selected ? brass : hairline),
-            color: selected ? const Color(0xFF23392E) : Colors.transparent,
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: selected ? buff : muted,
-              fontSize: 14,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
+        border: Border.all(color: selected ? brass : hairline),
+        color: selected ? const Color(0xFF23392E) : Colors.transparent,
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: selected ? buff : muted,
+          fontSize: 14,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          fontFeatures: const [FontFeature.tabularFigures()],
         ),
-      );
+      ),
+    ),
+  );
 }
-
 
 /// Asks for an arena code, or opens the camera.
 class _ArenaCodeSheet extends StatefulWidget {
@@ -1321,75 +1318,78 @@ class _ArenaCodeSheetState extends State<_ArenaCodeSheet> {
   }
 
   Future<void> _scan() async {
-    final scanned = await ScanCodePage.show(context, title: 'Scan an arena code');
+    final scanned = await ScanCodePage.show(
+      context,
+      title: 'Scan an arena code',
+    );
     if (scanned == null || !mounted) return;
     Navigator.of(context).pop(scanned);
   }
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          24,
-          4,
-          24,
-          24 + MediaQuery.of(context).viewInsets.bottom,
+    padding: EdgeInsets.fromLTRB(
+      24,
+      4,
+      24,
+      24 + MediaQuery.of(context).viewInsets.bottom,
+    ),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Join an arena',
+          style: TextStyle(
+            color: buff,
+            fontSize: 20,
+            fontWeight: FontWeight.w800,
+          ),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Join an arena',
-              style: TextStyle(
-                color: buff,
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              'The five characters from whoever set it up.',
-              style: TextStyle(color: muted, fontSize: 13),
-            ),
-            const SizedBox(height: 18),
-            TextField(
-              controller: _controller,
-              autofocus: true,
-              textCapitalization: TextCapitalization.characters,
-              textAlign: TextAlign.center,
-              onSubmitted: (_) => _submit(),
-              style: const TextStyle(
-                color: brass,
-                fontSize: 30,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 8,
-              ),
-              decoration: InputDecoration(
-                hintText: 'CODE',
-                hintStyle: TextStyle(
-                  color: muted.withValues(alpha: 0.4),
-                  letterSpacing: 8,
-                ),
-                enabledBorder: const OutlineInputBorder(
-                  borderSide: BorderSide(color: hairline),
-                ),
-                focusedBorder: const OutlineInputBorder(
-                  borderSide: BorderSide(color: brass),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Center(
-              child: TextButton.icon(
-                onPressed: _scan,
-                style: TextButton.styleFrom(foregroundColor: brass),
-                icon: const Icon(Icons.qr_code_scanner, size: 18),
-                label: const Text('Scan their code instead'),
-              ),
-            ),
-            const SizedBox(height: 12),
-            PrimaryButton(label: 'Join', onPressed: _submit),
-          ],
+        const SizedBox(height: 6),
+        const Text(
+          'The five characters from whoever set it up.',
+          style: TextStyle(color: muted, fontSize: 13),
         ),
-      );
+        const SizedBox(height: 18),
+        TextField(
+          controller: _controller,
+          autofocus: true,
+          textCapitalization: TextCapitalization.characters,
+          textAlign: TextAlign.center,
+          onSubmitted: (_) => _submit(),
+          style: const TextStyle(
+            color: brass,
+            fontSize: 30,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 8,
+          ),
+          decoration: InputDecoration(
+            hintText: 'CODE',
+            hintStyle: TextStyle(
+              color: muted.withValues(alpha: 0.4),
+              letterSpacing: 8,
+            ),
+            enabledBorder: const OutlineInputBorder(
+              borderSide: BorderSide(color: hairline),
+            ),
+            focusedBorder: const OutlineInputBorder(
+              borderSide: BorderSide(color: brass),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Center(
+          child: TextButton.icon(
+            onPressed: _scan,
+            style: TextButton.styleFrom(foregroundColor: brass),
+            icon: const Icon(Icons.qr_code_scanner, size: 18),
+            label: const Text('Scan their code instead'),
+          ),
+        ),
+        const SizedBox(height: 12),
+        PrimaryButton(label: 'Join', onPressed: _submit),
+      ],
+    ),
+  );
 }

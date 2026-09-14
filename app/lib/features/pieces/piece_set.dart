@@ -102,12 +102,31 @@ class FlatPieceSet extends PieceSet {
 /// A registry rather than an enum so a set can be added — or eventually
 /// downloaded — without every `switch` in the app becoming non-exhaustive.
 abstract final class PieceSets {
+  /// The Wikipedia and Lichess set, drawn for screens rather than for a table.
+  ///
+  /// It ships as the default because it settles the complaint every other set
+  /// here loses to: at the forty-odd pixels a phone draws a square, a king, a
+  /// queen and a bishop drawn as real Staunton turnery are the same tapering
+  /// column, told apart by a few pixels at the tip. This set exaggerates the
+  /// tells instead — a wide crown, a cross, a slit mitre — and holds every
+  /// shape in a heavy outline, so a dark piece on a dark square still has an
+  /// edge. The assets are the SVGs rasterised to 300px; see the attribution.
+  static const ImagePieceSet classic = ImagePieceSet(
+    id: 'classic',
+    name: 'Classic',
+    description: 'Bold outlines and clear shapes, the set most sites use',
+    directory: 'classic',
+    attribution: 'Chess piece artwork by Colin M.L. Burnett, CC BY-SA 3.0',
+  );
+
   /// The Staunton artwork, licensed rather than drawn here.
   ///
-  /// It ships as the default because it is the only set that settles the
-  /// question the drawn ones kept losing: a knight that reads as a horse at
-  /// the size a phone actually draws it. The drawn sets remain, because they
-  /// are ours and carry no licence condition.
+  /// It was the default until the classic set arrived, because it was the
+  /// only set that settled the question the drawn ones kept losing: a knight
+  /// that reads as a horse at the size a phone actually draws it. It stays,
+  /// because a realistic set is what some players want to look at — but as a
+  /// choice, since realism is also what makes its king, queen and bishop
+  /// blur together on a small board.
   static const ImagePieceSet walnut = ImagePieceSet(
     id: 'walnut',
     name: 'Walnut',
@@ -125,13 +144,14 @@ abstract final class PieceSets {
   );
 
   static const List<PieceSet> all = [
+    classic,
     walnut,
     graphite,
     MouldedPieceSet(),
     FlatPieceSet(),
   ];
 
-  static const PieceSet fallback = walnut;
+  static const PieceSet fallback = classic;
 
   /// The set with this id, or the default.
   ///

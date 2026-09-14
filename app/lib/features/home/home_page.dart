@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/auth/auth_client.dart';
 import '../../core/config/app_config.dart';
 import '../../core/config/config_client.dart';
+import '../branding/app_icon.dart';
 import '../settings/settings_page.dart';
 import '../voice/livekit_transport.dart';
 import '../voice/voice_controller.dart';
@@ -83,98 +84,102 @@ class _HomePageState extends State<HomePage>
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        backgroundColor: ground,
-        body: SafeArea(
-          child: Column(
-            children: [
-              _masthead(),
-              if (_showOnlineTab) _tabBar(),
-              Expanded(
-                child: _showOnlineTab
-                    ? TabBarView(
-                        controller: _tabs,
-                        children: [
-                          OfflineTab(config: widget.config),
-                          OnlineTab(
-                            auth: _auth,
-                            apiBaseUrl: _api,
-                            voiceTransport: _transport,
-                            config: widget.config,
-                          ),
-                        ],
-                      )
-                    // With every online feature off there is nothing to switch
-                    // to, and a tab bar with one tab is a label pretending to
-                    // be a control.
-                    : OfflineTab(config: widget.config),
-              ),
-            ],
+    backgroundColor: ground,
+    body: SafeArea(
+      child: Column(
+        children: [
+          _masthead(),
+          if (_showOnlineTab) _tabBar(),
+          Expanded(
+            child: _showOnlineTab
+                ? TabBarView(
+                    controller: _tabs,
+                    children: [
+                      OfflineTab(config: widget.config),
+                      OnlineTab(
+                        auth: _auth,
+                        apiBaseUrl: _api,
+                        voiceTransport: _transport,
+                        config: widget.config,
+                      ),
+                    ],
+                  )
+                // With every online feature off there is nothing to switch
+                // to, and a tab bar with one tab is a label pretending to
+                // be a control.
+                : OfflineTab(config: widget.config),
           ),
-        ),
-      );
+        ],
+      ),
+    ),
+  );
 
   Widget _masthead() => Padding(
-        padding: const EdgeInsets.fromLTRB(24, 10, 12, 0),
-        child: Row(
-          children: [
-            const Expanded(
-              child: Text(
-                'ChessMate',
-                style: TextStyle(
-                  color: buff,
-                  fontSize: 28,
-                  height: 1,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -1.1,
-                ),
-              ),
-            ),
-            IconButton(
-              tooltip: 'Settings',
-              icon: const Icon(Icons.settings_outlined, color: muted),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => SettingsPage(auth: _auth)),
-              ),
-            ),
-          ],
+    padding: const EdgeInsets.fromLTRB(24, 10, 12, 0),
+    child: Row(
+      children: [
+        // The mark beside the name: the same king the board draws, so the
+        // masthead, the icon and the piece can never disagree.
+        const ExcludeSemantics(
+          child: SizedBox(width: 22, height: 30, child: KingMark()),
         ),
-      );
+        const SizedBox(width: 10),
+        const Expanded(
+          child: Text(
+            'ChessMate',
+            style: TextStyle(
+              color: buff,
+              fontSize: 28,
+              height: 1,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -1.1,
+            ),
+          ),
+        ),
+        IconButton(
+          tooltip: 'Settings',
+          icon: const Icon(Icons.settings_outlined, color: muted),
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(builder: (_) => SettingsPage(auth: _auth)),
+          ),
+        ),
+      ],
+    ),
+  );
 
   /// Two tabs, sized to their labels rather than stretched across the width.
   ///
   /// A full-width two-tab bar reads as a segmented control, which implies a
   /// setting being toggled rather than two places to be.
   Widget _tabBar() => Align(
-        alignment: Alignment.centerLeft,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 2, 14, 2),
-          child: TabBar(
-            controller: _tabs,
-            isScrollable: true,
-            tabAlignment: TabAlignment.start,
-            labelColor: buff,
-            unselectedLabelColor: muted,
-            indicatorColor: brass,
-            indicatorSize: TabBarIndicatorSize.label,
-            indicatorWeight: 2.5,
-            dividerColor: Colors.transparent,
-            overlayColor: WidgetStatePropertyAll(
-              brass.withValues(alpha: 0.06),
-            ),
-            labelStyle: const TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.2,
-            ),
-            unselectedLabelStyle: const TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w600,
-            ),
-            tabs: const [
-              Tab(text: 'Offline'),
-              Tab(text: 'Online'),
-            ],
-          ),
+    alignment: Alignment.centerLeft,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(14, 2, 14, 2),
+      child: TabBar(
+        controller: _tabs,
+        isScrollable: true,
+        tabAlignment: TabAlignment.start,
+        labelColor: buff,
+        unselectedLabelColor: muted,
+        indicatorColor: brass,
+        indicatorSize: TabBarIndicatorSize.label,
+        indicatorWeight: 2.5,
+        dividerColor: Colors.transparent,
+        overlayColor: WidgetStatePropertyAll(brass.withValues(alpha: 0.06)),
+        labelStyle: const TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.2,
         ),
-      );
+        unselectedLabelStyle: const TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w600,
+        ),
+        tabs: const [
+          Tab(text: 'Offline'),
+          Tab(text: 'Online'),
+        ],
+      ),
+    ),
+  );
 }
