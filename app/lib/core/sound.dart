@@ -30,6 +30,12 @@ class Sounds {
 
   /// One player per effect, reused. Creating a player per tap is what makes
   /// rapid moves stutter.
+  ///
+  /// Low-latency mode is the one built for effects: on Android it goes
+  /// through SoundPool, which keeps the clip decoded and fires it in a few
+  /// milliseconds. The default media player decodes on every play, and the
+  /// hundred-odd milliseconds that costs is enough for a move sound to land
+  /// after the piece has already stopped, which reads as no sound at all.
   final _players = <Sfx, AudioPlayer>{};
 
   Future<void> play(Sfx sfx) async {
@@ -37,10 +43,14 @@ class Sounds {
     try {
       final player = _players.putIfAbsent(
         sfx,
-        () => AudioPlayer()..setReleaseMode(ReleaseMode.stop),
+        () => AudioPlayer()
+          ..setReleaseMode(ReleaseMode.stop)
+          ..setPlayerMode(PlayerMode.lowLatency),
       );
       await player.stop();
-      await player.play(AssetSource(sfx.asset), volume: 0.7);
+      // The clips are normalised by the generator, so full volume is the
+      // level they were designed at.
+      await player.play(AssetSource(sfx.asset), volume: 1.0);
     } on Object {
       // Deliberately silent. See the class comment.
     }
