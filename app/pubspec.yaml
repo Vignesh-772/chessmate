@@ -96,6 +96,9 @@ flutter:
     # Settings renders it beside the set.
     - assets/pieces/walnut/
     - assets/pieces/graphite/
+    # The classic screen set, rasterised from Colin M.L. Burnett's CC BY-SA
+    # SVGs (Wikimedia Commons). Same rule: the credit is a licence condition.
+    - assets/pieces/classic/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

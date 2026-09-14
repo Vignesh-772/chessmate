@@ -80,8 +80,9 @@ class StrengthLadder extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 12,
                             height: 1,
-                            fontWeight:
-                                level == selected ? FontWeight.w800 : FontWeight.w500,
+                            fontWeight: level == selected
+                                ? FontWeight.w800
+                                : FontWeight.w500,
                             color: level == selected ? brass : label,
                             fontFeatures: const [FontFeature.tabularFigures()],
                           ),

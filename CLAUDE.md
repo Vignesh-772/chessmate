@@ -77,6 +77,14 @@ make something feel faster — render optimistically and reconcile instead.
   board" followed by 128 piece characters. Any glyph, icon or spacer that a
   screen reader should not read needs the same treatment.
 
+- **The default piece set is drawn for screens, not for a table.** The Staunton
+  image sets (`walnut`, `graphite`) are realistic, and at the forty-odd pixels a
+  phone gives a square, realism is the problem: king, queen and bishop are the
+  same tapering column. `classic` is Colin Burnett's CC BY-SA set, rasterised
+  from `tools/pieces/classic/*.svg` by `tools/rasterize_pieces.py` — edit the
+  SVGs and regenerate, never the PNGs. The script renders through headless
+  Chrome; the SVGs carry no `viewBox`, so it adds one, or the art stays at 45px.
+
 - **The app icon is the board's king.** `kingPiece()` in `clay_piece.dart` is
   one path shared by the piece and the mark (ADR 0010), so restyling the king
   restyles the icon. Do not redraw a second king for branding. The king is
@@ -111,6 +119,13 @@ make something feel faster — render optimistically and reconcile instead.
 - **Puzzle solutions are generated, never hand-written** (`tool/generate_puzzles.dart`),
   and a position is rejected unless one move is clearly best. Same rule as the
   conformance corpus: author the inputs, generate the expectations.
+- **A phone speaker reproduces almost nothing below 500 Hz.** The first move
+  sound was a 180 Hz thock: fine on monitors, silence on a handset, and it read
+  as "there is no move sound". The move and capture clips are built around a
+  resonant knock at 1-2 kHz for that reason; regenerate with
+  `tools/generate_sounds.py` and check the band split before trusting your
+  ears on a laptop. `Sounds` uses `PlayerMode.lowLatency` so the clip lands
+  while the piece is still moving.
 - **Sound is decoration and fails silently.** `Sounds` swallows every error,
   including the unregistered platform channel in every widget test. Audio must
   never turn into a move that did not happen.
