@@ -101,7 +101,7 @@ class GameAnalyser {
 
     for (var i = 0; i < moves.length; i++) {
       into.add(
-        _assess(
+        assess(
           ply: i,
           before: positions[i],
           after: positions[i + 1],
@@ -114,7 +114,13 @@ class GameAnalyser {
     }
   }
 
-  MoveAssessment _assess({
+  /// Grades one move from the searches either side of it.
+  ///
+  /// Public and static because the live coach grades a move the moment it is
+  /// played, from the same two searches this review runs after the game. One
+  /// grader, so a move cannot be "Good" on the board and "Inaccuracy" in the
+  /// review of the same game.
+  static MoveAssessment assess({
     required int ply,
     required Position before,
     required Position after,
@@ -187,7 +193,7 @@ class GameAnalyser {
     return 0; // stalemate or a dead position
   }
 
-  String? _note({
+  static String? _note({
     required MoveQuality quality,
     required Position before,
     required Position after,

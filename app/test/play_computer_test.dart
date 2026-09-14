@@ -128,7 +128,11 @@ void main() {
     await tester.tap(find.text('Resign'));
     await tester.pumpAndSettle();
 
-    expect(find.text('You resigned'), findsOneWidget);
+    // findsWidgets, not findsOneWidget: the result sheet opens a beat after
+    // the game ends and repeats the line, and whether settling reaches that
+    // beat depends on how long the end-of-game buttons animate in. The sheet
+    // has its own test; this one is about the page.
+    expect(find.text('You resigned'), findsWidgets);
     expect(tester.widget<ChessBoard>(find.byType(ChessBoard).first).interactive, isFalse);
   });
 

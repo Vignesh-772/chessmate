@@ -123,6 +123,16 @@ class SettingsPage extends StatelessWidget {
                 'toggle it during a game.',
               ),
             ),
+            SwitchListTile(
+              value: settings.coachByDefault,
+              onChanged: settings.setCoachByDefault,
+              title: const Text('Coach by default'),
+              subtitle: const Text(
+                'Offline games grade each of your moves as you make them and '
+                'show what was best instead. You can still toggle it during '
+                'a game.',
+              ),
+            ),
             const Divider(height: 24),
             ListTile(
               leading: const Icon(Icons.flag_outlined),

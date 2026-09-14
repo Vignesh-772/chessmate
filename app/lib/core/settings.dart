@@ -21,6 +21,7 @@ class Settings extends ChangeNotifier {
   static const _hapticsKey = 'haptics_enabled';
   static const _pieceStyleKey = 'piece_style';
   static const _evalBarKey = 'eval_bar_enabled';
+  static const _coachKey = 'coach_by_default';
 
   SharedPreferences? _prefs;
 
@@ -31,6 +32,7 @@ class Settings extends ChangeNotifier {
   bool _haptics = true;
   String _pieceSetId = PieceSets.fallback.id;
   bool _evalBar = true;
+  bool _coachByDefault = false;
 
   BoardPalette get palette => BoardPalette.byName(_paletteName);
   bool get sound => _sound;
@@ -51,6 +53,13 @@ class Settings extends ChangeNotifier {
   /// see `eval_bar_enabled` — because half the players having it and half not
   /// is the one arrangement that would be unfair.
   bool get evalBar => _evalBar;
+
+  /// Whether offline games open with the coach on.
+  ///
+  /// Off by default: a grade on every move is a lesson when you asked for
+  /// one and a heckle when you did not. It can still be switched on or off
+  /// during any game.
+  bool get coachByDefault => _coachByDefault;
 
   /// Which set the pieces are drawn from.
   ///
@@ -74,6 +83,7 @@ class Settings extends ChangeNotifier {
       _haptics = prefs.getBool(_hapticsKey) ?? _haptics;
       _pieceSetId = prefs.getString(_pieceStyleKey) ?? _pieceSetId;
       _evalBar = prefs.getBool(_evalBarKey) ?? _evalBar;
+      _coachByDefault = prefs.getBool(_coachKey) ?? _coachByDefault;
     } on Object {
       // Keep the defaults.
     }
@@ -116,6 +126,12 @@ class Settings extends ChangeNotifier {
     _evalBar = value;
     notifyListeners();
     await _prefs?.setBool(_evalBarKey, value);
+  }
+
+  Future<void> setCoachByDefault(bool value) async {
+    _coachByDefault = value;
+    notifyListeners();
+    await _prefs?.setBool(_coachKey, value);
   }
 
   Future<void> setPieceSet(PieceSet value) async {

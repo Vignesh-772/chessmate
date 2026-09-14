@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/go_home.dart';
 import '../../core/haptics.dart';
 import '../../core/settings.dart';
 import '../../core/sound.dart';
@@ -15,9 +16,13 @@ import '../analysis/analysis_page.dart';
 import '../../core/storage/game_store.dart';
 import '../board/chess_board.dart';
 import '../board/game_stage.dart';
+import '../engine/engine_adapter.dart';
+import '../engine/engine_provider.dart';
 import '../engine/isolate_engine.dart';
 import '../eval/eval_bar.dart';
 import '../eval/eval_controller.dart';
+import '../training/coach.dart';
+import '../training/coach_panel.dart';
 import 'pgn_export.dart';
 
 /// One ply of history, kept so a takeback can restore the exact prior position
@@ -33,11 +38,18 @@ class _Ply {
 /// shortest path to a board you can actually hold, and it exercises every rule
 /// the server will later enforce.
 class HotSeatPage extends StatefulWidget {
-  const HotSeatPage({super.key, this.config});
+  const HotSeatPage({super.key, this.config, this.coach, this.coachEngine});
 
   /// Which features are on. Null means everything, which is what a test and a
   /// config outage both look like.
   final ConfigClient? config;
+
+  /// Whether the game opens with the coach on. Null defers to the setting.
+  final bool? coach;
+
+  /// The engine behind the coach; a background Dart search unless a test
+  /// injects one that answers at once.
+  final EngineAdapter? coachEngine;
 
   @override
   State<HotSeatPage> createState() => _HotSeatPageState();
@@ -62,21 +74,71 @@ class _HotSeatPageState extends State<HotSeatPage> {
   /// position rather than once per frame.
   String? _evaluatedFen;
 
+  /// The coach, while it is switched on. Both sides are coached: two people
+  /// sharing a phone are usually learning together, and the one not on move
+  /// is looking at the same screen anyway.
+  Coach? _coach;
+  bool get _coaching => _coach != null;
+
   @override
   void initState() {
     super.initState();
     if (Settings.instance.evalBar && _flag(Feature.evalBar)) {
       _eval = EvalController(engine: IsolateEngine());
     }
+    if (widget.coach ?? Settings.instance.coachByDefault) _startCoach();
     // The other two boards report a game; this one did not, so a feature two
     // people share a phone for was the one feature nobody could see any use
     // of. There is no level and no clock here — the kind is the whole fact.
     unawaited(Telemetry.startedGame(kind: 'hot_seat'));
   }
 
+  void _startCoach() {
+    // The panel listens for itself; this is for the arrow, which the board
+    // takes from this page's build.
+    final (engine, limits) = EngineProvider.forCoach();
+    _coach = Coach(
+      engine: widget.coachEngine ?? engine,
+      coached: const {Side.white, Side.black},
+      limits: widget.coachEngine == null ? limits : SearchLimits.quick,
+    )..addListener(_coachChanged);
+  }
+
+  void _coachChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _toggleCoach() {
+    setState(() {
+      if (_coaching) {
+        _coach?.dispose();
+        _coach = null;
+      } else {
+        _startCoach();
+      }
+    });
+  }
+
+  /// Points the coach at the live game. Driven from build like [_syncEval];
+  /// moves go through [_onMove] so they can be graded, and this catches the
+  /// rest — a takeback, a new game, the coach switched on mid-game.
+  void _syncCoach() {
+    final coach = _coach;
+    if (coach == null) return;
+    final position = _position;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) coach.follow(position);
+    });
+  }
+
+  /// What the coach says was best last move, for the board's dashed arrow.
+  NormalMove? get _reveal =>
+      _previewPly != null ? null : _coach?.revealFor(_position);
+
   @override
   void dispose() {
     _eval?.dispose();
+    _coach?.dispose();
     super.dispose();
   }
 
@@ -125,6 +187,13 @@ class _HotSeatPageState extends State<HotSeatPage> {
       _history.add(_Ply(before: before, move: move, san: san));
       if (_autoFlip) _orientation = next.turn;
     });
+    _coach?.played(
+      ply: _history.length - 1,
+      before: before,
+      move: move,
+      san: san,
+      after: next,
+    );
 
     // Distinct feedback per event: a capture should not feel like a quiet move,
     // and check should not feel like either.
@@ -187,6 +256,7 @@ class _HotSeatPageState extends State<HotSeatPage> {
       _history.clear();
       _orientation = Side.white;
     });
+    _coach?.reset();
   }
 
   /// Null while the game is live. Mirrors the server's precedence:
@@ -253,6 +323,7 @@ class _HotSeatPageState extends State<HotSeatPage> {
   @override
   Widget build(BuildContext context) {
     _syncEval();
+    _syncCoach();
     final theme = Theme.of(context);
     final over = _isOver;
 
@@ -260,6 +331,13 @@ class _HotSeatPageState extends State<HotSeatPage> {
       appBar: AppBar(
         title: const Text('Hot seat'),
         actions: [
+          IconButton(
+            tooltip: _coaching ? 'Coach off' : 'Coach on',
+            isSelected: _coaching,
+            icon: const Icon(Icons.school_outlined),
+            selectedIcon: const Icon(Icons.school),
+            onPressed: _toggleCoach,
+          ),
           IconButton(
             tooltip: _showThreats ? 'Hide threats' : 'Show threats',
             isSelected: _showThreats,
@@ -326,6 +404,7 @@ class _HotSeatPageState extends State<HotSeatPage> {
                 ],
               ),
             ),
+            if (_coach case final coach?) CoachPanel(coach: coach),
             // The stage keeps the board square and central; on a short or
             // landscape window an unbounded square board overflows the column.
             Expanded(
@@ -347,6 +426,7 @@ class _HotSeatPageState extends State<HotSeatPage> {
                   orientation: _orientation,
                   lastMove: _shownLastMove,
                   interactive: !over && _previewPly == null,
+                  reveal: _reveal,
                   showThreats: _showThreats && _previewPly == null,
                   palette: Settings.instance.palette,
                   onMove: _onMove,
@@ -381,6 +461,14 @@ class _HotSeatPageState extends State<HotSeatPage> {
                             label: const Text('New game'),
                           ),
                   ),
+                  if (over)
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => goHome(context),
+                        icon: const Icon(Icons.home_outlined, size: 18),
+                        label: const Text('Home'),
+                      ),
+                    ),
                 ],
               ),
             ),

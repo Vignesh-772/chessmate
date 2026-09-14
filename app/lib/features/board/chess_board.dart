@@ -23,6 +23,7 @@ class ChessBoard extends StatefulWidget {
     this.interactive = true,
     this.palette = BoardPalette.tournament,
     this.hint,
+    this.reveal,
     this.showThreats = false,
   });
 
@@ -33,8 +34,15 @@ class ChessBoard extends StatefulWidget {
   final bool interactive;
   final BoardPalette palette;
 
-  /// A suggested move, drawn as an arrow.
+  /// A suggested move, drawn as a solid arrow: "play this".
   final NormalMove? hint;
+
+  /// A move that *was* best last turn, drawn as a faded dashed arrow with a
+  /// ghost of the piece on the square it should have gone to: "this is what
+  /// you missed". Deliberately nothing like [hint] — drawn the same way, the
+  /// coach's verdict on the last move reads as an instruction for this one,
+  /// which is exactly the confusion it caused.
+  final NormalMove? reveal;
 
   /// Shade every square the side NOT to move attacks.
   final bool showThreats;
@@ -260,8 +268,12 @@ class _ChessBoardState extends State<ChessBoard> {
                 iconSize: 44,
                 tooltip: role.name,
                 onPressed: () => Navigator.of(ctx).pop(role),
-                icon: Settings.instance.pieceSet
-                    .piece(role, side, size: 44, shadow: false),
+                icon: Settings.instance.pieceSet.piece(
+                  role,
+                  side,
+                  size: 44,
+                  shadow: false,
+                ),
               ),
           ],
         ),
@@ -354,6 +366,42 @@ class _ChessBoardState extends State<ChessBoard> {
                       side: side,
                     ),
                   ),
+                  if (widget.reveal case final reveal?) ...[
+                    CustomPaint(
+                      size: Size.square(board),
+                      painter: _RevealPainter(
+                        colour: widget.palette.arrow.withValues(alpha: 0.45),
+                        from:
+                            _topLeftOf(reveal.from, side) +
+                            Offset(side / 2, side / 2),
+                        to:
+                            _topLeftOf(reveal.to, side) +
+                            Offset(side / 2, side / 2),
+                        side: side,
+                      ),
+                    ),
+                    if (widget.position.board.pieceAt(reveal.from)
+                        case final piece?)
+                      Positioned(
+                        left: _topLeftOf(reveal.to, side).dx,
+                        top: _topLeftOf(reveal.to, side).dy,
+                        width: side,
+                        height: side,
+                        child: IgnorePointer(
+                          child: ExcludeSemantics(
+                            child: Opacity(
+                              opacity: 0.38,
+                              child: Settings.instance.pieceSet.piece(
+                                piece.role,
+                                piece.color,
+                                size: side,
+                                shadow: false,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                   if (widget.hint != null)
                     CustomPaint(
                       size: Size.square(board),
@@ -651,5 +699,62 @@ class _ArrowPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ArrowPainter old) =>
+      old.from != from || old.to != to || old.colour != colour;
+}
+
+/// Draws what was best last move: a thin dashed line, faded, with a small
+/// open head. Everything about it is quieter than [_ArrowPainter], on
+/// purpose — it is a footnote to the last move, not a prompt for this one.
+class _RevealPainter extends CustomPainter {
+  _RevealPainter({
+    required this.colour,
+    required this.from,
+    required this.to,
+    required this.side,
+  });
+
+  final Color colour;
+  final Offset from;
+  final Offset to;
+  final double side;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final direction = to - from;
+    final length = direction.distance;
+    if (length < 1) return;
+    final unit = direction / length;
+
+    final paint = Paint()
+      ..color = colour
+      ..strokeWidth = side * 0.07
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+
+    // Start clear of the piece and stop clear of the ghost, so neither is
+    // drawn over.
+    final start = from + unit * (side * 0.3);
+    final end = to - unit * (side * 0.34);
+    final dash = side * 0.16;
+    final gap = side * 0.11;
+    var at = 0.0;
+    final span = (end - start).distance;
+    while (at < span) {
+      final a = start + unit * at;
+      final b = start + unit * (at + dash).clamp(0.0, span);
+      canvas.drawLine(a, b, paint);
+      at += dash + gap;
+    }
+
+    // An open chevron rather than a filled head: it points without pushing.
+    final head = side * 0.2;
+    final normal = Offset(-unit.dy, unit.dx);
+    final tip = end + unit * (side * 0.06);
+    canvas.drawLine(tip, tip - unit * head + normal * head * 0.6, paint);
+    canvas.drawLine(tip, tip - unit * head - normal * head * 0.6, paint);
+  }
+
+  @override
+  bool shouldRepaint(_RevealPainter old) =>
       old.from != from || old.to != to || old.colour != colour;
 }

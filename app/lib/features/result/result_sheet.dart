@@ -25,17 +25,24 @@ class ResultSheet extends StatefulWidget {
     required this.result,
     this.onReview,
     this.onPlayAgain,
+    this.onHome,
   });
 
   final GameResult result;
   final VoidCallback? onReview;
   final VoidCallback? onPlayAgain;
 
+  /// Leaves the game for the home screen. Offered on every board, because
+  /// "play again" and "review" both assume you want to stay, and after a
+  /// last game of the evening neither is the answer.
+  final VoidCallback? onHome;
+
   static Future<void> show(
     BuildContext context,
     GameResult result, {
     VoidCallback? onReview,
     VoidCallback? onPlayAgain,
+    VoidCallback? onHome,
   }) =>
       showModalBottomSheet<void>(
         context: context,
@@ -46,6 +53,7 @@ class ResultSheet extends StatefulWidget {
           result: result,
           onReview: onReview,
           onPlayAgain: onPlayAgain,
+          onHome: onHome,
         ),
       );
 
@@ -228,6 +236,18 @@ class _ResultSheetState extends State<ResultSheet> {
                       Navigator.of(context).pop();
                       widget.onPlayAgain!();
                     },
+                  ),
+                ],
+                if (widget.onHome != null) ...[
+                  const SizedBox(height: 6),
+                  TextButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      widget.onHome!();
+                    },
+                    style: TextButton.styleFrom(foregroundColor: buff),
+                    icon: const Icon(Icons.home_outlined, size: 18),
+                    label: const Text('Home'),
                   ),
                 ],
               ],

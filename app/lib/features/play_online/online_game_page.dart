@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 
+import '../../core/go_home.dart';
 import '../../core/config/app_config.dart';
 import '../../core/config/config_client.dart';
 import '../../core/haptics.dart';
@@ -263,6 +264,7 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
         ),
         onReview:
             _sanHistory.isEmpty || !_flag(Feature.analysis) ? null : _review,
+        onHome: () => goHome(context),
       );
     });
   }
@@ -606,6 +608,13 @@ class _OnlineGamePageState extends State<OnlineGamePage> {
               TextButton(
                 onPressed: () => widget.client.resign(_gameId!),
                 child: const Text('Resign'),
+              ),
+            // Where Resign was: the one action a finished game still needs.
+            if (_finished != null)
+              TextButton.icon(
+                onPressed: () => goHome(context),
+                icon: const Icon(Icons.home_outlined, size: 18),
+                label: const Text('Home'),
               ),
           ],
         ),

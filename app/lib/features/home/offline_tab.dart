@@ -79,6 +79,11 @@ class _OfflineTabState extends State<OfflineTab> {
   /// game you lose by putting your phone down.
   String? _timeControl;
 
+  /// Whether the next game opens with the coach. Seeded from the setting and
+  /// remembered as soon as it is changed, like the level: a choice made on
+  /// this screen is the choice they want next time.
+  bool _coach = Settings.instance.coachByDefault;
+
   DifficultyLevel get _opponent => _ladder.byLevel(_level);
 
   SavedGame? _resumable;
@@ -110,6 +115,7 @@ class _OfflineTabState extends State<OfflineTab> {
           playerSide: game.playedWhite ? Side.white : Side.black,
           resumeMoves: game.moves,
           config: widget.config,
+          coach: _coach,
         ),
       ),
     );
@@ -134,6 +140,7 @@ class _OfflineTabState extends State<OfflineTab> {
               playerSide: _resolveSide(),
               timeControl: _timeControl,
               config: widget.config,
+              coach: _coach,
             ),
       ),
     ).then((_) {
@@ -367,6 +374,25 @@ class _OfflineTabState extends State<OfflineTab> {
                   ),
               ],
             ),
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Text(
+                  'Coach  ',
+                  style: TextStyle(color: muted, fontSize: 13),
+                ),
+                for (final option in const [(false, 'Off'), (true, 'On')])
+                  _SideChoice(
+                    label: option.$2,
+                    selected: _coach == option.$1,
+                    onTap: () {
+                      setState(() => _coach = option.$1);
+                      unawaited(Settings.instance.setCoachByDefault(option.$1));
+                    },
+                  ),
+              ],
+            ),
           ],
         ),
       );
@@ -421,7 +447,8 @@ class _OfflineTabState extends State<OfflineTab> {
                 // shows up in the count below without a restart.
                 onTap: () => Navigator.of(context)
                     .push(MaterialPageRoute<void>(
-                      builder: (_) => HotSeatPage(config: widget.config),
+                      builder: (_) =>
+                          HotSeatPage(config: widget.config, coach: _coach),
                     ))
                     .then((_) {
                       if (mounted) _loadResumable();
