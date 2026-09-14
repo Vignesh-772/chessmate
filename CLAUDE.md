@@ -114,6 +114,27 @@ make something feel faster — render optimistically and reconcile instead.
 - **Sound is decoration and fails silently.** `Sounds` swallows every error,
   including the unregistered platform channel in every widget test. Audio must
   never turn into a move that did not happen.
+- **The coach grades after the move, never before, reveals the better move
+  only when asked, and never sends `stop`.** `Coach` (`app/lib/features/
+  training/`) grades what was played on the computer and hot-seat boards and
+  shows what was best behind a "Show best move" tap, as a dashed arrow with a
+  ghost piece — a solid arrow reads as "play this" and was copied. It must
+  never be attached to the online board, where it is cheating. It grades
+  from the same `GameAnalyser.assess` the review screen uses, so a move
+  cannot be "Good" live and "Inaccuracy" afterwards. It runs on Stockfish
+  wherever that exists (`EngineProvider.forCoach`): the Dart search reaches
+  depth 4 in live-game time, which is level 3, and a coach weaker than the
+  opponent is worse than none. At levels 7–8 that engine is the opponent's
+  (one per process, ADR 0007): Stockfish queues searches, so sharing is
+  fine, but a `stop()` from the coach would abort the opponent's think.
+  Pending grades are a queue, not a slot: at level 1 the computer replies
+  inside the coach's search, and a slot would grade the player's move only
+  when the opponent was slow.
+- **`pumpAndSettle` stops when frames stop, not when timers fire.** A page
+  whose end-of-game controls animate for longer can push settling past the
+  result sheet's 700 ms delay, so a test that asserts the sheet is *not* yet
+  open — or counts a line the sheet repeats — breaks when a button is added.
+  Assert on what the page shows, and test the sheet's timing in its own test.
 
 - **There is one flag system, and it is `Feature`.** Every switch is
   `flag_<feature>` in Remote Config, read by the *server* and served through
@@ -130,6 +151,27 @@ make something feel faster — render optimistically and reconcile instead.
   game; `allGames()` merges the server's copy on top of it, keyed by the id
   this device chose, and `HistoryEntry.fromLocal` mirrors the server's history
   query exactly so a game does not change how it reads on the day it syncs.
+
+## Working in this repo
+
+Several people work on this codebase at once, often in the same checkout.
+
+- **Branch from `main` for each change and open a PR into `main`.** Do not
+  commit on `main` directly.
+- **Commit only the files your change touches.** A `git status` here will
+  usually show other people's in-progress work. Do not sweep it into your
+  commit; if a file you need is mid-edit by someone else, re-apply your
+  change onto `origin/main`'s version in a separate worktree
+  (`git worktree add ../pr origin/main`) rather than committing theirs.
+- **Before opening a PR**, run `cd app && flutter analyze && flutter test`
+  for app changes, and the Rust checks under Commands for anything in
+  `crates/`. All of it must pass; a test you had to weaken needs a comment
+  saying why.
+- **New behaviour ships with tests** that state the rule they protect (see
+  Conventions), and any non-obvious constraint you hit goes in this file.
+- **Adding a board?** Decide explicitly whether it gets the coach and the eval
+  bar. Both are offline-only affordances; the online board gets neither
+  without a fairness argument written down.
 
 ## Conventions
 

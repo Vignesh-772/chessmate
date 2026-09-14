@@ -1,8 +1,9 @@
 # ChessMate
 
 Cross-platform chess for Android and iOS: online multiplayer with an
-authoritative server, in-game voice, platform account linking, and an offline
-computer opponent with eight difficulty levels.
+authoritative server, in-game voice, platform account linking, an offline
+computer opponent with eight difficulty levels, and a coach that grades each
+move as you play and shows what was best when you ask.
 
 ## Where this is
 
@@ -17,6 +18,7 @@ computer opponent with eight difficulty levels.
 | 6 Voice | server done; real audio needs a LiveKit account |
 | 7 Platform services | Google sign-in done, pending console setup; Play Games and Game Center still **blocked** |
 | 8 Hardening and submission | partly — runbook and gates in place; submission needs store accounts |
+| 9 Coach | done — grades every move live on Stockfish against the computer or a friend, reveals the best move on request, offline boards only |
 
 ### What is genuinely blocked, and on what
 

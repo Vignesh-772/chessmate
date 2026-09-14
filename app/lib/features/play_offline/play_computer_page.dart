@@ -4,6 +4,7 @@ import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/go_home.dart';
 import '../../core/haptics.dart';
 import '../../core/settings.dart';
 import '../../core/sound.dart';
@@ -27,6 +28,8 @@ import '../../core/config/config_client.dart';
 import '../engine/isolate_engine.dart';
 import '../eval/eval_bar.dart';
 import '../eval/eval_controller.dart';
+import '../training/coach.dart';
+import '../training/coach_panel.dart';
 import 'pgn_export.dart';
 
 class PlayComputerPage extends StatefulWidget {
@@ -40,10 +43,20 @@ class PlayComputerPage extends StatefulWidget {
     this.timeControl,
     this.now = DateTime.now,
     this.config,
+    this.coach,
+    this.coachEngine,
   });
 
   final DifficultyLevel level;
   final Side playerSide;
+
+  /// Whether the game opens with the coach on. Null defers to the setting.
+  final bool? coach;
+
+  /// The engine behind the coach. Defaults to a background Dart search — its
+  /// own, never the opponent's, for the reason in [Coach]. Tests inject one
+  /// that answers at once.
+  final EngineAdapter? coachEngine;
 
   /// The engine to play against. Defaults to whatever [EngineProvider] picks
   /// for this level — the native engine at the top of the ladder, the Dart
@@ -109,6 +122,13 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
   int _hintsUsed = 0;
 
   bool _showThreats = Settings.instance.threatsByDefault;
+
+  /// The coach, while it is switched on.
+  ///
+  /// Only ever the player's side is coached here: grading the computer's
+  /// moves would grade the ladder.
+  Coach? _coach;
+  bool get _coaching => _coach != null;
 
   /// Null while following the game; otherwise the ply being looked back at.
   ///
@@ -199,6 +219,7 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
       hasClock: widget.timeControl != null,
     ));
     if (widget.resumeMoves.isNotEmpty) _replay(widget.resumeMoves);
+    if (widget.coach ?? Settings.instance.coachByDefault) _startCoach();
     if (_clock != null) {
       _tick = Timer.periodic(const Duration(milliseconds: 200), (_) {
         if (!mounted) return;
@@ -233,9 +254,50 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
     });
   }
 
+  void _startCoach() {
+    // The panel listens for itself; this is for the arrow, which the board
+    // takes from this page's build.
+    final (engine, limits) = EngineProvider.forCoach();
+    _coach = Coach(
+      engine: widget.coachEngine ?? engine,
+      coached: {widget.playerSide},
+      limits: widget.coachEngine == null ? limits : SearchLimits.quick,
+    )..addListener(_coachChanged);
+  }
+
+  void _coachChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _toggleCoach() {
+    setState(() {
+      if (_coaching) {
+        _coach?.dispose();
+        _coach = null;
+      } else {
+        _startCoach();
+      }
+    });
+  }
+
+  /// Points the coach at the live game. Driven from build for the same reason
+  /// [_syncEval] is, and cheap for the same reason: the coach ignores a
+  /// position it is already following. Moves themselves go through [_apply]
+  /// so the coach can grade them; this catches everything else — a takeback,
+  /// a new game, the coach being switched on mid-game.
+  void _syncCoach() {
+    final coach = _coach;
+    if (coach == null) return;
+    final position = _position;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) coach.follow(position);
+    });
+  }
+
   @override
   void dispose() {
     _eval?.dispose();
+    _coach?.dispose();
     _tick?.cancel();
     _celebration?.cancel();
     _engine.dispose();
@@ -383,6 +445,7 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
         onReview:
             _history.isEmpty || !_flag(Feature.analysis) ? null : _review,
         onPlayAgain: _newGame,
+        onHome: () => goHome(context),
       ).then((_) async {
         // After the result has been read and dismissed, never during a game
         // and never on top of it. The gate decides whether to ask at all.
@@ -407,6 +470,13 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
       _history.add((before: before, move: move, san: san));
       _hint = null; // a hint is about one position only
     });
+    _coach?.played(
+      ply: _history.length - 1,
+      before: before,
+      move: move,
+      san: san,
+      after: next,
+    );
 
     if (_terminationLabel(next) == null) {
       _persist();
@@ -491,6 +561,7 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
       _previewPly = null;
       _paused = false;
     });
+    _coach?.reset();
     // The finished game has already been filed; there is nothing left to
     // resume, and offering to would restore a game that is over.
     unawaited(GameStore.instance.clearInProgress());
@@ -571,14 +642,26 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
         : (_playerToMove ? 'Your move' : 'Waiting…');
   }
 
+  /// What the coach says was best last move, for the board's dashed arrow.
+  NormalMove? get _reveal =>
+      _previewing ? null : _coach?.revealFor(_position);
+
   @override
   Widget build(BuildContext context) {
     _syncEval();
+    _syncCoach();
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
         title: Text('Level ${widget.level.level} · ${widget.level.name}'),
         actions: [
+          IconButton(
+            tooltip: _coaching ? 'Coach off' : 'Coach on',
+            isSelected: _coaching,
+            icon: const Icon(Icons.school_outlined),
+            selectedIcon: const Icon(Icons.school),
+            onPressed: _toggleCoach,
+          ),
           IconButton(
             tooltip: _showThreats ? 'Hide threats' : 'Show threats',
             isSelected: _showThreats,
@@ -633,6 +716,8 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
                 ],
               ),
             ),
+            if (_coach case final coach?)
+              CoachPanel(coach: coach, nameOf: (_) => 'Your'),
             if (_clock case final clock?)
               _ClockRow(
                 label: widget.level.name,
@@ -665,6 +750,7 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
                       !_previewing &&
                       !_paused,
                   hint: _previewing ? null : _hint,
+                  reveal: _reveal,
                   showThreats: _showThreats && !_previewing,
                   palette: Settings.instance.palette,
                   onMove: _onPlayerMove,
@@ -680,20 +766,36 @@ class _PlayComputerPageState extends State<PlayComputerPage> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
               child: _isOver
-                  ? Row(
-                      spacing: 10,
+                  ? Column(
+                      spacing: 8,
                       children: [
-                        Expanded(
-                          child: FilledButton.icon(
-                            onPressed: _history.isEmpty ? null : _review,
-                            icon: const Icon(Icons.insights_outlined),
-                            label: const Text('Review game'),
-                          ),
+                        Row(
+                          spacing: 10,
+                          children: [
+                            Expanded(
+                              child: FilledButton.icon(
+                                onPressed: _history.isEmpty ? null : _review,
+                                icon: const Icon(Icons.insights_outlined),
+                                label: const Text('Review game'),
+                              ),
+                            ),
+                            Expanded(
+                              child: OutlinedButton(
+                                onPressed: _newGame,
+                                child: const Text('New game'),
+                              ),
+                            ),
+                          ],
                         ),
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: _newGame,
-                            child: const Text('New game'),
+                        // Its own row: three labels across a phone did not
+                        // fit, and leaving is a different kind of choice
+                        // from the two above it.
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: () => goHome(context),
+                            icon: const Icon(Icons.home_outlined, size: 18),
+                            label: const Text('Home'),
                           ),
                         ),
                       ],
