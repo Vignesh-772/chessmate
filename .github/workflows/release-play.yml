@@ -211,6 +211,13 @@ jobs:
       # make it stale also changes the key.
       #
       # `~/.gradle` is the ordinary dependency cache and carries no such risk.
+      #
+      # Measured, so nobody plans around a number it will not deliver: GitHub
+      # evicts a cache nobody has read for 7 days, and releases here are
+      # usually further apart than that. The 2 September save was gone by the
+      # 15 September run ("Cache not found for input keys"), which built from
+      # scratch. This only pays for itself when releases land within a week of
+      # each other; otherwise expect the full ~15 minute bundle build.
       - name: Cache Gradle and the compiled engine
         uses: actions/cache@v4
         with:
@@ -414,10 +421,25 @@ jobs:
             --build-name=${{ steps.version.outputs.name }} \
             --build-number=${{ steps.version.outputs.code }}
 
-      - uses: actions/upload-artifact@v4
+      # Only the sideload APK, and only when one was asked for.
+      #
+      # This used to keep the .aab on every release, which was never useful:
+      # the step runs after the Play upload, and a failed upload stops the job
+      # before reaching it, so every bundle it saved was one Play already had.
+      # At ~150 MB a release with 90-day retention, that filled a private
+      # repo's artifact quota within a month — and run 34920779183 went red on
+      # "Artifact storage quota has been hit" AFTER shipping build 77 to Play,
+      # which makes a successful release look like one to re-run. Re-running
+      # would have shipped a duplicate and burned a version code.
+      #
+      # When the APK is requested it is the deliverable, so a failure here is
+      # a real failure and stays loud. Seven days because a sideload build is
+      # for testing this week, not an archive; the store is the archive.
+      - name: Keep the sideload APK
+        if: ${{ inputs.sideload_apk }}
+        uses: actions/upload-artifact@v4
         with:
-          name: chessmate-${{ steps.version.outputs.name }}-${{ steps.version.outputs.code }}
-          path: |
-            app/build/app/outputs/bundle/release/app-release.aab
-            app/build/app/outputs/flutter-apk/app-release.apk
+          name: chessmate-${{ steps.version.outputs.name }}-${{ steps.version.outputs.code }}-arm64
+          path: app/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
+          retention-days: 7
