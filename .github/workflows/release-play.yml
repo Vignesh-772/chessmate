@@ -172,7 +172,20 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # `packages` is set explicitly because the default is wrong now. It asks
+      # for `tools platform-tools`, and `tools` — the pre-2017 SDK Tools — does
+      # not exist in cmdline-tools 16.0, which the runner image moved to. The
+      # action then fails before anything is built, with "Failed to find package
+      # 'tools'" as the only clue. v4 has the same default, so upgrading alone
+      # would not have fixed it.
+      #
+      # Nothing here needs platform-tools either — the NDK and CMake come from
+      # the next step and Gradle fetches platforms itself — but asking for a
+      # package that exists keeps the action's licence acceptance and its PATH
+      # export, which that next step's bare `sdkmanager` relies on.
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       # Neither the NDK nor the CMake the engine asks for is pinned by the
       # runner image. Installing them explicitly turns a silent version drift
