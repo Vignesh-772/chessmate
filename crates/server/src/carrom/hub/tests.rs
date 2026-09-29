@@ -1,0 +1,929 @@
+//! Every rule the carrom hub enforces, by name, with time as a plain number.
+
+use carrom_core::ShotInput;
+use carrom_core::wire::{ClientMsg, EndReason, ServerMsg, close_code};
+use carrom_core::{GameConfig, GameState, Mode, state_hash};
+use uuid::Uuid;
+
+use super::*;
+
+/// Straight up the middle at full power: legal from the opening and certain
+/// to touch the pack.
+const BREAK: ShotInput = ShotInput {
+    place: 0,
+    dir_x: 0,
+    dir_y: 1000,
+    power: 1000,
+};
+
+fn user(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
+fn profile(n: u128) -> Profile {
+    Profile {
+        public_id: format!("P{n:05}"),
+        name: format!("Player {n}"),
+        striker_skin: None,
+    }
+}
+
+/// User `n` connected on connection `n`.
+fn online(hub: &mut CarromHub, n: u128, now: u64) -> Vec<Out> {
+    hub.connect(user(n), n as ConnId, profile(n), now)
+}
+
+fn send(hub: &mut CarromHub, n: u128, msg: ClientMsg, now: u64) -> Vec<Out> {
+    hub.handle(user(n), n as ConnId, msg, now)
+}
+
+fn to(out: &[Out], n: u128) -> Vec<ServerMsg> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::Send { user: u, msg, .. } if *u == user(n) => Some(msg.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn queue(mode: Mode, players: u8) -> ClientMsg {
+    ClientMsg::QueueJoin { mode, players }
+}
+
+fn shoot(turn: u32) -> ClientMsg {
+    ClientMsg::Shoot { turn, shot: BREAK }
+}
+
+/// Users 1..=n online and matched in `mode`; returns the match id.
+fn matched(hub: &mut CarromHub, mode: Mode, n: u8, now: u64) -> String {
+    let mut last = Vec::new();
+    for i in 1..=u128::from(n) {
+        online(hub, i, now);
+        last = send(hub, i, queue(mode, n), now);
+    }
+    to(&last, 1)
+        .into_iter()
+        .find_map(|m| match m {
+            ServerMsg::MatchFound { match_id, .. } => Some(match_id),
+            _ => None,
+        })
+        .expect("the last player to queue completes the table")
+}
+
+fn game_over(out: &[Out], n: u128) -> Option<(Vec<u8>, EndReason)> {
+    to(out, n).into_iter().find_map(|m| match m {
+        ServerMsg::GameOver {
+            winners, reason, ..
+        } => Some((winners, reason)),
+        _ => None,
+    })
+}
+
+fn has_turn(out: &[Out], n: u128) -> Option<(u32, u8, u64)> {
+    to(out, n).into_iter().find_map(|m| match m {
+        ServerMsg::Turn {
+            turn,
+            player,
+            remaining_ms,
+        } => Some((turn, player, remaining_ms)),
+        _ => None,
+    })
+}
+
+// ---- queue --------------------------------------------------------------
+
+#[test]
+fn quick_match_pairs_two_players_queued_for_the_same_mode_and_size() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    online(&mut hub, 2, 0);
+    assert!(
+        send(&mut hub, 1, queue(Mode::Freestyle, 2), 0).is_empty(),
+        "alone, nobody is matched"
+    );
+    let out = send(&mut hub, 2, queue(Mode::Freestyle, 2), 5);
+    for (n, seat) in [(1, 0), (2, 1)] {
+        let found = to(&out, n).into_iter().find_map(|m| match m {
+            ServerMsg::MatchFound {
+                you,
+                players,
+                room_code,
+                ..
+            } => Some((you, players, room_code)),
+            _ => None,
+        });
+        let (you, players, room_code) =
+            found.unwrap_or_else(|| panic!("player {n} is told of the match"));
+        assert_eq!(
+            you, seat,
+            "whoever queued first is seated first and shoots first"
+        );
+        assert_eq!(players.len(), 2, "both players are introduced");
+        assert_eq!(room_code, None, "a quick match has no room code");
+    }
+    assert!(hub.is_playing(user(1)) && hub.is_playing(user(2)));
+}
+
+#[test]
+fn different_modes_or_table_sizes_never_share_a_queue() {
+    let mut hub = CarromHub::default();
+    for n in 1..=3 {
+        online(&mut hub, n, 0);
+    }
+    send(&mut hub, 1, queue(Mode::Freestyle, 2), 0);
+    let classic = send(&mut hub, 2, queue(Mode::Classic, 2), 0);
+    let four = send(&mut hub, 3, queue(Mode::Freestyle, 4), 0);
+    assert!(
+        classic.is_empty() && four.is_empty(),
+        "a Freestyle 2 player must not be dealt into Classic or a four-player table"
+    );
+    assert!(!hub.is_playing(user(1)));
+}
+
+#[test]
+fn a_four_player_table_waits_for_four() {
+    let mut hub = CarromHub::default();
+    for n in 1..=3 {
+        online(&mut hub, n, 0);
+        let out = send(&mut hub, n, queue(Mode::Classic, 4), 0);
+        assert!(out.is_empty(), "{n} of 4 is not a table");
+    }
+    online(&mut hub, 4, 0);
+    let out = send(&mut hub, 4, queue(Mode::Classic, 4), 0);
+    for n in 1..=4 {
+        assert!(
+            to(&out, n)
+                .iter()
+                .any(|m| matches!(m, ServerMsg::MatchFound { .. })),
+            "all four are dealt in once the fourth arrives"
+        );
+    }
+}
+
+#[test]
+fn a_lonely_queue_is_offered_a_bot_after_thirty_seconds_and_only_once() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    send(&mut hub, 1, queue(Mode::Freestyle, 2), 1_000);
+    assert!(
+        to(&hub.tick(30_999), 1).is_empty(),
+        "29.999 s is not yet 30"
+    );
+    let offered = hub.tick(31_000);
+    assert_eq!(
+        to(&offered, 1),
+        vec![ServerMsg::OfferBotGame],
+        "after 30 s alone the player is offered a bot rather than a spinner"
+    );
+    assert!(
+        to(&hub.tick(90_000), 1).is_empty(),
+        "the offer is made once, not every tick"
+    );
+}
+
+#[test]
+fn leaving_the_queue_means_never_being_matched_from_it() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    online(&mut hub, 2, 0);
+    send(&mut hub, 1, queue(Mode::Freestyle, 2), 0);
+    send(&mut hub, 1, ClientMsg::QueueLeave, 1);
+    assert!(
+        send(&mut hub, 2, queue(Mode::Freestyle, 2), 2).is_empty(),
+        "the queue is empty again"
+    );
+    assert!(!hub.is_playing(user(1)));
+}
+
+#[test]
+fn only_two_or_four_players_can_queue() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    let out = send(&mut hub, 1, queue(Mode::Freestyle, 3), 0);
+    assert!(
+        matches!(to(&out, 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "bad_players"),
+        "carrom-core plays 2 or 4 and would panic on 3: {out:?}"
+    );
+}
+
+#[test]
+fn a_player_in_a_match_cannot_queue_for_another() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    let out = send(&mut hub, 1, queue(Mode::Classic, 2), 10);
+    assert!(
+        matches!(to(&out, 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "already_playing"),
+        "one game at a time: {out:?}"
+    );
+}
+
+// ---- turns --------------------------------------------------------------
+
+#[test]
+fn every_turn_message_carries_the_time_remaining() {
+    let mut hub = CarromHub::default();
+    let mut out = Vec::new();
+    for n in 1..=2 {
+        online(&mut hub, n, 0);
+        out = send(&mut hub, n, queue(Mode::Freestyle, 2), 1_000);
+    }
+    assert_eq!(
+        has_turn(&out, 2),
+        Some((0, 0, 20_000)),
+        "the first turn is announced with the full 20 s, relative so client clock skew does not matter"
+    );
+    let resumed = send(&mut hub, 2, ClientMsg::StateRequest, 6_000);
+    let remaining = to(&resumed, 2).into_iter().find_map(|m| match m {
+        ServerMsg::StateResume { remaining_ms, .. } => Some(remaining_ms),
+        _ => None,
+    });
+    assert_eq!(
+        remaining,
+        Some(15_000),
+        "five seconds later, fifteen remain"
+    );
+}
+
+#[test]
+fn a_shot_from_the_player_to_move_is_applied_and_broadcast_with_its_state_hash() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    let out = send(&mut hub, 1, shoot(0), 100);
+
+    let mut replay = GameState::new(GameConfig::new(Mode::Freestyle, 2));
+    carrom_core::apply_shot(&mut replay, &BREAK, |_, _| {}).unwrap();
+
+    for n in 1..=2 {
+        let result = to(&out, n).into_iter().find_map(|m| match m {
+            ServerMsg::ShotResult {
+                turn,
+                player,
+                state,
+                hash,
+                ..
+            } => Some((turn, player, state, hash)),
+            _ => None,
+        });
+        let (turn, player, state, hash) =
+            result.unwrap_or_else(|| panic!("player {n} sees the shot"));
+        assert_eq!((turn, player), (0, 0));
+        assert_eq!(
+            state, replay,
+            "the server's state is what the rules produce"
+        );
+        assert_eq!(
+            hash,
+            state_hash(&replay),
+            "the hash lets a client prove its own replay matched the server's"
+        );
+    }
+    assert!(
+        has_turn(&out, 2).is_some(),
+        "the next turn is announced after the result"
+    );
+}
+
+#[test]
+fn a_shot_out_of_turn_is_rejected_and_changes_nothing() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    let out = send(&mut hub, 2, shoot(0), 100);
+    assert_eq!(
+        to(&out, 2),
+        vec![ServerMsg::ShotRejected {
+            turn: 0,
+            reason: "not_your_turn".to_owned()
+        }],
+        "player 1 moves first"
+    );
+    assert!(
+        to(&out, 1).is_empty(),
+        "the player on turn hears nothing of it"
+    );
+    let first = send(&mut hub, 1, shoot(0), 200);
+    assert!(
+        to(&first, 1)
+            .iter()
+            .any(|m| matches!(m, ServerMsg::ShotResult { .. })),
+        "the rejected attempt did not consume turn 0"
+    );
+}
+
+#[test]
+fn a_duplicate_shoot_for_a_played_turn_gets_the_stored_result_again() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    let first = send(&mut hub, 1, shoot(0), 100);
+    let original = to(&first, 1)
+        .into_iter()
+        .find(|m| matches!(m, ServerMsg::ShotResult { .. }))
+        .unwrap();
+
+    // The client lost the reply and sends the same shot again.
+    let again = send(&mut hub, 1, shoot(0), 3_000);
+    assert_eq!(
+        to(&again, 1),
+        vec![original],
+        "a retry is answered from the record, so a flaky connection can never shoot twice"
+    );
+    assert!(
+        to(&again, 2).is_empty(),
+        "the opponent is not shown the shot a second time"
+    );
+}
+
+#[test]
+fn a_shot_the_rules_refuse_is_rejected_with_the_rules_reason_and_the_clock_runs_on() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    let weak = ClientMsg::Shoot {
+        turn: 0,
+        shot: ShotInput { power: 0, ..BREAK },
+    };
+    let out = send(&mut hub, 1, weak, 1_000);
+    assert_eq!(
+        to(&out, 1),
+        vec![ServerMsg::ShotRejected {
+            turn: 0,
+            reason: "bad_power".to_owned()
+        }],
+        "the reason is carrom-core's own code"
+    );
+    assert!(
+        has_turn(&out, 1).is_none(),
+        "a refused shot does not restart the clock"
+    );
+    let skipped = hub.tick(20_000);
+    assert!(
+        to(&skipped, 1)
+            .iter()
+            .any(|m| matches!(m, ServerMsg::TurnSkipped { .. })),
+        "the original 20 s still runs out on time"
+    );
+}
+
+#[test]
+fn a_shot_for_a_future_turn_is_rejected() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    let out = send(&mut hub, 1, shoot(5), 100);
+    assert_eq!(
+        to(&out, 1),
+        vec![ServerMsg::ShotRejected {
+            turn: 5,
+            reason: "not_yet".to_owned()
+        }]
+    );
+}
+
+#[test]
+fn the_next_turn_is_credited_the_shots_animation_time() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    let out = send(&mut hub, 1, shoot(0), 1_000);
+    let steps = to(&out, 2)
+        .into_iter()
+        .find_map(|m| match m {
+            ServerMsg::ShotResult { outcome, .. } => Some(u64::from(outcome.steps)),
+            _ => None,
+        })
+        .unwrap();
+    let (_, _, remaining) = has_turn(&out, 2).unwrap();
+    assert_eq!(
+        remaining,
+        20_000 + steps.min(10_000),
+        "watching the shot play out must not come out of the next player's 20 s"
+    );
+}
+
+#[test]
+fn a_turn_that_runs_out_is_skipped_and_broadcast() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    assert!(hub.tick(19_999).is_empty(), "not before the 20 s are up");
+    let out = hub.tick(20_000);
+    let mut expected = GameState::new(GameConfig::new(Mode::Freestyle, 2));
+    expected.skip_turn();
+    for n in 1..=2 {
+        assert!(
+            to(&out, n).contains(&ServerMsg::TurnSkipped {
+                turn: 0,
+                player: 0,
+                hash: state_hash(&expected),
+                state: expected.clone(),
+            }),
+            "player {n} is told turn 0 was skipped, with the state skip_turn left"
+        );
+    }
+    assert_eq!(
+        has_turn(&out, 1),
+        Some((1, 1, 20_000)),
+        "and the other player gets a fresh 20 s"
+    );
+}
+
+#[test]
+fn three_consecutive_timeouts_forfeit() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    // Nobody shoots. Seat 0 times out at 20, 60 and 100 s; seat 1 at 40 and 80.
+    for now in [20_000, 40_000, 60_000, 80_000] {
+        let out = hub.tick(now);
+        assert!(
+            game_over(&out, 1).is_none(),
+            "at {now} ms nobody has three in a row yet"
+        );
+    }
+    let out = hub.tick(100_000);
+    assert_eq!(
+        game_over(&out, 2),
+        Some((vec![1], EndReason::TimedOut)),
+        "seat 0's third consecutive timeout forfeits the game"
+    );
+}
+
+#[test]
+fn a_shot_resets_the_consecutive_timeout_count() {
+    let mut hub = CarromHub::default();
+    let match_id = Uuid::parse_str(&matched(&mut hub, Mode::Freestyle, 2, 0)).unwrap();
+    for now in [20_000, 40_000, 60_000, 80_000] {
+        hub.tick(now);
+    }
+    let timeouts = |hub: &CarromHub| -> Vec<u8> {
+        hub.matches[&match_id]
+            .seats
+            .iter()
+            .map(|s| s.consecutive_timeouts)
+            .collect()
+    };
+    assert_eq!(timeouts(&hub), vec![2, 2], "two timeouts each");
+    let played = send(&mut hub, 1, shoot(4), 80_001);
+    assert!(
+        to(&played, 1)
+            .iter()
+            .any(|m| matches!(m, ServerMsg::ShotResult { .. }))
+    );
+    assert_eq!(
+        timeouts(&hub),
+        vec![0, 2],
+        "a shot proves the player is there, so only consecutive timeouts count"
+    );
+}
+
+// ---- disconnects --------------------------------------------------------
+
+#[test]
+fn a_disconnected_player_is_announced_with_sixty_seconds_grace() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    let out = hub.disconnect(user(2), 2, 1_000);
+    assert_eq!(
+        to(&out, 1),
+        vec![ServerMsg::PlayerDisconnected {
+            player: 1,
+            grace_seconds: 60
+        }]
+    );
+}
+
+#[test]
+fn a_player_back_inside_the_grace_gets_state_resume_first_and_play_goes_on() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    hub.disconnect(user(2), 2, 1_000);
+    let back = hub.connect(user(2), 22, profile(2), 50_000);
+    let first = to(&back, 2).into_iter().next();
+    assert!(
+        matches!(first, Some(ServerMsg::StateResume { you: 1, .. })),
+        "state_resume comes before anything else, so the board can be drawn: {first:?}"
+    );
+    assert_eq!(
+        to(&back, 1),
+        vec![ServerMsg::PlayerReconnected { player: 1 }],
+        "the opponent stops waiting"
+    );
+    let out = hub.tick(61_001);
+    assert!(
+        game_over(&out, 1).is_none(),
+        "a player who came back inside the grace is not forfeited when it would have run out"
+    );
+}
+
+#[test]
+fn a_player_gone_past_the_grace_forfeits() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    // Seat 0 keeps shooting so the turn clock cannot end things first.
+    hub.disconnect(user(2), 2, 0);
+    assert!(
+        game_over(&hub.tick(59_999), 1).is_none(),
+        "59.999 s is inside the grace"
+    );
+    let out = hub.tick(60_000);
+    assert_eq!(
+        game_over(&out, 1),
+        Some((vec![0], EndReason::Abandoned)),
+        "sixty seconds away forfeits"
+    );
+}
+
+#[test]
+fn in_a_four_player_game_the_others_continue_while_two_remain() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 4, 0);
+    let out = send(&mut hub, 4, ClientMsg::Resign, 100);
+    assert!(game_over(&out, 1).is_none(), "three left: play on");
+    assert!(
+        to(&out, 1).contains(&ServerMsg::PlayerDisconnected {
+            player: 3,
+            grace_seconds: 0
+        }),
+        "the others learn seat 3 has gone for good"
+    );
+    let out = send(&mut hub, 3, ClientMsg::Resign, 200);
+    assert!(game_over(&out, 1).is_none(), "two left: still a game");
+    let out = send(&mut hub, 2, ClientMsg::Resign, 300);
+    assert_eq!(
+        game_over(&out, 1),
+        Some((vec![0], EndReason::Resigned)),
+        "one left: the last player standing wins"
+    );
+}
+
+#[test]
+fn a_forfeited_seat_is_skipped_when_its_turn_comes() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 4, 0);
+    send(&mut hub, 2, ClientMsg::Resign, 10);
+    // Seat 0 lets its turn run out; seat 1 is next in line but has resigned.
+    let out = hub.tick(20_000);
+    assert!(
+        to(&out, 3).iter().any(|m| matches!(
+            m,
+            ServerMsg::TurnSkipped {
+                player: 1,
+                turn: 1,
+                ..
+            }
+        )),
+        "seat 1's turn is skipped and broadcast, so every client's state stays in step"
+    );
+    assert_eq!(
+        has_turn(&out, 3),
+        Some((2, 2, 20_000)),
+        "play passes straight to seat 2, with a full clock"
+    );
+}
+
+#[test]
+fn a_four_player_classic_game_ends_when_one_team_is_left() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Classic, 4, 0);
+    // Seats 1 and 3 are black. With both gone, white has nobody to play.
+    let out = send(&mut hub, 2, ClientMsg::Resign, 10);
+    assert!(game_over(&out, 1).is_none(), "black still has seat 3");
+    let out = send(&mut hub, 4, ClientMsg::Resign, 20);
+    assert_eq!(
+        game_over(&out, 1),
+        Some((vec![0, 2], EndReason::Resigned)),
+        "partners share the win when the other team has left"
+    );
+}
+
+#[test]
+fn resigning_a_two_player_game_hands_it_to_the_opponent() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    let out = send(&mut hub, 1, ClientMsg::Resign, 10);
+    for n in 1..=2 {
+        assert_eq!(
+            game_over(&out, n),
+            Some((vec![1], EndReason::Resigned)),
+            "player {n} hears the result, the resigner included"
+        );
+    }
+    assert!(
+        !hub.is_playing(user(1)) && !hub.is_playing(user(2)),
+        "both are free to play again"
+    );
+}
+
+#[test]
+fn a_finished_match_is_recorded_once_with_its_winners() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    send(&mut hub, 2, ClientMsg::Resign, 10);
+    let finished = hub.take_finished();
+    assert_eq!(finished.len(), 1);
+    assert_eq!(
+        finished[0].winners,
+        vec![user(1)],
+        "winners are accounts, for paying out"
+    );
+    assert_eq!(finished[0].players, vec![user(1), user(2)]);
+    assert_eq!(finished[0].reason, EndReason::Resigned);
+    assert!(
+        hub.take_finished().is_empty(),
+        "drained: a match is paid exactly once"
+    );
+}
+
+// ---- relays -------------------------------------------------------------
+
+fn aim(turn: u32) -> ClientMsg {
+    ClientMsg::Aim {
+        turn,
+        place: 0,
+        dir_x: 0,
+        dir_y: 1000,
+        power: 500,
+    }
+}
+
+#[test]
+fn aim_is_relayed_to_the_others_at_most_ten_a_second() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    let relayed: usize = (0..15)
+        .map(|i| to(&send(&mut hub, 1, aim(0), 100 + i), 2).len())
+        .sum();
+    assert_eq!(
+        relayed, 10,
+        "a client flooding aim frames gets ten a second through"
+    );
+    assert_eq!(
+        to(&send(&mut hub, 1, aim(0), 1_100), 2),
+        vec![ServerMsg::OpponentAim {
+            player: 0,
+            place: 0,
+            dir_x: 0,
+            dir_y: 1000,
+            power: 500
+        }],
+        "the next second has a fresh allowance"
+    );
+}
+
+#[test]
+fn aim_from_a_player_not_on_turn_is_dropped() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    assert!(
+        send(&mut hub, 2, aim(0), 100).is_empty(),
+        "only the shooter's aim is worth showing"
+    );
+    assert!(
+        send(&mut hub, 1, aim(7), 100).is_empty(),
+        "a stale turn's aim is dropped"
+    );
+}
+
+#[test]
+fn an_emote_is_relayed_to_the_others() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    let out = send(&mut hub, 2, ClientMsg::Emote { id: 7 }, 100);
+    assert_eq!(to(&out, 1), vec![ServerMsg::Emote { player: 1, id: 7 }]);
+    assert!(to(&out, 2).is_empty(), "not echoed to the sender");
+}
+
+// ---- connections --------------------------------------------------------
+
+#[test]
+fn a_second_connection_closes_the_first_with_4005() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    let out = hub.connect(user(1), 99, profile(1), 10);
+    assert!(
+        out.contains(&Out::Close {
+            conn: 1,
+            code: close_code::REPLACED,
+            reason: "replaced"
+        }),
+        "one account, one socket: the old one is told why it was closed"
+    );
+    assert_eq!(
+        hub.conn_of(user(1)),
+        Some(99),
+        "the new connection is the player now"
+    );
+}
+
+#[test]
+fn a_replaced_connection_closing_does_not_disconnect_the_player() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    hub.connect(user(2), 22, profile(2), 100);
+    // The old socket's teardown arrives after the new one connected.
+    let out = hub.disconnect(user(2), 2, 200);
+    assert!(
+        out.is_empty(),
+        "the stale close must not announce a disconnect: {out:?}"
+    );
+    assert_eq!(
+        hub.conn_of(user(2)),
+        Some(22),
+        "and must not unregister the new socket"
+    );
+    assert!(
+        game_over(&hub.tick(60_000), 1).is_none(),
+        "nor start a grace that forfeits a player who never left"
+    );
+}
+
+#[test]
+fn messages_from_a_replaced_connection_are_ignored() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    hub.connect(user(1), 11, profile(1), 100);
+    assert!(
+        hub.handle(user(1), 1, shoot(0), 150).is_empty(),
+        "the old socket no longer speaks for the player"
+    );
+}
+
+#[test]
+fn state_request_resends_the_game_state() {
+    let mut hub = CarromHub::default();
+    let match_id = matched(&mut hub, Mode::Freestyle, 2, 0);
+    let out = send(&mut hub, 1, ClientMsg::StateRequest, 10);
+    assert!(
+        matches!(to(&out, 1).as_slice(), [ServerMsg::StateResume { match_id: m, you: 0, .. }] if *m == match_id),
+        "{out:?}"
+    );
+}
+
+// ---- rooms --------------------------------------------------------------
+
+const ROOM: Uuid = Uuid::from_u128(0xA11CE);
+
+fn room(members: &[u128], seats: u8) -> RoomSnapshot {
+    RoomSnapshot {
+        id: ROOM,
+        code: "K7PQ2".to_owned(),
+        host: user(1),
+        seats,
+        mode: Mode::Freestyle,
+        members: members.iter().map(|&n| user(n)).collect(),
+    }
+}
+
+fn start(hub: &mut CarromHub, n: u128, now: u64) -> Vec<Out> {
+    send(
+        hub,
+        n,
+        ClientMsg::RoomStart {
+            room_id: ROOM.to_string(),
+        },
+        now,
+    )
+}
+
+#[test]
+fn a_room_update_shows_every_seat_and_who_is_present() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    let out = hub.sync_room(room(&[1, 2], 4), vec![(user(2), profile(2))]);
+    let Some(ServerMsg::RoomUpdate {
+        code, host, seats, ..
+    }) = to(&out, 1).into_iter().next()
+    else {
+        panic!("the host sees the lobby: {out:?}");
+    };
+    assert_eq!(code, "K7PQ2");
+    assert_eq!(host, 0, "the host sits in seat 0");
+    assert_eq!(seats.len(), 4, "a four-seat room shows four seats");
+    assert!(seats[0].ready, "the host is online");
+    assert_eq!(
+        seats[1].player.as_ref().map(|p| p.name.as_str()),
+        Some("Player 2")
+    );
+    assert!(!seats[1].ready, "player 2 has a seat but no socket");
+    assert!(
+        seats[2].player.is_none() && seats[3].player.is_none(),
+        "two seats are free"
+    );
+}
+
+#[test]
+fn only_the_host_can_start_a_room() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    online(&mut hub, 2, 0);
+    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    let out = start(&mut hub, 2, 10);
+    assert!(
+        matches!(to(&out, 2).as_slice(), [ServerMsg::Error { code, .. }] if code == "not_host"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_room_starts_only_with_every_seat_filled() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    online(&mut hub, 2, 0);
+    hub.sync_room(room(&[1, 2], 4), Vec::new());
+    let out = start(&mut hub, 1, 10);
+    assert!(
+        matches!(to(&out, 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "room_not_full"),
+        "two of four seats is not a game carrom-core can deal: {out:?}"
+    );
+}
+
+#[test]
+fn the_first_room_start_asks_for_a_room_card_before_dealing() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    online(&mut hub, 2, 0);
+    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    let out = start(&mut hub, 1, 10);
+    assert_eq!(
+        out,
+        vec![Out::Effect(Effect::ChargeRoomCard {
+            room_id: ROOM,
+            host: user(1)
+        })],
+        "nothing is dealt until the card is paid for"
+    );
+    assert!(!hub.is_playing(user(1)));
+
+    let dealt = hub.room_charged(ROOM, ChargeResult::Charged, 20);
+    for n in 1..=2 {
+        let code = to(&dealt, n).into_iter().find_map(|m| match m {
+            ServerMsg::MatchFound { room_code, .. } => Some(room_code),
+            _ => None,
+        });
+        assert_eq!(
+            code,
+            Some(Some("K7PQ2".to_owned())),
+            "player {n} is dealt in, with the room's code"
+        );
+    }
+    assert!(hub.room_in_play(ROOM));
+}
+
+#[test]
+fn a_host_with_no_room_cards_is_told_and_nothing_starts() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    online(&mut hub, 2, 0);
+    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    start(&mut hub, 1, 10);
+    let out = hub.room_charged(ROOM, ChargeResult::NoCards, 20);
+    assert!(
+        matches!(to(&out, 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "no_room_cards"),
+        "{out:?}"
+    );
+    assert!(
+        !hub.is_playing(user(1)) && !hub.is_playing(user(2)),
+        "no game without a card"
+    );
+    assert!(
+        matches!(start(&mut hub, 1, 30).as_slice(), [Out::Effect(_)]),
+        "a failed start can be retried once the host has a card"
+    );
+}
+
+#[test]
+fn a_rematch_in_the_same_room_is_not_charged_again() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    online(&mut hub, 2, 0);
+    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    start(&mut hub, 1, 10);
+    hub.room_charged(ROOM, ChargeResult::Charged, 20);
+    send(&mut hub, 2, ClientMsg::Resign, 30);
+    assert!(
+        !hub.room_in_play(ROOM),
+        "the room is back in its lobby after the game"
+    );
+
+    let again = start(&mut hub, 1, 40);
+    assert!(
+        !again.iter().any(|o| matches!(o, Out::Effect(_))),
+        "the card pays for the room, not for each game in it"
+    );
+    assert!(
+        to(&again, 2)
+            .iter()
+            .any(|m| matches!(m, ServerMsg::MatchFound { .. })),
+        "the rematch is dealt straight away"
+    );
+}
+
+#[test]
+fn a_closed_room_tells_its_members() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    online(&mut hub, 2, 0);
+    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    let out = hub.close_room(ROOM);
+    assert!(
+        matches!(to(&out, 2).as_slice(), [ServerMsg::Error { code, .. }] if code == "room_closed"),
+        "a guest waiting in the lobby must learn it is gone: {out:?}"
+    );
+    assert!(
+        matches!(to(&start(&mut hub, 1, 10), 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "no_such_room")
+    );
+}
