@@ -387,3 +387,22 @@ async fn a_token_for_another_app_cannot_open_the_carrom_socket() {
     );
     server.stop().await;
 }
+
+#[tokio::test]
+async fn an_outdated_build_is_told_to_update_by_close_code_not_a_failed_handshake() {
+    let server = Server::start().await;
+    let token = server.guest("Old build").await;
+    let (ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{}/carrom/v1/ws?token={token}&platform=android&build=0",
+        server.base
+    ))
+    .await
+    .expect("the upgrade must succeed so the client can read the close code");
+    let mut socket = Socket(ws);
+    assert_eq!(
+        socket.close_code().await,
+        Some(close_code::UPDATE_REQUIRED),
+        "a build below the floor gets 4001, which the client turns into an update prompt"
+    );
+    server.stop().await;
+}

@@ -82,7 +82,7 @@ async fn version_gate(State(state): State<CarromState>, request: Request, next: 
     // Everything read from the request is owned before the first await: the
     // body is not Sync, so a borrow of the request held across one would make
     // this future unusable as middleware.
-    let (platform, build, exempt) = {
+    let (platform, build, exempt, socket) = {
         let query = Query::<ClientBuild>::try_from_uri(request.uri())
             .map(|q| q.0)
             .unwrap_or_default();
@@ -101,8 +101,15 @@ async fn version_gate(State(state): State<CarromState>, request: Request, next: 
         let exempt = ["/app-config", "/health", "/ads/ssv"]
             .iter()
             .any(|p| path.ends_with(p));
-        (platform, build, exempt)
+        (platform, build, exempt, path.ends_with("/ws"))
     };
+    // The socket gates itself: it must upgrade and then close with 4001, which
+    // a client can act on. A plain 426 here reaches a WebSocket client as a
+    // failed handshake — indistinguishable from a network error — so an old
+    // build would retry forever instead of asking the player to update.
+    if socket {
+        return next.run(request).await;
+    }
 
     if let (Some(platform), Some(build)) = (platform.as_deref().and_then(Platform::parse), build) {
         match state.config.current().await.gate(platform, build) {
