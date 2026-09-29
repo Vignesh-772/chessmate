@@ -10,10 +10,10 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::auth::jwt::{ACCESS_TOKEN_TTL, AgeBracket, Jwt, RefreshToken};
+use crate::auth::jwt::{ACCESS_TOKEN_TTL, Jwt};
 use crate::auth::verifier::{DeviceVerifier, OidcVerifier, VerifiedIdentity, VerifyError};
 use crate::config::{self, AppConfig, Gate, Platform};
-use crate::store::{self, RefreshOutcome, StoreError};
+use crate::store::{self, StoreError};
 
 /// The identity providers this deployment is configured for.
 ///
@@ -124,6 +124,7 @@ fn chess_routes() -> Router<AppState> {
 
 // ---- errors -------------------------------------------------------------
 
+#[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
     code: &'static str,
@@ -342,64 +343,28 @@ impl From<store::User> for UserView {
     }
 }
 
+/// The account machinery, pointed at chess's database, signer and verifiers.
+fn accounts(state: &AppState) -> crate::accounts::Accounts<'_> {
+    crate::accounts::Accounts {
+        db: &state.db,
+        jwt: &state.jwt,
+        verifiers: &state.verifiers,
+    }
+}
+
 async fn exchange(
     State(state): State<AppState>,
     Json(request): Json<ExchangeRequest>,
 ) -> Result<Json<Session>, ApiError> {
-    let identity = state
-        .verifiers
-        .verify(&request.provider, &request.token)
-        .map_err(|e| match e {
-            VerifyError::UnknownProvider(p) => ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "unknown_provider",
-                format!("no verifier for `{p}`"),
-            ),
-            other => ApiError::new(StatusCode::UNAUTHORIZED, "bad_identity", other.to_string()),
-        })?;
-
-    let existing =
-        store::user_for_identity(&state.db, &identity.provider, &identity.subject).await?;
-
-    let user = match existing {
-        Some(user) => user,
-        None => {
-            // First sight of this identity: the age gate must be answered now.
-            // Defaulting it would be choosing on a child's behalf.
-            let bracket = request
-                .age_bracket
-                .as_deref()
-                .and_then(AgeBracket::parse)
-                .ok_or_else(|| {
-                    ApiError::new(
-                        StatusCode::BAD_REQUEST,
-                        "age_bracket_required",
-                        "a new account must state its age bracket",
-                    )
-                })?;
-
-            // A generated name rather than "Player". A leaderboard and a game
-            // history full of identical names is unreadable, and it makes the
-            // account read as a placeholder rather than as yours.
-            let name = request
-                .display_name
-                .clone()
-                .filter(|n| !n.trim().is_empty())
-                .or_else(|| identity.display_name.clone())
-                .unwrap_or_else(|| store::generated_display_name(&mut rand::rng()));
-
-            store::create_user_with_identity(
-                &state.db,
-                &name,
-                bracket,
-                &identity.provider,
-                &identity.subject,
-            )
-            .await?
-        }
-    };
-
-    issue_session(&state, user).await
+    let signed_in = accounts(&state)
+        .exchange(crate::accounts::Credentials {
+            provider: &request.provider,
+            token: &request.token,
+            age_bracket: request.age_bracket.as_deref(),
+            display_name: request.display_name.as_deref(),
+        })
+        .await?;
+    session(&state, signed_in).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -411,65 +376,24 @@ async fn refresh(
     State(state): State<AppState>,
     Json(request): Json<RefreshRequest>,
 ) -> Result<Json<Session>, ApiError> {
-    let now = Utc::now();
-    match store::rotate_refresh(&state.db, &request.refresh_token, now).await? {
-        RefreshOutcome::Rejected => Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "invalid_refresh_token",
-            "sign in again",
-        )),
-        RefreshOutcome::Reused { user_id } => {
-            tracing::warn!(%user_id, "refresh token reuse: revoked the whole chain");
-            Err(ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                "refresh_token_reused",
-                "this session was ended for safety; sign in again",
-            ))
-        }
-        RefreshOutcome::Rotated { user_id, token } => {
-            let user = store::user(&state.db, user_id).await?.ok_or_else(|| {
-                ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "sign in again")
-            })?;
-            let access = state
-                .jwt
-                .issue_access(user.id, user.age_bracket, user.is_guest, now)
-                .map_err(|e| {
-                    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string())
-                })?;
-            let view = view_of(&state, user).await?;
-            Ok(Json(Session {
-                access_token: access,
-                refresh_token: token,
-                expires_in: ACCESS_TOKEN_TTL.num_seconds(),
-                user: view,
-            }))
-        }
-    }
+    let signed_in = accounts(&state).refresh(&request.refresh_token).await?;
+    session(&state, signed_in).await
 }
 
 async fn issue_session(state: &AppState, user: store::User) -> Result<Json<Session>, ApiError> {
-    // Signing in is how a deleted account comes back. Here rather than in each
-    // sign-in handler because this is the one place all of them meet, and a
-    // way back that only works down some of the routes is worse than none.
-    //
-    // Safe against a stale token: refresh tokens were destroyed by the
-    // deletion, so reaching this line means the account was proved again.
-    if store::cancel_deletion(&state.db, user.id).await? {
-        tracing::info!(user = %user.id, "account restored inside the grace period");
-    }
+    let signed_in = accounts(state).issue(user, false).await?;
+    session(state, signed_in).await
+}
 
-    let now = Utc::now();
-    let access = state
-        .jwt
-        .issue_access(user.id, user.age_bracket, user.is_guest, now)
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()))?;
-    let refresh = RefreshToken::generate(now);
-    store::store_refresh(&state.db, user.id, &refresh).await?;
-    let view = view_of(state, user).await?;
-
+/// Chess's JSON shape for a session.
+async fn session(
+    state: &AppState,
+    signed_in: crate::accounts::SignedIn,
+) -> Result<Json<Session>, ApiError> {
+    let view = view_of(state, signed_in.user).await?;
     Ok(Json(Session {
-        access_token: access,
-        refresh_token: refresh.secret,
+        access_token: signed_in.access_token,
+        refresh_token: signed_in.refresh_token,
         expires_in: ACCESS_TOKEN_TTL.num_seconds(),
         user: view,
     }))
@@ -1654,30 +1578,9 @@ async fn link_account(
     Json(body): Json<LinkAccount>,
 ) -> Result<Json<UserView>, ApiError> {
     let me = caller(&state, &headers)?;
-
-    let identity = state
-        .verifiers
-        .verify(&body.provider, &body.token)
-        .map_err(|e| match e {
-            // The provider is real but this deployment has no credentials for
-            // it. Say that, rather than implying the token was bad.
-            VerifyError::UnknownProvider(name) => ApiError::new(
-                StatusCode::NOT_IMPLEMENTED,
-                "provider_not_configured",
-                format!("{name} sign-in is not set up on this server yet"),
-            ),
-            other => ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                "bad_identity_token",
-                other.to_string(),
-            ),
-        })?;
-
-    store::link_identity(&state.db, me, &identity.provider, &identity.subject).await?;
-
-    let user = store::user(&state.db, me).await?.ok_or_else(|| {
-        ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "unknown account")
-    })?;
+    let user = accounts(&state)
+        .link(me, &body.provider, &body.token)
+        .await?;
     Ok(Json(view_of(&state, user).await?))
 }
 
