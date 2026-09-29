@@ -36,6 +36,9 @@ and `ws://localhost:8080/carrom/v1/ws`. From an Android emulator use
 | `JWT_SECRET_CARROM` | development secret, with a warning | Signs carrom sessions. Must differ from `JWT_SECRET` in production. |
 | `CARROM_GOOGLE_CLIENT_IDS` | unset, which disables Google sign-in | Comma-separated. List both the web and iOS client ids (see CLAUDE.md). |
 | `ADMIN_TOKEN` | unset, which makes config read-only | Shared with chess. Enables `PUT /carrom/v1/app-config`. |
+| `STORE_MODE` | `fake` | `fake` accepts only purchase tokens starting `test-`. `play` asks Google Play. |
+| `PLAY_PACKAGE_NAME`, `PLAY_SERVICE_ACCOUNT_JSON` | unset | Needed for `STORE_MODE=play`. An unusable value falls back to `fake`, never to "accept everything". |
+| `ADS_SSV_MODE` | verify | `insecure-dev` skips AdMob's signature check. Use it for local runs only. |
 
 ## Endpoints
 
@@ -53,6 +56,9 @@ from `/auth/exchange`, whose `aud` is `carrom`. A chess token gets
 | `POST /shop/buy`, `POST /shop/equip` | Buy needs an `idempotency_key`. Errors are `402 insufficient_funds` and `409 already_owned`. |
 | `POST /daily/claim` | Once per UTC day, otherwise `409 already_claimed`. |
 | `POST /rooms`, `POST /rooms/join`, `DELETE /rooms/{id}` | Creating a room needs 1 room card. The card is charged at the first `room_start`. |
+| `POST /store/play/verify` | Grants once per `(store, order_id)`, then consumes. A replay returns the first grant, and another account's order gets `409 order_owned_by_other`. |
+| `POST /ads/ticket` | Gives the `custom_data` for AdMob SSV. Answers `429 ad_cap_reached` at `ad_daily_cap`, which counts credits plus outstanding tickets. |
+| `GET /ads/ssv` | AdMob's callback. Credited once per transaction and once per ticket. A bad signature gets 403, anything verified gets 200. |
 | `GET /ws?token=…&platform=…&build=…` | The realtime socket. See below. |
 
 Every request may carry `platform`/`build`, as query parameters or as
@@ -122,3 +128,35 @@ cargo test -p server --lib carrom           # hub rules, config, catalog (unit, 
 cargo test -p server --test carrom_db_test  # database creation, shared platform columns, ledger rules
 cargo test -p server --test carrom_ws_test  # real sockets: queue → shot → resign → paid; room card; 4005
 ```
+
+To try a purchase and an ad reward locally (with `ADS_SSV_MODE=insecure-dev`):
+
+```sh
+T=<access_token>
+curl -s -XPOST localhost:8080/carrom/v1/store/play/verify -H "Authorization: Bearer $T" \
+  -H 'content-type: application/json' \
+  -d '{"product_id":"coins_1000","purchase_token":"test-1","order_id":"GPA.local-1"}'
+TICKET=$(curl -s -XPOST localhost:8080/carrom/v1/ads/ticket -H "Authorization: Bearer $T" \
+  -H 'content-type: application/json' -d '{"reward":"coins"}' | jq -r .ticket)
+curl -s "localhost:8080/carrom/v1/ads/ssv?custom_data=$TICKET&transaction_id=local-1&ad_unit=dev"
+```
+
+## Known gaps
+
+- **`STORE_MODE=play` has never talked to Google.** It follows the Android
+  Publisher API (`purchases.products.get`, then `:consume`) with the shared
+  service-account flow, but it is untested without the app's service account
+  and a real purchase. Play RTDN (refunds and voided purchases) is not handled.
+- **AdMob verification is tested against keys generated in the test.** The
+  real key file is only fetched at runtime. Check the first real callback in
+  the logs.
+- **No idle-timeout test.** The 45 s idle close is implemented, but a test
+  would take 45 s.
+- **The hub is in memory.** A restart drops running matches and lobbies. Rooms
+  survive in the database and re-sync when someone next joins.
+- **Rooms must be full to start.** A 4-seat room with 2 players cannot start a
+  2-player game (carrom-core plays 2 or 4). A 3-player game does not exist.
+- **The catalog is compiled in** (`carrom/catalog.rs`) and is not yet in the
+  config document.
+- **Build.** The workspace needs `../carrom-guys/core-rs` on disk. CI and the
+  Dockerfile do not have it yet (ADR 0011).
