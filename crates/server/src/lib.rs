@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod carrom;
 pub mod config;
 pub mod config_source;
 pub mod game;
