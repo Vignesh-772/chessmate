@@ -1,0 +1,291 @@
+//! Carrom's REST surface, in process, on a fresh database per test.
+//!
+//!     docker compose -f infra/docker-compose.yml up -d postgres
+
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, header};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use server::carrom::{CarromState, db};
+use sqlx::{Connection, Executor, PgConnection, PgPool};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const ADMIN_URL: &str = "postgres://chessmate:chessmate@localhost:5432/chessmate";
+
+struct Api {
+    app: axum::Router,
+    pool: PgPool,
+    name: String,
+}
+
+impl Api {
+    async fn start() -> Self {
+        let name = format!("carrom_api_{}", Uuid::new_v4().simple());
+        let url = ADMIN_URL.rsplit_once('/').unwrap().0.to_owned() + "/" + &name;
+        db::ensure_database(&url).await.expect("create database");
+        let pool = PgPool::connect(&url).await.expect("connect");
+        db::migrate(&pool).await.expect("migrate");
+        let state = CarromState::new(pool.clone(), b"carrom-api-test", Duration::ZERO);
+        let app = axum::Router::new().nest("/carrom/v1", server::carrom::api::router(state));
+        Self { app, pool, name }
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(format!("/carrom/v1{path}"));
+        if let Some(token) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let body = match body {
+            Some(json) => {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+                Body::from(json.to_string())
+            }
+            None => Body::empty(),
+        };
+        let response = self
+            .app
+            .clone()
+            .oneshot(builder.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn guest(&self) -> String {
+        let device = format!("carrom-api-{}", Uuid::new_v4().simple());
+        let (status, body) = self
+            .call(
+                "POST",
+                "/auth/exchange",
+                None,
+                Some(json!({"provider": "device", "token": device, "age_bracket": "adult"})),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        body["access_token"].as_str().unwrap().to_owned()
+    }
+
+    async fn stop(self) {
+        self.pool.close().await;
+        let drop: &'static str = Box::leak(
+            format!(r#"drop database if exists "{}" with (force)"#, self.name).into_boxed_str(),
+        );
+        if let Ok(mut admin) = PgConnection::connect(ADMIN_URL).await {
+            let _ = admin.execute(drop).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_new_carrom_account_answers_the_age_gate_and_starts_with_its_kit() {
+    let api = Api::start().await;
+    let first = json!({"provider": "device", "token": "carrom-api-age-gate-device"});
+    let (status, body) = api.call("POST", "/auth/exchange", None, Some(first)).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("age_bracket_required")),
+        "no default age: {body}"
+    );
+
+    let token = api.guest().await;
+    let (status, me) = api.call("GET", "/me", Some(&token), None).await;
+    assert_eq!(status, 200, "{me}");
+    assert_eq!(me["user"]["guest"], true, "api.md's user shape: {me}");
+    assert!(me["user"]["name"].is_string() && me["user"]["public_id"].is_string());
+    assert_eq!(me["wallet"], json!({"coins": 0, "room_cards": 0}));
+    assert_eq!(
+        me["equipped"],
+        json!({"striker": "striker.classic", "board": "board.classic", "coins": "coins.classic"}),
+        "a new account has something in every slot"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_chess_token_at_a_carrom_route_is_wrong_app() {
+    let api = Api::start().await;
+    let chess = server::auth::jwt::Jwt::new(b"any-chess-secret")
+        .issue_access(
+            Uuid::new_v4(),
+            server::auth::jwt::AgeBracket::Adult,
+            false,
+            chrono::Utc::now(),
+        )
+        .unwrap();
+    let (status, body) = api.call("GET", "/wallet", Some(&chess), None).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (401, Some("wrong_app")),
+        "{body}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn the_daily_bonus_pays_once_a_day() {
+    let api = Api::start().await;
+    let token = api.guest().await;
+    let (status, body) = api.call("POST", "/daily/claim", Some(&token), None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["wallet"],
+        json!({"coins": 100, "room_cards": 1}),
+        "api.md's daily amounts"
+    );
+    assert!(body["next_claim_at"].is_string());
+    let (status, body) = api.call("POST", "/daily/claim", Some(&token), None).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("already_claimed"))
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn buying_needs_the_coins_and_a_replayed_key_charges_once() {
+    let api = Api::start().await;
+    let token = api.guest().await;
+    api.call("POST", "/daily/claim", Some(&token), None).await;
+
+    let dear = json!({"item_id": "striker.ember", "idempotency_key": "k1"});
+    let (status, body) = api
+        .call("POST", "/shop/buy", Some(&token), Some(dear))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (402, Some("insufficient_funds")),
+        "100 coins cannot buy 500"
+    );
+
+    let card = json!({"room_cards": 1, "idempotency_key": "k2"});
+    let (status, body) = api
+        .call("POST", "/shop/buy", Some(&token), Some(card.clone()))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["wallet"], json!({"coins": 0, "room_cards": 2}));
+    let (status, body) = api
+        .call("POST", "/shop/buy", Some(&token), Some(card))
+        .await;
+    assert_eq!(status, 200, "a replay answers rather than failing: {body}");
+    assert_eq!(
+        body["wallet"],
+        json!({"coins": 0, "room_cards": 2}),
+        "and charges nothing the second time"
+    );
+
+    let owned = json!({"item_id": "striker.classic", "idempotency_key": "k3"});
+    let (status, body) = api
+        .call("POST", "/shop/buy", Some(&token), Some(owned))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("already_owned"))
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn equipping_needs_ownership_and_the_right_slot() {
+    let api = Api::start().await;
+    let token = api.guest().await;
+    let (status, body) = api
+        .call(
+            "POST",
+            "/shop/equip",
+            Some(&token),
+            Some(json!({"slot": "striker", "item_id": "striker.royal"})),
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("not_owned")),
+        "{body}"
+    );
+    let (status, _) = api
+        .call(
+            "POST",
+            "/shop/equip",
+            Some(&token),
+            Some(json!({"slot": "striker", "item_id": "board.teak"})),
+        )
+        .await;
+    assert_eq!(status, 400, "a board does not go in the striker slot");
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_room_needs_a_card_to_create_and_has_only_its_seats() {
+    let api = Api::start().await;
+    let (host, guest, third) = (api.guest().await, api.guest().await, api.guest().await);
+    let two = json!({"seats": 2, "mode": "freestyle"});
+    let (status, body) = api
+        .call("POST", "/rooms", Some(&host), Some(two.clone()))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (402, Some("no_room_cards")),
+        "{body}"
+    );
+
+    api.call("POST", "/daily/claim", Some(&host), None).await;
+    let (status, room) = api.call("POST", "/rooms", Some(&host), Some(two)).await;
+    assert_eq!(status, 200, "{room}");
+    let (status, _) = api
+        .call(
+            "POST",
+            "/rooms/join",
+            Some(&guest),
+            Some(json!({"code": "ZZZZZ"})),
+        )
+        .await;
+    assert_eq!(status, 404, "an unknown code");
+    let code = json!({"code": room["code"]});
+    let (status, _) = api
+        .call("POST", "/rooms/join", Some(&guest), Some(code.clone()))
+        .await;
+    assert_eq!(status, 200);
+    let (status, body) = api
+        .call("POST", "/rooms/join", Some(&third), Some(code))
+        .await;
+    assert_eq!((status, body["error"].as_str()), (409, Some("room_full")));
+    let wallet = api.call("GET", "/wallet", Some(&host), None).await.1;
+    assert_eq!(
+        wallet["room_cards"], 1,
+        "creating a room does not spend the card; starting it does"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_build_below_the_floor_is_refused() {
+    let api = Api::start().await;
+    let (status, body) = api
+        .call("GET", "/catalog?platform=android&build=0", None, None)
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (426, Some("update_required")),
+        "{body}"
+    );
+    let (status, _) = api
+        .call("GET", "/catalog?platform=android&build=1", None, None)
+        .await;
+    assert_eq!(status, 200, "at the floor is allowed");
+    api.stop().await;
+}
