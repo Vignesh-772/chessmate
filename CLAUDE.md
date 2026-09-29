@@ -167,6 +167,36 @@ make something feel faster — render optimistically and reconcile instead.
   this device chose, and `HistoryEntry.fromLocal` mirrors the server's history
   query exactly so a game does not change how it reads on the day it syncs.
 
+- **This server serves two apps** (ADR 0011). Chess answers at `/v1` and
+  `/chess/v1`, which are one route table nested twice, and carrom answers at
+  `/carrom/v1`. Every session token carries `aud`, and each app signs with its
+  own secret. A chess token with no `aud` is pre-platform and still means
+  chess. Never share a table between the two databases. The platform tables
+  in `migrations_carrom/0001` must match chess's column for column, and
+  `carrom_db_test` fails until a chess change to them is copied across.
+- **`jsonwebtoken` rejects any token with an `aud` unless the audience is
+  configured.** `Jwt::verify_access` turns that check off and compares `aud`
+  itself. Otherwise the pre-platform, audience-less chess tokens and the new
+  ones cannot both be accepted.
+- **sqlx 0.9 refuses SQL built at runtime.** `query(&format!(..))` does not
+  compile. Build `'static` SQL with `concat!` (see `carrom/store.rs`'s
+  `room_columns!`), or wrap a vetted string in `sqlx::AssertSqlSafe`.
+- **Carrom money moves only by ledger insert.** A trigger applies each entry
+  to `wallets`, and the wallet's CHECKs refuse overdrafts, so never `update
+  wallets` directly. Every entry needs a unique `idempotency_key`. A
+  client-chosen key must be prefixed with the user id first.
+- **The carrom hub is pure and keyed by connection id.** It never reads a
+  clock or awaits. Anything that needs the database leaves it as
+  `Out::Effect` and comes back as an event. Chess's gateway keys sockets by
+  user id, which is the reconnect race that carrom's avoids.
+- **Axum middleware must not hold a borrow of the request across an
+  `.await`.** `Body` is not `Sync`, and the resulting "FromFn is not a
+  Service" error does not say that. Copy what you need out of the request
+  first.
+- **`carrom-core` is a path dependency on `../carrom-guys/core-rs`.** Its
+  `wire.rs` is mirrored by the Unity client, so change it there, never by
+  redefining its types here.
+
 ## Working in this repo
 
 Several people work on this codebase at once, often in the same checkout.
