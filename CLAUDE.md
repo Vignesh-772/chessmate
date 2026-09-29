@@ -187,8 +187,9 @@ make something feel faster — render optimistically and reconcile instead.
   client-chosen key must be prefixed with the user id first.
 - **The carrom hub is pure and keyed by connection id.** It never reads a
   clock or awaits. Anything that needs the database leaves it as
-  `Out::Effect` and comes back as an event. Chess's gateway keys sockets by
-  user id, which is the reconnect race that carrom's avoids.
+  `Out::Effect` and comes back as an event. Both gateways tag each socket
+  with its own id. A late teardown of a replaced socket must never
+  unregister its successor (`chess_reconnect_test` guards chess's).
 - **Axum middleware must not hold a borrow of the request across an
   `.await`.** `Body` is not `Sync`, and the resulting "FromFn is not a
   Service" error does not say that. Copy what you need out of the request
