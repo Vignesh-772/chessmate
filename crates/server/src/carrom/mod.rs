@@ -13,6 +13,7 @@ use crate::auth::jwt::Jwt;
 use crate::auth::verifier::DeviceVerifier;
 use crate::platform::AppId;
 
+pub mod ads;
 pub mod api;
 pub mod catalog;
 pub mod config;

@@ -1993,6 +1993,7 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "jsonwebtoken",
+ "p256",
  "protocol",
  "rand 0.9.5",
  "redis",
