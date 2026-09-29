@@ -34,6 +34,8 @@ pub fn router(state: CarromState) -> Router {
         .route("/shop/equip", post(super::shop::equip))
         .route("/daily/claim", post(super::shop::daily_claim))
         .route("/store/play/verify", post(super::purchases::play_verify))
+        .route("/ads/ticket", post(super::ad_rewards::ticket))
+        .route("/ads/ssv", get(super::ad_rewards::ssv))
         .route("/rooms", post(super::rooms::create))
         .route("/rooms/join", post(super::rooms::join))
         .route("/rooms/{id}", delete(super::rooms::leave))

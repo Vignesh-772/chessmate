@@ -343,3 +343,99 @@ async fn a_store_order_is_granted_exactly_once_and_only_to_its_buyer() {
     );
     api.stop().await;
 }
+
+/// As `Api::start`, with AdMob's signature check off, as `ADS_SSV_MODE=insecure-dev` does.
+async fn api_with_unsigned_ads() -> Api {
+    let api = Api::start().await;
+    let mut state = CarromState::new(api.pool.clone(), b"carrom-api-test", Duration::ZERO);
+    state.ads = std::sync::Arc::new(server::carrom::ads::SsvVerifier::new(
+        server::carrom::ads::SsvMode::InsecureDev,
+    ));
+    Api {
+        app: axum::Router::new().nest("/carrom/v1", server::carrom::api::router(state)),
+        pool: api.pool,
+        name: api.name,
+    }
+}
+
+#[tokio::test]
+async fn an_ad_reward_is_credited_once_per_transaction_and_capped_per_day() {
+    let api = api_with_unsigned_ads().await;
+    let token = api.guest().await;
+    let (status, body) = api
+        .call(
+            "POST",
+            "/ads/ticket",
+            Some(&token),
+            Some(json!({"reward": "coins"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let ticket = body["ticket"].as_str().unwrap().to_owned();
+
+    let callback = format!(
+        "/ads/ssv?ad_network=1&ad_unit=u1&custom_data={ticket}&reward_amount=1&reward_item=coins&timestamp=1&transaction_id=tx-1"
+    );
+    let (status, body) = api.call("GET", &callback, None, None).await;
+    assert_eq!((status, &body["credited"]), (200, &json!(true)), "{body}");
+    let (status, body) = api.call("GET", &callback, None, None).await;
+    assert_eq!(
+        (status, &body["credited"]),
+        (200, &json!(false)),
+        "AdMob retries; the second delivery pays nothing: {body}"
+    );
+    let other_tx = callback.replace("tx-1", "tx-2");
+    let (_, body) = api.call("GET", &other_tx, None, None).await;
+    assert_eq!(
+        body["credited"], false,
+        "one ticket is one reward, whatever the transaction id"
+    );
+    let wallet = api.call("GET", "/wallet", Some(&token), None).await.1;
+    assert_eq!(wallet["coins"], 50, "exactly one ad_coins credit");
+
+    // One credited today; nine more outstanding tickets reach the cap of ten.
+    for _ in 0..9 {
+        let (status, _) = api
+            .call(
+                "POST",
+                "/ads/ticket",
+                Some(&token),
+                Some(json!({"reward": "room_card"})),
+            )
+            .await;
+        assert_eq!(status, 200);
+    }
+    let (status, body) = api
+        .call(
+            "POST",
+            "/ads/ticket",
+            Some(&token),
+            Some(json!({"reward": "coins"})),
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (429, Some("ad_cap_reached")),
+        "banked tickets count against the cap"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn an_unsigned_ad_callback_is_refused_when_verification_is_on() {
+    let api = Api::start().await;
+    let (status, body) = api
+        .call(
+            "GET",
+            "/ads/ssv?custom_data=x&transaction_id=forged",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (403, Some("bad_signature")),
+        "{body}"
+    );
+    api.stop().await;
+}

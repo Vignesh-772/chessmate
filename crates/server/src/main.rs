@@ -257,6 +257,7 @@ async fn carrom_state(admin_token: Option<String>) -> server::carrom::CarromStat
     });
     state.admin_token = admin_token;
     state.store_verifier = store_verifier();
+    state.ads = ssv_verifier();
 
     // The same deletion promise as chess, on carrom's own accounts.
     tokio::spawn(async move {
@@ -296,4 +297,20 @@ fn store_verifier() -> Arc<dyn server::carrom::iap::StoreVerifier> {
             Arc::new(FakeStore)
         }
     }
+}
+
+/// `ADS_SSV_MODE=insecure-dev` accepts unsigned AdMob callbacks, for local runs
+/// only. Otherwise the keys are fetched now and hourly after.
+fn ssv_verifier() -> Arc<server::carrom::ads::SsvVerifier> {
+    use server::carrom::ads::{SsvMode, SsvVerifier, refresh_forever};
+    if std::env::var("ADS_SSV_MODE").as_deref() == Ok("insecure-dev") {
+        tracing::warn!("ADS_SSV_MODE=insecure-dev — AdMob callbacks are NOT verified");
+        return Arc::new(SsvVerifier::new(SsvMode::InsecureDev));
+    }
+    let verifier = Arc::new(SsvVerifier::new(SsvMode::Verify));
+    tokio::spawn(refresh_forever(
+        verifier.clone(),
+        Duration::from_secs(60 * 60),
+    ));
+    verifier
 }

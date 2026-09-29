@@ -13,6 +13,7 @@ use crate::auth::jwt::Jwt;
 use crate::auth::verifier::DeviceVerifier;
 use crate::platform::AppId;
 
+pub mod ad_rewards;
 pub mod ads;
 pub mod api;
 pub mod catalog;
@@ -38,6 +39,9 @@ pub struct CarromState {
     pub admin_token: Option<String>,
     /// Who confirms a store purchase: `FakeStore` unless `STORE_MODE=play`.
     pub store_verifier: Arc<dyn iap::StoreVerifier>,
+    /// AdMob callback verification. Verifies by default; `main` reads
+    /// `ADS_SSV_MODE` and starts the hourly key refresh.
+    pub ads: Arc<ads::SsvVerifier>,
 }
 
 impl CarromState {
@@ -57,6 +61,7 @@ impl CarromState {
             live: ws::Live::default(),
             admin_token: None,
             store_verifier: Arc::new(iap::FakeStore),
+            ads: Arc::new(ads::SsvVerifier::new(ads::SsvMode::Verify)),
         }
     }
 }
