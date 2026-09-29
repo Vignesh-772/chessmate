@@ -173,6 +173,10 @@ pub struct CarromHub {
     lobbies: HashMap<Uuid, Lobby>,
     in_lobby: HashMap<Uuid, Uuid>,
     finished: Vec<FinishedMatch>,
+    /// Endings that happened while a player was away, delivered if they come
+    /// back within the disconnect grace. The deadline is stamped by the next
+    /// tick (`None` until then), because `finish` is not given the time.
+    missed_endings: HashMap<Uuid, (Option<u64>, ServerMsg)>,
 }
 
 fn mode_key(mode: Mode) -> u8 {
@@ -274,6 +278,13 @@ impl CarromHub {
         } else if let Some(&room_id) = self.in_lobby.get(&user) {
             out.extend(self.room_update(room_id));
         }
+        // A player who dropped just as the game ended would otherwise wait for a
+        // state_resume that never comes and never learn who won.
+        if let Some((_, ending)) = self.missed_endings.remove(&user)
+            && !self.playing.contains_key(&user)
+        {
+            out.extend(self.to_opt(user, ending));
+        }
         out
     }
 
@@ -365,6 +376,16 @@ impl CarromHub {
     /// that did not arrive.
     pub fn tick(&mut self, now: u64) -> Vec<Out> {
         let mut out = Vec::new();
+
+        let grace = self.timing.grace_ms;
+        self.missed_endings
+            .retain(|_, (deadline, _)| match deadline {
+                None => {
+                    *deadline = Some(now + grace);
+                    true
+                }
+                Some(at) => now < *at,
+            });
 
         let mut offers = Vec::new();
         for queue in self.queues.values_mut() {
@@ -948,6 +969,11 @@ impl CarromHub {
             .iter()
             .filter_map(|s| self.to_opt(s.user, msg.clone()))
             .collect();
+        for seat in &self.matches[&match_id].seats {
+            if !self.online.contains_key(&seat.user) {
+                self.missed_endings.insert(seat.user, (None, msg.clone()));
+            }
+        }
 
         let m = self
             .matches

@@ -927,3 +927,42 @@ fn a_closed_room_tells_its_members() {
         matches!(to(&start(&mut hub, 1, 10), 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "no_such_room")
     );
 }
+
+// ---- endings missed while away ---------------------------------------------
+
+#[test]
+fn a_player_away_when_the_game_ends_hears_the_result_on_reconnecting() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    hub.disconnect(user(2), 2 as ConnId, 1_000);
+    let out = send(&mut hub, 1, ClientMsg::Resign, 2_000);
+    assert!(
+        game_over(&out, 2).is_none(),
+        "nothing can reach a player who is away"
+    );
+    let back = online(&mut hub, 2, 3_000);
+    assert_eq!(
+        game_over(&back, 2),
+        Some((vec![1], EndReason::Resigned)),
+        "on reconnecting, the absent player is told the game ended and who won"
+    );
+    assert!(
+        game_over(&online(&mut hub, 2, 4_000), 2).is_none(),
+        "the ending is delivered once, not on every reconnect"
+    );
+}
+
+#[test]
+fn a_missed_ending_is_forgotten_after_the_grace_period() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    hub.disconnect(user(2), 2 as ConnId, 1_000);
+    send(&mut hub, 1, ClientMsg::Resign, 2_000);
+    let grace = Timing::default().grace_ms;
+    hub.tick(3_000);
+    hub.tick(3_000 + grace + 1);
+    assert!(
+        game_over(&online(&mut hub, 2, 4_000 + grace), 2).is_none(),
+        "a result older than the grace period is not replayed to a new session"
+    );
+}
