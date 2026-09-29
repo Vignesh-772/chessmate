@@ -256,6 +256,7 @@ async fn carrom_state(admin_token: Option<String>) -> server::carrom::CarromStat
         device: DeviceVerifier,
     });
     state.admin_token = admin_token;
+    state.store_verifier = store_verifier();
 
     // The same deletion promise as chess, on carrom's own accounts.
     tokio::spawn(async move {
@@ -274,4 +275,25 @@ async fn carrom_state(admin_token: Option<String>) -> server::carrom::CarromStat
 
     server::carrom::live::spawn_caretaker(state.clone());
     state
+}
+
+/// `STORE_MODE=play` checks purchases with Google Play and needs
+/// `PLAY_PACKAGE_NAME` and `PLAY_SERVICE_ACCOUNT_JSON`. Anything else, or a
+/// Play setup that cannot be read, is the fake store, which only ever accepts
+/// `test-` tokens, so a misconfiguration cannot turn into free coins.
+fn store_verifier() -> Arc<dyn server::carrom::iap::StoreVerifier> {
+    use server::carrom::iap::{FakeStore, PlayStore};
+    if std::env::var("STORE_MODE").as_deref() != Ok("play") {
+        tracing::warn!("STORE_MODE is not play — purchases use the fake store (test- tokens only)");
+        return Arc::new(FakeStore);
+    }
+    let package = std::env::var("PLAY_PACKAGE_NAME").unwrap_or_default();
+    let account = std::env::var("PLAY_SERVICE_ACCOUNT_JSON").unwrap_or_default();
+    match PlayStore::new(package, &account) {
+        Ok(play) => Arc::new(play),
+        Err(error) => {
+            tracing::error!(%error, "PLAY_SERVICE_ACCOUNT_JSON is unusable — falling back to the fake store");
+            Arc::new(FakeStore)
+        }
+    }
 }

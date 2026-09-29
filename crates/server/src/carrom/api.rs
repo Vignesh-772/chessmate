@@ -33,6 +33,7 @@ pub fn router(state: CarromState) -> Router {
         .route("/shop/buy", post(super::shop::buy))
         .route("/shop/equip", post(super::shop::equip))
         .route("/daily/claim", post(super::shop::daily_claim))
+        .route("/store/play/verify", post(super::purchases::play_verify))
         .route("/rooms", post(super::rooms::create))
         .route("/rooms/join", post(super::rooms::join))
         .route("/rooms/{id}", delete(super::rooms::leave))

@@ -18,7 +18,9 @@ pub mod catalog;
 pub mod config;
 pub mod db;
 pub mod hub;
+pub mod iap;
 pub mod live;
+pub mod purchases;
 pub mod rooms;
 pub mod shop;
 pub mod store;
@@ -33,6 +35,8 @@ pub struct CarromState {
     pub live: ws::Live,
     /// Shared secret for `PUT /carrom/v1/app-config`; None disables it.
     pub admin_token: Option<String>,
+    /// Who confirms a store purchase: `FakeStore` unless `STORE_MODE=play`.
+    pub store_verifier: Arc<dyn iap::StoreVerifier>,
 }
 
 impl CarromState {
@@ -51,6 +55,7 @@ impl CarromState {
             }),
             live: ws::Live::default(),
             admin_token: None,
+            store_verifier: Arc::new(iap::FakeStore),
         }
     }
 }

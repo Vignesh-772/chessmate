@@ -289,3 +289,57 @@ async fn a_build_below_the_floor_is_refused() {
     assert_eq!(status, 200, "at the floor is allowed");
     api.stop().await;
 }
+
+#[tokio::test]
+async fn a_store_order_is_granted_exactly_once_and_only_to_its_buyer() {
+    let api = Api::start().await;
+    let (buyer, other) = (api.guest().await, api.guest().await);
+    let order = json!({"product_id": "coins_1000", "purchase_token": "test-token-1", "order_id": "GPA.0001"});
+
+    let (status, body) = api
+        .call(
+            "POST",
+            "/store/play/verify",
+            Some(&buyer),
+            Some(order.clone()),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["wallet"]["coins"], 1000, "the pack's coins arrive");
+    assert_eq!(body["granted"]["coins"], 1000);
+
+    let (status, body) = api
+        .call(
+            "POST",
+            "/store/play/verify",
+            Some(&buyer),
+            Some(order.clone()),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "a replayed order answers with its first grant: {body}"
+    );
+    assert_eq!(body["wallet"]["coins"], 1000, "and grants nothing more");
+
+    let (status, body) = api
+        .call("POST", "/store/play/verify", Some(&other), Some(order))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("order_owned_by_other")),
+        "{body}"
+    );
+
+    let forged =
+        json!({"product_id": "coins_1000", "purchase_token": "made-up", "order_id": "GPA.0002"});
+    let (status, body) = api
+        .call("POST", "/store/play/verify", Some(&other), Some(forged))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("purchase_invalid")),
+        "the fake store only pays test- tokens"
+    );
+    api.stop().await;
+}
