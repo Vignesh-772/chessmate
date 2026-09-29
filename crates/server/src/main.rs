@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use server::api::{AppState, Verifiers, router};
+use server::api::{AppState, Verifiers};
 use server::auth::jwt::Jwt;
 use server::auth::verifier::{self, DeviceVerifier, GOOGLE_JWKS_URL, Jwks, OidcVerifier};
 use server::store;
@@ -25,8 +25,11 @@ use tower_http::trace::TraceLayer;
 /// exactly like the lazy database pool above, and for the same reason: "the
 /// server is up" and "Google is reachable" are separate questions, and a server
 /// that refuses to start over the second one takes offline play down with it.
-async fn google_verifier() -> Option<Arc<OidcVerifier>> {
-    let audiences: Vec<String> = std::env::var("GOOGLE_CLIENT_IDS")
+///
+/// `variable` names the list to read: each app has its own OAuth clients, so
+/// its own list (ADR 0011).
+async fn google_verifier(variable: &str) -> Option<Arc<OidcVerifier>> {
+    let audiences: Vec<String> = std::env::var(variable)
         .unwrap_or_default()
         .split(',')
         .map(|id| id.trim().to_owned())
@@ -34,7 +37,7 @@ async fn google_verifier() -> Option<Arc<OidcVerifier>> {
         .collect();
 
     if audiences.is_empty() {
-        tracing::warn!("GOOGLE_CLIENT_IDS not set — Google sign-in is disabled");
+        tracing::warn!("{variable} not set — Google sign-in is disabled for it");
         return None;
     }
 
@@ -120,7 +123,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Chosen by CONFIG_SOURCE: the database, or Firebase Remote Config.
     let config_service = server::config_source::from_env(db.clone());
 
-    let google = google_verifier().await;
+    let google = google_verifier("GOOGLE_CLIENT_IDS").await;
 
     // Signing keys rotate. Fetching them once at boot works for days and then
     // silently stops working, which is the worst shape a failure can have.
@@ -202,10 +205,73 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // each is that nothing is arriving.
     server::ws::spawn_caretaker(state.clone());
 
-    let app = router(state).layer(TraceLayer::new_for_http());
+    let carrom = carrom_state(state.admin_token.clone()).await;
+    let app = server::platform::router(state, Some(carrom)).layer(TraceLayer::new_for_http());
     let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     tracing::info!("chessmate server listening on {bind}");
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+/// Carrom Guys: its own database, secret and Google clients (ADR 0011).
+///
+/// Nothing here can stop the server booting. The pool is lazy and a missing
+/// database or failed migration is logged and reported by
+/// `/carrom/v1/health`, as chess's are by `/health`.
+async fn carrom_state(admin_token: Option<String>) -> server::carrom::CarromState {
+    use server::carrom::{CarromState, db};
+
+    let url = std::env::var("DATABASE_URL_CARROM").unwrap_or_else(|_| db::DEFAULT_URL.to_owned());
+    if let Err(error) = db::ensure_database(&url).await {
+        tracing::error!(%error, "could not create the carrom database; create it by hand");
+    }
+    let pool = db::lazy_pool(&url).unwrap_or_else(|error| {
+        tracing::error!(%error, "DATABASE_URL_CARROM is not usable; falling back to the local default");
+        db::lazy_pool(db::DEFAULT_URL).expect("the default url parses")
+    });
+    match db::migrate(&pool).await {
+        Ok(()) => tracing::info!("carrom migrations up to date"),
+        Err(e) => tracing::error!(%e, "carrom migrations failed; /carrom/v1/health will report it"),
+    }
+
+    // Its own secret: a leaked chess key must not mint carrom sessions.
+    let secret = std::env::var("JWT_SECRET_CARROM").unwrap_or_else(|_| {
+        tracing::warn!("JWT_SECRET_CARROM is unset — using the development secret");
+        "carrom-development-secret-do-not-ship".to_owned()
+    });
+
+    let mut state = CarromState::new(pool.clone(), secret.as_bytes(), Duration::from_secs(60));
+    let google = google_verifier("CARROM_GOOGLE_CLIENT_IDS").await;
+    if let Some(verifier) = google.clone() {
+        tokio::spawn(verifier::refresh_forever(
+            verifier,
+            GOOGLE_JWKS_URL.to_owned(),
+            Duration::from_secs(60 * 60),
+        ));
+    }
+    state.verifiers = Arc::new(Verifiers {
+        google,
+        apple: None,
+        device: DeviceVerifier,
+    });
+    state.admin_token = admin_token;
+
+    // The same deletion promise as chess, on carrom's own accounts.
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(60 * 60));
+        loop {
+            tick.tick().await;
+            match store::purge_expired_deletions(&pool).await {
+                Ok(0) => {}
+                Ok(n) => {
+                    tracing::info!(count = n, "erased carrom accounts past their grace period")
+                }
+                Err(error) => tracing::error!(%error, "could not sweep deleted carrom accounts"),
+            }
+        }
+    });
+
+    server::carrom::live::spawn_caretaker(state.clone());
+    state
 }

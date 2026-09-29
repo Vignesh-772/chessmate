@@ -38,6 +38,22 @@ impl fmt::Display for AppId {
     }
 }
 
+/// Every app's routes on one router.
+///
+/// ChessMate keeps `/health`, `/v1/*` and `/chess/v1/*`; Carrom Guys lives
+/// entirely under `/carrom/v1/*`. Carrom is optional so a deployment can run
+/// chess alone.
+pub fn router(
+    chess: crate::api::AppState,
+    carrom: Option<crate::carrom::CarromState>,
+) -> axum::Router {
+    let app = crate::api::router(chess);
+    match carrom {
+        Some(carrom) => app.nest("/carrom/v1", crate::carrom::api::router(carrom)),
+        None => app,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

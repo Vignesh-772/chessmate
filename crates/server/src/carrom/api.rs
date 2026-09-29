@@ -1,0 +1,389 @@
+//! Carrom's HTTP surface, served under `/carrom/v1`. The contract is
+//! `docs/api.md` in the carrom repository.
+
+use axum::extract::{Query, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use uuid::Uuid;
+
+use super::CarromState;
+use super::catalog;
+use super::config::{CarromConfig, Gate};
+use super::store::{self, EconomyError};
+use crate::accounts::{Accounts, Credentials, SignedIn};
+use crate::api::{ApiError, token_rejection};
+use crate::auth::jwt::ACCESS_TOKEN_TTL;
+use crate::config::Platform;
+
+pub fn router(state: CarromState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/app-config", get(app_config).put(put_config))
+        .route("/auth/exchange", post(exchange))
+        .route("/auth/refresh", post(refresh))
+        .route("/auth/link", post(link))
+        .route("/me", get(me).delete(delete_me))
+        .route("/catalog", get(get_catalog))
+        .route("/wallet", get(wallet))
+        .route("/shop/buy", post(super::shop::buy))
+        .route("/shop/equip", post(super::shop::equip))
+        .route("/daily/claim", post(super::shop::daily_claim))
+        .route("/rooms", post(super::rooms::create))
+        .route("/rooms/join", post(super::rooms::join))
+        .route("/rooms/{id}", delete(super::rooms::leave))
+        .route("/ws", get(super::ws::handler))
+        .layer(middleware::from_fn_with_state(state.clone(), version_gate))
+        .with_state(state)
+}
+
+impl From<EconomyError> for ApiError {
+    fn from(error: EconomyError) -> Self {
+        let (status, code) = match &error {
+            EconomyError::Insufficient => (StatusCode::PAYMENT_REQUIRED, "insufficient_funds"),
+            EconomyError::AlreadyOwned => (StatusCode::CONFLICT, "already_owned"),
+            EconomyError::NotOwned => (StatusCode::CONFLICT, "not_owned"),
+            EconomyError::AlreadyClaimed => (StatusCode::CONFLICT, "already_claimed"),
+            EconomyError::OrderOwnedByOther => (StatusCode::CONFLICT, "order_owned_by_other"),
+            EconomyError::CapReached => (StatusCode::TOO_MANY_REQUESTS, "ad_cap_reached"),
+            EconomyError::Store(_) => {
+                let EconomyError::Store(inner) = error else {
+                    unreachable!()
+                };
+                return inner.into();
+            }
+        };
+        ApiError::new(status, code, error.to_string())
+    }
+}
+
+// ---- version gate ---------------------------------------------------------
+
+#[derive(Debug, Default, Deserialize)]
+struct ClientBuild {
+    platform: Option<String>,
+    build: Option<u32>,
+}
+
+/// Refuses builds below the floor on every route, and everything but the
+/// config, health and AdMob's callback during maintenance.
+///
+/// The build may come as query parameters or headers (api.md), because a
+/// Unity `UnityWebRequest` sets headers far more easily than it rewrites URLs.
+/// A request carrying neither is let through: probes, and AdMob, send nothing.
+async fn version_gate(State(state): State<CarromState>, request: Request, next: Next) -> Response {
+    // Everything read from the request is owned before the first await: the
+    // body is not Sync, so a borrow of the request held across one would make
+    // this future unusable as middleware.
+    let (platform, build, exempt) = {
+        let query = Query::<ClientBuild>::try_from_uri(request.uri())
+            .map(|q| q.0)
+            .unwrap_or_default();
+        let header_value = |name: &str| {
+            request
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let platform = query.platform.or_else(|| header_value("x-client-platform"));
+        let build = query
+            .build
+            .or_else(|| header_value("x-client-build").and_then(|b| b.parse().ok()));
+        let path = request.uri().path();
+        let exempt = ["/app-config", "/health", "/ads/ssv"]
+            .iter()
+            .any(|p| path.ends_with(p));
+        (platform, build, exempt)
+    };
+
+    if let (Some(platform), Some(build)) = (platform.as_deref().and_then(Platform::parse), build) {
+        match state.config.current().await.gate(platform, build) {
+            Gate::UpdateRequired => {
+                return ApiError::new(
+                    StatusCode::UPGRADE_REQUIRED,
+                    "update_required",
+                    "this version is no longer supported",
+                )
+                .into_response();
+            }
+            Gate::Maintenance if !exempt => {
+                return ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "maintenance",
+                    "back shortly",
+                )
+                .into_response();
+            }
+            _ => {}
+        }
+    }
+    next.run(request).await
+}
+
+// ---- helpers --------------------------------------------------------------
+
+/// The caller's user id, or why we will not serve them. Tokens for another
+/// app are `401 wrong_app` (ADR 0011).
+pub(crate) fn caller(state: &CarromState, headers: &HeaderMap) -> Result<Uuid, ApiError> {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(|| {
+            ApiError::new(StatusCode::UNAUTHORIZED, "missing_token", "no bearer token")
+        })?;
+    state
+        .jwt
+        .verify_access(token)
+        .map(|c| c.sub)
+        .map_err(|e| token_rejection(&e))
+}
+
+/// A kill switch, enforced by the endpoint it guards.
+pub(crate) async fn require_flag(
+    state: &CarromState,
+    name: &str,
+) -> Result<CarromConfig, ApiError> {
+    let config = state.config.current().await;
+    if config.flag(name) {
+        Ok(config)
+    } else {
+        Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "feature_disabled",
+            format!("{name} is switched off right now"),
+        ))
+    }
+}
+
+fn accounts(state: &CarromState) -> Accounts<'_> {
+    Accounts {
+        db: &state.db,
+        jwt: &state.jwt,
+        verifiers: &state.verifiers,
+    }
+}
+
+// ---- health and config ------------------------------------------------------
+
+/// Carrom's own database, reported apart from `/health` so a carrom outage
+/// never takes chess out of the load balancer (ADR 0011).
+async fn health(State(state): State<CarromState>) -> Response {
+    match sqlx::query("select 1").execute(&state.db).await {
+        Ok(_) => Json(json!({"status": "ok", "postgres": {"state": "up"}})).into_response(),
+        Err(e) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"status": "degraded", "postgres": {"state": "down", "error": e.to_string()}})),
+        )
+            .into_response(),
+    }
+}
+
+async fn app_config(State(state): State<CarromState>, headers: HeaderMap) -> Response {
+    let document = state.config.current().await;
+    let etag = document.etag();
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        == Some(etag.as_str())
+    {
+        return StatusCode::NOT_MODIFIED.into_response();
+    }
+    ([(header::ETAG, etag)], Json(document)).into_response()
+}
+
+/// Replaces the whole document, behind `ADMIN_TOKEN`, as chess's does.
+async fn put_config(
+    State(state): State<CarromState>,
+    headers: HeaderMap,
+    Json(document): Json<CarromConfig>,
+) -> Result<Json<CarromConfig>, ApiError> {
+    let Some(expected) = state.admin_token.as_deref() else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_enabled",
+            "configuration is not writable on this server",
+        ));
+    };
+    let offered = headers
+        .get("x-admin-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    // Constant-time: a timing oracle on a bearer secret is a slow way in.
+    let same = offered.len() == expected.len()
+        && offered
+            .bytes()
+            .zip(expected.bytes())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0;
+    if !same {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "bad_admin_token",
+            "wrong admin token",
+        ));
+    }
+    Ok(Json(state.config.save(&document).await?))
+}
+
+// ---- accounts ---------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct UserView {
+    pub id: Uuid,
+    pub public_id: String,
+    pub name: String,
+    pub age_bracket: &'static str,
+    pub guest: bool,
+}
+
+impl From<crate::store::User> for UserView {
+    fn from(user: crate::store::User) -> Self {
+        Self {
+            id: user.id,
+            public_id: user.public_id,
+            name: user.display_name,
+            age_bracket: user.age_bracket.as_str(),
+            guest: user.is_guest,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Session {
+    pub access_token: String,
+    pub refresh_token: String,
+    /// Not in api.md; additive, so the client can refresh ahead of expiry.
+    pub expires_in: i64,
+    pub user: UserView,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ExchangeRequest {
+    pub provider: String,
+    pub token: String,
+    pub age_bracket: Option<String>,
+    pub display_name: Option<String>,
+}
+
+async fn session(state: &CarromState, signed_in: SignedIn) -> Result<Json<Session>, ApiError> {
+    // Every account gets its wallet and starter kit on the way through
+    // sign-in. Idempotent, so it costs one round trip and fixes any account
+    // that somehow missed it.
+    store::ensure_account(&state.db, signed_in.user.id).await?;
+    Ok(Json(Session {
+        access_token: signed_in.access_token,
+        refresh_token: signed_in.refresh_token,
+        expires_in: ACCESS_TOKEN_TTL.num_seconds(),
+        user: signed_in.user.into(),
+    }))
+}
+
+async fn exchange(
+    State(state): State<CarromState>,
+    Json(request): Json<ExchangeRequest>,
+) -> Result<Json<Session>, ApiError> {
+    let signed_in = accounts(&state)
+        .exchange(Credentials {
+            provider: &request.provider,
+            token: &request.token,
+            age_bracket: request.age_bracket.as_deref(),
+            display_name: request.display_name.as_deref(),
+        })
+        .await?;
+    session(&state, signed_in).await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RefreshRequest {
+    pub refresh_token: String,
+}
+
+async fn refresh(
+    State(state): State<CarromState>,
+    Json(request): Json<RefreshRequest>,
+) -> Result<Json<Session>, ApiError> {
+    let signed_in = accounts(&state).refresh(&request.refresh_token).await?;
+    session(&state, signed_in).await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LinkRequest {
+    pub provider: String,
+    pub token: String,
+}
+
+async fn link(
+    State(state): State<CarromState>,
+    headers: HeaderMap,
+    Json(request): Json<LinkRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let me = caller(&state, &headers)?;
+    let user = accounts(&state)
+        .link(me, &request.provider, &request.token)
+        .await?;
+    Ok(Json(json!({ "user": UserView::from(user) })))
+}
+
+pub(crate) async fn current_user(
+    state: &CarromState,
+    headers: &HeaderMap,
+) -> Result<crate::store::User, ApiError> {
+    let id = caller(state, headers)?;
+    crate::store::user(&state.db, id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "unknown account"))
+}
+
+async fn me(
+    State(state): State<CarromState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let user = current_user(&state, &headers).await?;
+    let id = user.id;
+    Ok(Json(json!({
+        "user": UserView::from(user),
+        "wallet": store::wallet(&state.db, id).await?,
+        "inventory": store::inventory(&state.db, id).await?,
+        "equipped": store::equipped(&state.db, id).await?,
+    })))
+}
+
+/// 24 hours' grace, then the sweeper erases it; signing in again inside the
+/// window restores it. The same code as chess's, on carrom's database.
+async fn delete_me(
+    State(state): State<CarromState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let me = caller(&state, &headers)?;
+    crate::store::request_deletion(&state.db, me).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---- economy reads ------------------------------------------------------------
+
+async fn get_catalog() -> Json<serde_json::Value> {
+    Json(json!({
+        "items": catalog::ITEMS,
+        "room_card_price_coins": catalog::ROOM_CARD_PRICE_COINS,
+        "iap_products": catalog::iap_products(),
+    }))
+}
+
+async fn wallet(
+    State(state): State<CarromState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let me = current_user(&state, &headers).await?.id;
+    let wallet = store::wallet(&state.db, me).await?;
+    Ok(Json(json!({
+        "coins": wallet.coins,
+        "room_cards": wallet.room_cards,
+        "recent": store::recent_ledger(&state.db, me, 20).await?,
+    })))
+}

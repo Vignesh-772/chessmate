@@ -1,7 +1,56 @@
 //! Carrom Guys, served from the shared platform (ADR 0011).
+//!
+//! Its own database, token secret, Google client ids and config document; the
+//! account, session and deletion code is chess's, pointed at carrom's pool.
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use sqlx::PgPool;
+
+use crate::api::Verifiers;
+use crate::auth::jwt::Jwt;
+use crate::auth::verifier::DeviceVerifier;
+use crate::platform::AppId;
+
+pub mod api;
 pub mod catalog;
 pub mod config;
 pub mod db;
 pub mod hub;
+pub mod live;
+pub mod rooms;
+pub mod shop;
 pub mod store;
+pub mod ws;
+
+#[derive(Clone)]
+pub struct CarromState {
+    pub db: PgPool,
+    pub jwt: Jwt,
+    pub verifiers: Arc<Verifiers>,
+    pub config: Arc<config::CarromConfigService>,
+    pub live: ws::Live,
+    /// Shared secret for `PUT /carrom/v1/app-config`; None disables it.
+    pub admin_token: Option<String>,
+}
+
+impl CarromState {
+    /// A state with guest sign-in only: what tests and a credential-less local
+    /// run need. `main` replaces what it has real credentials for.
+    #[must_use]
+    pub fn new(db: PgPool, jwt_secret: &[u8], config_ttl: Duration) -> Self {
+        Self {
+            config: Arc::new(config::CarromConfigService::new(db.clone(), config_ttl)),
+            db,
+            jwt: Jwt::for_app(AppId::Carrom, jwt_secret),
+            verifiers: Arc::new(Verifiers {
+                google: None,
+                apple: None,
+                device: DeviceVerifier,
+            }),
+            live: ws::Live::default(),
+            admin_token: None,
+        }
+    }
+}
