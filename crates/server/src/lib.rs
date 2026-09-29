@@ -10,6 +10,7 @@ pub mod carrom;
 pub mod config;
 pub mod config_source;
 pub mod game;
+pub mod google_auth;
 pub mod platform;
 pub mod rating;
 pub mod store;
