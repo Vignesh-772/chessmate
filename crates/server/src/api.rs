@@ -68,52 +68,58 @@ pub struct AppState {
     pub config: std::sync::Arc<crate::config_source::ConfigService>,
 }
 
+/// ChessMate's HTTP surface, at every prefix it is served under.
+///
+/// The same routes answer at `/v1` and at `/chess/v1` (ADR 0011). `/v1` is not
+/// deprecated in any sense that lets it be removed: it is compiled into every
+/// build already in the stores, and those cannot be recalled. Both prefixes are
+/// one set of routes nested twice, so they cannot drift apart.
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
-        .route("/v1/app-config", get(app_config).put(put_config))
-        .route("/v1/auth/exchange", post(exchange))
-        .route("/v1/auth/refresh", post(refresh))
-        .route("/v1/me", get(me).delete(delete_account))
+        .nest("/v1", chess_routes())
+        .nest("/chess/v1", chess_routes())
+        .with_state(state)
+}
+
+fn chess_routes() -> Router<AppState> {
+    Router::new()
+        .route("/app-config", get(app_config).put(put_config))
+        .route("/auth/exchange", post(exchange))
+        .route("/auth/refresh", post(refresh))
+        .route("/me", get(me).delete(delete_account))
         .route(
-            "/v1/account/deletion-requests",
+            "/account/deletion-requests",
             post(request_account_deletion).layer(site_cors()),
         )
-        .route("/v1/auth/link", post(link_account))
-        .route("/v1/auth/email/link", post(link_email))
-        .route("/v1/auth/email/sign-in", post(sign_in_with_email))
-        .route("/v1/me/name", post(rename_account))
-        .route("/v1/profile/me", get(my_profile))
-        .route("/v1/profile/{id}", get(profile))
-        .route("/v1/games/{id}", get(game_detail))
-        .route("/v1/history", get(history))
-        .route("/v1/rooms", post(create_room))
-        .route("/v1/rooms/join", post(join_room))
-        .route("/v1/rooms/{id}", axum::routing::delete(cancel_room))
+        .route("/auth/link", post(link_account))
+        .route("/auth/email/link", post(link_email))
+        .route("/auth/email/sign-in", post(sign_in_with_email))
+        .route("/me/name", post(rename_account))
+        .route("/profile/me", get(my_profile))
+        .route("/profile/{id}", get(profile))
+        .route("/games/{id}", get(game_detail))
+        .route("/history", get(history))
+        .route("/rooms", post(create_room))
+        .route("/rooms/join", post(join_room))
+        .route("/rooms/{id}", axum::routing::delete(cancel_room))
         .route(
-            "/v1/tournaments",
+            "/tournaments",
             get(list_tournaments).post(create_tournament),
         )
-        .route("/v1/tournaments/{id}", get(tournament_detail))
-        .route(
-            "/v1/tournaments/join-by-code",
-            post(join_tournament_by_code),
-        )
-        .route("/v1/tournaments/{id}/join", post(join_tournament))
-        .route("/v1/tournaments/{id}/ready", post(set_ready))
-        .route("/v1/tournaments/{id}/leave", post(leave_tournament))
-        .route("/v1/leaderboard", get(leaderboard))
-        .route(
-            "/v1/local-games",
-            get(list_local_games).post(sync_local_games),
-        )
-        .route("/v1/push/register", post(register_push))
-        .route("/v1/push/forget", post(forget_push))
-        .route("/v1/ws", get(crate::ws::handler))
-        .route("/v1/moderation/block", post(block))
-        .route("/v1/moderation/report", post(report))
-        .route("/v1/voice/token", post(voice_token))
-        .with_state(state)
+        .route("/tournaments/{id}", get(tournament_detail))
+        .route("/tournaments/join-by-code", post(join_tournament_by_code))
+        .route("/tournaments/{id}/join", post(join_tournament))
+        .route("/tournaments/{id}/ready", post(set_ready))
+        .route("/tournaments/{id}/leave", post(leave_tournament))
+        .route("/leaderboard", get(leaderboard))
+        .route("/local-games", get(list_local_games).post(sync_local_games))
+        .route("/push/register", post(register_push))
+        .route("/push/forget", post(forget_push))
+        .route("/ws", get(crate::ws::handler))
+        .route("/moderation/block", post(block))
+        .route("/moderation/report", post(report))
+        .route("/voice/token", post(voice_token))
 }
 
 // ---- errors -------------------------------------------------------------
@@ -125,7 +131,7 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             status,
             code,
@@ -608,6 +614,20 @@ async fn voice_token(
     }))
 }
 
+/// The HTTP answer to a token we will not accept.
+///
+/// `wrong_app` is its own code so a client pointed at the wrong prefix learns
+/// that, instead of refreshing and signing in again in a loop that can never
+/// succeed (ADR 0011).
+pub(crate) fn token_rejection(error: &crate::auth::jwt::TokenError) -> ApiError {
+    match error {
+        crate::auth::jwt::TokenError::WrongApp { .. } => {
+            ApiError::new(StatusCode::UNAUTHORIZED, "wrong_app", error.to_string())
+        }
+        other => ApiError::new(StatusCode::UNAUTHORIZED, "invalid_token", other.to_string()),
+    }
+}
+
 /// Pulls the caller's user id out of the bearer token.
 fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError> {
     let token = headers
@@ -621,7 +641,7 @@ fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError>
         .jwt
         .verify_access(token)
         .map(|claims| claims.sub)
-        .map_err(|e| ApiError::new(StatusCode::UNAUTHORIZED, "invalid_token", e.to_string()))
+        .map_err(|e| token_rejection(&e))
 }
 
 /// The caller's user id, or the reason we will not serve them.
@@ -639,7 +659,7 @@ fn caller(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError> {
     let claims = state
         .jwt
         .verify_access(token)
-        .map_err(|e| ApiError::new(StatusCode::UNAUTHORIZED, "invalid_token", e.to_string()))?;
+        .map_err(|e| token_rejection(&e))?;
     Ok(claims.sub)
 }
 

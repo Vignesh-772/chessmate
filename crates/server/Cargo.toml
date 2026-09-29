@@ -27,6 +27,7 @@ http-body-util = "0.1"
 [dependencies]
 chess-core = { workspace = true }
 protocol = { workspace = true }
+carrom-core = { workspace = true }
 
 axum = { version = "0.8", features = ["ws"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
