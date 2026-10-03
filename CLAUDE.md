@@ -203,6 +203,11 @@ make something feel faster — render optimistically and reconcile instead.
   Their key is api.md's with the account inserted (`levelup:{user}:{L}`),
   and the progression reasons may post zero coins and cards. Anything that
   lists the ledger as coin history filters those out.
+- **A carrom game won by a quit is void.** A quit is a seat that left
+  before its 3rd strike (`SeatStats::left`); when every loser quit, the
+  winners get nothing, not even win coins (`progress::is_void`, checked in
+  `live::settle`). A socket test that wants a paid win must have the loser
+  strike first (`strike_until` in `carrom_ws_test`).
 - **`carrom-core` is a path dependency on `../carrom-guys/core-rs`.** Its
   `wire.rs` is mirrored by the Unity client, so change it there, never by
   redefining its types here.

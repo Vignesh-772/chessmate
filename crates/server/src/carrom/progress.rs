@@ -23,7 +23,7 @@ use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::hub::FinishedMatch;
+use super::hub::{FinishedMatch, SeatStats};
 use crate::rating::{self, Outcome, Rating};
 use crate::store::StoreError;
 
@@ -1472,13 +1472,37 @@ fn rated_games(m: &FinishedMatch, before: &[Rating]) -> Vec<Vec<(Rating, Outcome
         .collect()
 }
 
+/// Whether a seat quit: it left the game (resigned, was abandoned or timed
+/// out) before taking `online_min_shots` strikes. A seat still at the table
+/// when the game ended did not quit, however few strikes it took: the board
+/// was decided before its turns came round.
+fn quit(stats: &SeatStats) -> bool {
+    stats.left && stats.shots < progression::table().xp.online_min_shots
+}
+
+/// Whether a match counts for no one: it ended by a forfeit and every loser
+/// had quit, so nobody ever played the winners. The quit rule alone stops
+/// the quitter earning; this stops the winners earning from them. Without
+/// it, a second account that resigns at once paid its owner XP, counters,
+/// badges, win coins and rating without limit.
+#[must_use]
+pub fn is_void(m: &FinishedMatch) -> bool {
+    m.reason != EndReason::Finished
+        && m.players
+            .iter()
+            .zip(&m.stats)
+            .filter(|(user, _)| !m.winners.contains(user))
+            .all(|(_, stats)| quit(stats))
+}
+
 /// Settles a finished online match for every player in it, in one
 /// transaction: XP by `game_xp`, the counters, today's missions, the online
 /// badges, and for quick match the Glicko-2 rating and any division reached.
 /// Private rooms are unrated.
 ///
-/// A loss in fewer than `online_min_shots` strikes is a quit, and earns
-/// nothing but the rating change and the end of the streak.
+/// A quit ([`quit`]) earns and counts nothing, and ends the streak; it still
+/// costs its rating. A void match ([`is_void`]) gives its winners nothing at
+/// all, not even rating, and the caller pays it no win coins.
 ///
 /// Each (match, player) settles once (`match_results`), so a second call
 /// pays nothing. `win_coins` is what `award_win` paid each winner.
@@ -1540,6 +1564,7 @@ pub async fn settle_match(
         }
     }
     let rated = rated_games(m, &before);
+    let void = is_void(m);
 
     let today = now.date_naive();
     let mut settled = HashMap::new();
@@ -1554,10 +1579,13 @@ pub async fn settle_match(
         let stats = m.stats.get(i).copied().unwrap_or_default();
         let won = m.winners.contains(&user);
         let coins = won.then(|| win_coins.get(&user).copied().unwrap_or(0));
-        let quit = !won && stats.shots < table.xp.online_min_shots;
+        // In a void match every loser quit, so this is everyone in it.
+        let counted = !void && !quit(&stats);
 
-        if quit {
-            player.row.counters.online_streak = 0;
+        if !counted {
+            if !won {
+                player.row.counters.online_streak = 0;
+            }
         } else {
             let first_win_today = won && player.row.first_win_day != Some(today);
             let xp = table.game_xp(&GameXpInput {
@@ -1624,7 +1652,9 @@ pub async fn settle_match(
         }
 
         let mut rating = None;
-        if ranked && !rated[i].is_empty() {
+        // A quit is still a rated loss, so leaving early dodges nothing; the
+        // winner of a void match gains nothing from it.
+        if ranked && !(void && won) && !rated[i].is_empty() {
             let after = rating::update(before[i], &rated[i]);
             let shown = after.rating.round() as i64;
             let division = table.division_for(shown);
@@ -1798,6 +1828,80 @@ mod tests {
             sides,
             stats: vec![super::super::hub::SeatStats::default(); players],
         }
+    }
+
+    /// A match that ended for `reason`, each seat with its strikes and
+    /// whether it left early.
+    fn ended(winners: &[usize], reason: EndReason, seats: &[(u32, bool)]) -> FinishedMatch {
+        let mut m = finished(seats.len(), winners, (0..seats.len() as u8).collect());
+        m.reason = reason;
+        m.stats = seats
+            .iter()
+            .map(|&(shots, left)| SeatStats {
+                shots,
+                left,
+                ..SeatStats::default()
+            })
+            .collect();
+        m
+    }
+
+    #[test]
+    fn a_win_handed_over_by_a_quit_counts_for_no_one() {
+        for (reason, loser) in [
+            (EndReason::Resigned, (0, true)),
+            (EndReason::Abandoned, (1, true)),
+            (EndReason::TimedOut, (2, true)),
+        ] {
+            assert!(
+                is_void(&ended(&[0], reason, &[(1, false), loser])),
+                "{reason:?} after {} strikes: no one played the winner",
+                loser.0
+            );
+        }
+    }
+
+    #[test]
+    fn a_loser_who_stayed_for_three_strikes_did_not_quit() {
+        let m = ended(&[0], EndReason::Resigned, &[(2, false), (3, true)]);
+        assert!(
+            !quit(&m.stats[1]),
+            "three strikes is a game, then a resignation"
+        );
+        assert!(!is_void(&m), "so the winner earns from it");
+    }
+
+    #[test]
+    fn a_short_loss_decided_on_the_board_is_not_a_quit() {
+        let m = ended(&[0], EndReason::Finished, &[(9, false), (1, false)]);
+        assert!(
+            !quit(&m.stats[1]),
+            "the loser never left: the board was cleared before their third turn"
+        );
+        assert!(
+            !is_void(&m),
+            "and a game decided on the board always counts"
+        );
+    }
+
+    #[test]
+    fn a_quit_beside_a_real_opponent_does_not_void_the_win() {
+        let m = ended(
+            &[0],
+            EndReason::Resigned,
+            &[(6, false), (0, true), (5, true), (0, true)],
+        );
+        assert!(quit(&m.stats[1]) && quit(&m.stats[3]), "two seats quit");
+        assert!(
+            !is_void(&m),
+            "but seat 2 played five strikes against the winner before resigning"
+        );
+        let all_quit = ended(
+            &[0],
+            EndReason::Resigned,
+            &[(6, false), (0, true), (2, true), (0, true)],
+        );
+        assert!(is_void(&all_quit), "three quits make no game");
     }
 
     #[test]

@@ -5,6 +5,8 @@
 
 use std::time::Duration;
 
+use carrom_core::params::PARAMS;
+use carrom_core::rules::{GameState, ShotOutcome};
 use carrom_core::wire::{ClientMsg, EndReason, ServerMsg, close_code};
 use carrom_core::{Mode, ShotInput, apply_shot, state_hash};
 use futures_util::{SinkExt, StreamExt};
@@ -169,6 +171,75 @@ const BREAK: ShotInput = ShotInput {
     power: 1000,
 };
 
+/// A soft strike straight up the board from the first free spot on the
+/// baseline of whoever is on turn.
+fn soft_shot(state: &GameState) -> ShotInput {
+    (0..=8i64)
+        .flat_map(|k| [k, -k])
+        .map(|k| ShotInput {
+            place: PARAMS.baseline_half * k / 8,
+            dir_x: 0,
+            dir_y: 1000,
+            power: 150,
+        })
+        .find(|shot| state.validate(shot).is_ok())
+        .expect("some spot on the baseline is free")
+}
+
+/// Plays soft strikes, each by whoever is on turn, from `state` until
+/// `seat` has taken `strikes` of them, so that leaving afterwards is a
+/// resignation and not a quit. `sockets` are in seat order. Returns the
+/// state after, and each strike's outcome.
+async fn strike_until(
+    sockets: &mut [&mut Socket],
+    mut state: GameState,
+    seat: u8,
+    strikes: u32,
+) -> (GameState, Vec<ShotOutcome>) {
+    let mut taken = vec![0u32; sockets.len()];
+    let mut outcomes = Vec::new();
+    while taken[usize::from(seat)] < strikes {
+        let (shooter, turn) = (state.turn, state.shot_number);
+        let socket = &mut sockets[usize::from(shooter)];
+        socket
+            .send(&ClientMsg::Shoot {
+                turn,
+                shot: soft_shot(&state),
+            })
+            .await;
+        let ServerMsg::ShotResult {
+            state: next,
+            outcome,
+            ..
+        } = socket
+            .until(
+                "the strike's shot_result",
+                |m| matches!(m, ServerMsg::ShotResult { turn: t, .. } if *t == turn),
+            )
+            .await
+        else {
+            unreachable!()
+        };
+        state = next;
+        outcomes.push(outcome);
+        taken[usize::from(shooter)] += 1;
+    }
+    (state, outcomes)
+}
+
+/// Coins a Freestyle strike kept for its shooter: any coin, unless the
+/// strike fouled or the rules put it back.
+fn kept(outcome: &ShotOutcome) -> u32 {
+    if outcome.foul {
+        return 0;
+    }
+    outcome
+        .pocketed
+        .iter()
+        .filter(|&&id| (1..=18).contains(&id) && !outcome.returned.contains(&id))
+        .count() as u32
+}
+
 #[tokio::test]
 async fn two_players_queue_play_a_shot_and_the_winner_is_paid() {
     let server = Server::start().await;
@@ -250,6 +321,8 @@ async fn two_players_queue_play_a_shot_and_the_winner_is_paid() {
         "a duplicate shoot is answered with the stored result, not a second shot"
     );
 
+    // Bo plays three strikes, so resigning is losing a game, not quitting one.
+    strike_until(&mut [&mut sa, &mut sb], replay, 1, 3).await;
     sb.send(&ClientMsg::Resign).await;
     let over = sa
         .until("game_over", |m| matches!(m, ServerMsg::GameOver { .. }))
@@ -429,8 +502,8 @@ async fn an_outdated_build_is_told_to_update_by_close_code_not_a_failed_handshak
 }
 
 /// Two guests queued into a two-player Freestyle quick match: their tokens
-/// and sockets, the first-seated player first.
-async fn quick_match(server: &Server) -> ((String, Socket), (String, Socket)) {
+/// and sockets, the first-seated player first, and the opening.
+async fn quick_match(server: &Server) -> ((String, Socket), (String, Socket), GameState) {
     let (a, b) = (server.guest("Ada").await, server.guest("Bo").await);
     let (mut sa, mut sb) = (server.socket(&a).await, server.socket(&b).await);
     let queue = ClientMsg::QueueJoin {
@@ -440,15 +513,19 @@ async fn quick_match(server: &Server) -> ((String, Socket), (String, Socket)) {
     sa.send(&queue).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     sb.send(&queue).await;
-    sa.until("match_found", |m| {
-        matches!(m, ServerMsg::MatchFound { you: 0, .. })
-    })
-    .await;
+    let ServerMsg::MatchFound { state, .. } = sa
+        .until("match_found", |m| {
+            matches!(m, ServerMsg::MatchFound { you: 0, .. })
+        })
+        .await
+    else {
+        unreachable!()
+    };
     sb.until("match_found", |m| {
         matches!(m, ServerMsg::MatchFound { you: 1, .. })
     })
     .await;
-    ((a, sa), (b, sb))
+    ((a, sa), (b, sb), state)
 }
 
 fn game_over_parts(
@@ -473,18 +550,19 @@ fn game_over_parts(
 #[tokio::test]
 async fn a_ranked_game_updates_both_ratings_and_divisions() {
     let server = Server::start().await;
-    let ((a, mut sa), (b, mut sb)) = quick_match(&server).await;
+    let ((a, mut sa), (b, mut sb), _) = quick_match(&server).await;
     sa.send(&ClientMsg::Shoot {
         turn: 0,
         shot: BREAK,
     })
     .await;
-    let ServerMsg::ShotResult { outcome, .. } = sa
+    let ServerMsg::ShotResult { outcome, state, .. } = sa
         .until("shot_result", |m| matches!(m, ServerMsg::ShotResult { .. }))
         .await
     else {
         unreachable!()
     };
+    let (_, played) = strike_until(&mut [&mut sa, &mut sb], state, 1, 3).await;
     sb.send(&ClientMsg::Resign).await;
     let (_, rating_a, grants_a) = game_over_parts(
         sa.until("game_over", |m| matches!(m, ServerMsg::GameOver { .. }))
@@ -512,31 +590,44 @@ async fn a_ranked_game_updates_both_ratings_and_divisions() {
         "below 1000 is Bronze: the loser was demoted"
     );
 
-    let table = carrom_core::progression::table();
-    let own: u32 = if outcome.foul {
-        0
-    } else {
-        outcome
-            .pocketed
-            .iter()
-            .filter(|&&id| (1..=18).contains(&id) && !outcome.returned.contains(&id))
-            .count() as u32
-    };
-    let xp = table.game_xp(&carrom_core::progression::GameXpInput {
-        kind: carrom_core::progression::GameKind::Online,
-        won: true,
-        own_pieces: own,
-        queens: 0,
-        shots: 1,
-        first_win_today: true,
-        computer_xp_today: 0,
-    });
-    let matched: Vec<_> = grants_a.iter().filter(|g| g.source == "match").collect();
-    assert_eq!(matched.len(), 1, "{grants_a:?}");
+    let (_, pa) = server.get("/progress", &a).await;
+    let (_, pb) = server.get("/progress", &b).await;
+    let by = |seat: u8| played.iter().filter(move |o| o.shooter == seat);
+    let own_a = kept(&outcome) + by(0).map(kept).sum::<u32>();
+    let own_b: u32 = by(1).map(kept).sum();
     assert_eq!(
-        (matched[0].reward.xp, matched[0].reward.coins),
-        (xp.total, 50),
+        (&pa["counters"]["pieces"], &pb["counters"]["pieces"]),
+        (&serde_json::json!(own_a), &serde_json::json!(own_b)),
+        "each player's coins are counted from the server's own results"
+    );
+    let table = carrom_core::progression::table();
+    let xp = |won, own, p: &serde_json::Value, shots| {
+        table
+            .game_xp(&carrom_core::progression::GameXpInput {
+                kind: carrom_core::progression::GameKind::Online,
+                won,
+                own_pieces: own,
+                queens: p["counters"]["queens"].as_u64().unwrap() as u32,
+                shots,
+                first_win_today: won,
+                computer_xp_today: 0,
+            })
+            .total
+    };
+    let match_grant = |grants: &[carrom_core::wire::Grant]| {
+        let matched: Vec<_> = grants.iter().filter(|g| g.source == "match").collect();
+        assert_eq!(matched.len(), 1, "{grants:?}");
+        (matched[0].reward.xp, matched[0].reward.coins)
+    };
+    assert_eq!(
+        match_grant(&grants_a),
+        (xp(true, own_a, &pa, 1 + by(0).count() as u32), 50),
         "game_xp with the day's first-win bonus, and the win coins"
+    );
+    assert_eq!(
+        match_grant(&grants_b),
+        (xp(false, own_b, &pb, 3), 0),
+        "three strikes then a resignation is a lost game, not a quit"
     );
     assert!(
         grants_a
@@ -550,19 +641,12 @@ async fn a_ranked_game_updates_both_ratings_and_divisions() {
             "{badge}: {grants_a:?}"
         );
     }
-    assert!(
-        grants_b.is_empty(),
-        "a quit in under three strikes earns nothing: {grants_b:?}"
-    );
 
-    for (token, change, games) in [(&a, &rating_a, 1), (&b, &rating_b, 1)] {
-        let (status, p) = server.get("/progress", token).await;
-        assert_eq!(status, 200, "{p}");
+    for (p, change) in [(&pa, &rating_a), (&pb, &rating_b)] {
         assert_eq!(p["ranked"]["rating"], change.after, "{p}");
         assert_eq!(p["ranked"]["division"], change.division.as_str());
-        assert_eq!(p["ranked"]["games"], games, "both played one ranked game");
+        assert_eq!(p["ranked"]["games"], 1, "both played one ranked game");
     }
-    let (_, pa) = server.get("/progress", &a).await;
     assert_eq!(
         (
             &pa["counters"]["online_wins"],
@@ -570,11 +654,42 @@ async fn a_ranked_game_updates_both_ratings_and_divisions() {
         ),
         (&serde_json::json!(1), &serde_json::json!(1))
     );
-    let (_, pb) = server.get("/progress", &b).await;
-    assert_eq!(
-        pb["counters"]["online_games"], 0,
-        "a quit is not a game played"
+    assert_eq!(pb["counters"]["online_games"], 1, "{pb}");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_quit_at_once_pays_the_winner_nothing_and_still_costs_the_quitter() {
+    let server = Server::start().await;
+    let ((a, mut sa), (b, mut sb), _) = quick_match(&server).await;
+    sb.send(&ClientMsg::Resign).await;
+    let (coins, rating, grants) = game_over_parts(
+        sa.until("game_over", |m| matches!(m, ServerMsg::GameOver { .. }))
+            .await,
     );
+    assert_eq!(coins, Some(0), "no win coins for a game nobody played");
+    assert_eq!(rating, None, "no rating either");
+    assert!(
+        grants.is_empty(),
+        "nor XP, badges or a division: {grants:?}"
+    );
+    let (_, rating_b, grants_b) = game_over_parts(
+        sb.until("game_over", |m| matches!(m, ServerMsg::GameOver { .. }))
+            .await,
+    );
+    assert!(
+        rating_b.is_some_and(|r| r.after < r.before),
+        "the quitter's loss is rated, so quitting dodges nothing"
+    );
+    assert!(grants_b.is_empty(), "{grants_b:?}");
+    let (_, wallet) = server.get("/wallet", &a).await;
+    assert_eq!(wallet["coins"], 0, "{wallet}");
+    let (_, pa) = server.get("/progress", &a).await;
+    assert_eq!(pa["counters"]["online_wins"], 0, "{pa}");
+    assert_eq!(pa["ranked"]["games"], 0, "{pa}");
+    let (_, pb) = server.get("/progress", &b).await;
+    assert_eq!(pb["ranked"]["games"], 1, "a rated loss: {pb}");
+    assert_eq!(pb["counters"]["online_games"], 0, "but not a game played");
     server.stop().await;
 }
 
@@ -611,8 +726,13 @@ async fn a_private_room_game_is_unrated() {
         room_id: room["room_id"].as_str().unwrap().to_owned(),
     })
     .await;
-    sg.until("match_found", |m| matches!(m, ServerMsg::MatchFound { .. }))
-        .await;
+    let ServerMsg::MatchFound { state, .. } = sg
+        .until("match_found", |m| matches!(m, ServerMsg::MatchFound { .. }))
+        .await
+    else {
+        unreachable!()
+    };
+    strike_until(&mut [&mut sh, &mut sg], state, 1, 3).await;
     sg.send(&ClientMsg::Resign).await;
     let (_, rating, grants) = game_over_parts(
         sh.until("game_over", |m| matches!(m, ServerMsg::GameOver { .. }))
@@ -635,7 +755,9 @@ async fn a_private_room_game_is_unrated() {
 #[tokio::test]
 async fn a_player_away_when_the_game_ends_gets_their_rating_and_grants_on_return() {
     let server = Server::start().await;
-    let ((_a, mut sa), (b, sb)) = quick_match(&server).await;
+    let ((_a, mut sa), (b, mut sb), opening) = quick_match(&server).await;
+    // Ada plays her three strikes, so resigning is losing, not quitting.
+    strike_until(&mut [&mut sa, &mut sb], opening, 0, 3).await;
     drop(sb);
     sa.until("player_disconnected", |m| {
         matches!(m, ServerMsg::PlayerDisconnected { player: 1, .. })

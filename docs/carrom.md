@@ -99,15 +99,24 @@ Every request may carry `platform`/`build`, as query parameters or as
   20 messages a second sustained, burst 40) has the excess dropped, and after
   200 drops it is closed with 1008.
 - A winner's `game_over` carries `rewards.coins`: `win_coins`, capped at
-  `win_coins_daily_cap` a UTC day. A `wallet_update` follows it.
+  `win_coins_daily_cap` a UTC day, and 0 for a void game (below). A
+  `wallet_update` follows it.
 - Each player's `game_over` also carries their `grants` (the `match` grant
   shows its XP and the win coins again, then level-ups, divisions, badges)
   and, for quick match, `rating {before, after, division}`. Quick match is
   ranked by chess's Glicko-2 (`rating.rs`) from 1000; private rooms are not.
   Partners in Classic are not rated against each other, and two losers of a
   four-way Freestyle game are not rated against each other either.
-- A loss in fewer than 3 strikes is a quit: the rating moves and the streak
-  ends, and nothing else is counted or paid.
+- A player who leaves (resigns, is abandoned or times out) before their 3rd
+  strike (`online_min_shots`) has quit. A quit earns and counts nothing and
+  ends the streak, but in quick match it is still a rated loss, so leaving
+  early dodges nothing. A player still at the table when the board is decided
+  has not quit, however few strikes they took, though carrom-core's `game_xp`
+  pays a loss under 3 strikes no XP.
+- A game that ends by a forfeit in which every loser quit is void: nobody
+  played the winners, so they get no win coins, XP, counters, missions,
+  badges or rating from it. Without this, a second account that resigns at
+  once paid its owner without limit.
 - Reaching a division pays its reward and badge once, for every division at
   or below the new rating, so a first ranked win at 1000+ pays Silver.
 - What each player took is kept in `match_results`, so a player who was away
@@ -188,6 +197,12 @@ curl -s "localhost:8080/carrom/v1/ads/ssv?custom_data=$TICKET&transaction_id=loc
   and the rest are in neither the shop catalog nor `progression.json`'s
   items. `/shop/equip` takes them by reading journey.json, but nothing gives
   the client their display names.
+- **A private room pays as much as the two accounts in it play.** A win now
+  needs the loser to have taken 3 strikes, but nothing sets a minimum time
+  between strikes, and one room card covers every game a room starts. Two
+  scripted accounts can still play short real games for XP and level-up
+  coins. Capping what rooms pay, or charging a card per game, is a product
+  decision that api.md would have to record.
 - **A `game_over` delivered late can miss its grants** if the player
   reconnects in the moment between the match ending and its settlement
   committing. It then carries the result alone.

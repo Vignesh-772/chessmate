@@ -660,8 +660,12 @@ fn a_finished_match_counts_each_seats_own_strikes_and_coins() {
                 queens: 0,
                 multi_pots: u32::from(kept >= 2),
                 fouls: u32::from(outcome.foul),
+                left: false,
             },
-            SeatStats::default(),
+            SeatStats {
+                left: true,
+                ..SeatStats::default()
+            },
         ],
         "XP is paid on the server's own count of each seat's strikes"
     );
@@ -669,6 +673,23 @@ fn a_finished_match_counts_each_seats_own_strikes_and_coins() {
         finished[0].sides,
         vec![0, 1],
         "in Freestyle every seat plays for itself"
+    );
+}
+
+#[test]
+fn a_seat_that_forfeits_is_marked_as_having_left_and_the_winner_is_not() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 4, 0);
+    for (n, now) in [(2, 10), (3, 20), (4, 30)] {
+        send(&mut hub, n, ClientMsg::Resign, now);
+    }
+    let finished = hub.take_finished();
+    assert_eq!(finished[0].winners, vec![user(1)]);
+    let left: Vec<bool> = finished[0].stats.iter().map(|s| s.left).collect();
+    assert_eq!(
+        left,
+        vec![false, true, true, true],
+        "leaving is what makes a short loss a quit, so each seat's departure is recorded"
     );
 }
 

@@ -5,15 +5,20 @@
 //!
 //!     docker compose -f infra/docker-compose.yml up -d postgres
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, header};
+use carrom_core::Mode;
 use carrom_core::challenge::{ChallengeStatus, Stage, journey, replay};
-use carrom_core::progression::table;
+use carrom_core::progression::{GameKind, GameXpInput, table};
+use carrom_core::wire::EndReason;
 use futures_util::future::join_all;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use server::carrom::hub::{FinishedMatch, SeatStats};
+use server::carrom::progress::{Settled, is_void, settle_match};
 use server::carrom::{CarromState, db};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 use tower::ServiceExt;
@@ -1355,6 +1360,227 @@ async fn concurrent_results_for_one_event_pay_it_once() {
         .grant_for("street-1", &Default::default())
         .unwrap();
     assert_eq!(api.coins(&token).await, reward.coins);
+    api.stop().await;
+}
+
+// ---- online settlement ------------------------------------------------------
+
+/// A two-seat Freestyle match `a` won against `b`, ended for `reason`, each
+/// seat with its strikes and whether it left early. Ranked unless `room`.
+fn match_between(
+    a: Uuid,
+    b: Uuid,
+    reason: EndReason,
+    seats: [(u32, bool); 2],
+    room: bool,
+) -> FinishedMatch {
+    FinishedMatch {
+        match_id: Uuid::new_v4(),
+        mode: Mode::Freestyle,
+        players: vec![a, b],
+        winners: vec![a],
+        reason,
+        room_id: room.then(Uuid::new_v4),
+        shots: seats.iter().map(|s| s.0).sum(),
+        final_hash: String::new(),
+        started_at_ms: 0,
+        sides: vec![0, 1],
+        stats: seats
+            .iter()
+            .map(|&(shots, left)| SeatStats {
+                shots,
+                left,
+                ..SeatStats::default()
+            })
+            .collect(),
+    }
+}
+
+/// Settles `m` as the live server does: win coins for the winners unless
+/// the match is void.
+async fn settle(api: &Api, m: &FinishedMatch) -> HashMap<Uuid, Settled> {
+    let coins: HashMap<Uuid, i64> = if is_void(m) {
+        HashMap::new()
+    } else {
+        m.winners.iter().map(|&w| (w, 50)).collect()
+    };
+    settle_match(&api.pool, m, &coins, chrono::Utc::now())
+        .await
+        .expect("settle")
+}
+
+fn online_xp(won: bool, shots: u32, first_win_today: bool) -> i64 {
+    table()
+        .game_xp(&GameXpInput {
+            kind: GameKind::Online,
+            won,
+            own_pieces: 0,
+            queens: 0,
+            shots,
+            first_win_today,
+            computer_xp_today: 0,
+        })
+        .total
+}
+
+#[tokio::test]
+async fn a_win_handed_over_by_a_quit_earns_nothing_however_often_it_is_repeated() {
+    let api = Api::start().await;
+    let (winner_token, winner) = api.guest().await;
+    for room in [false, true] {
+        for _ in 0..3 {
+            let (_, feeder) = api.guest().await;
+            let m = match_between(
+                winner,
+                feeder,
+                EndReason::Resigned,
+                [(0, false), (0, true)],
+                room,
+            );
+            let settled = settle(&api, &m).await;
+            let won = &settled[&winner];
+            assert!(
+                won.grants.is_empty(),
+                "room {room}: no XP, division or badge for a win nobody played: {:?}",
+                won.grants
+            );
+            assert_eq!(won.rating, None, "room {room}: and no rating either");
+            let lost = &settled[&feeder];
+            assert!(lost.grants.is_empty(), "the quitter earns nothing either");
+            assert_eq!(
+                lost.rating.as_ref().map(|r| r.after < r.before),
+                (!room).then_some(true),
+                "room {room}: a quit in quick match still costs its rating, so leaving dodges nothing"
+            );
+        }
+    }
+    let p = api.progress(&winner_token).await;
+    assert_eq!(p["level"]["xp_total"], 0, "{p}");
+    assert_eq!(p["ranked"]["games"], 0, "{p}");
+    assert_eq!(p["ranked"]["rating"], 1000, "{p}");
+    assert_eq!(p["badges"], json!([]), "{p}");
+    for counter in [
+        "games",
+        "wins",
+        "online_games",
+        "online_wins",
+        "online_streak",
+    ] {
+        assert_eq!(p["counters"][counter], 0, "{counter}: {p}");
+    }
+    assert_eq!(api.coins(&winner_token).await, 0, "no division reward");
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_resignation_after_three_strikes_is_a_loss_not_a_quit() {
+    let api = Api::start().await;
+    let (a_token, a) = api.guest().await;
+    let (b_token, b) = api.guest().await;
+    let m = match_between(a, b, EndReason::Resigned, [(3, false), (3, true)], false);
+    let settled = settle(&api, &m).await;
+    let xp = |user: Uuid| {
+        settled[&user]
+            .grants
+            .iter()
+            .find(|g| g.source == "match")
+            .map(|g| g.reward.xp)
+    };
+    assert_eq!(xp(a), Some(online_xp(true, 3, true)), "the win is paid");
+    assert_eq!(
+        xp(b),
+        Some(online_xp(false, 3, false)),
+        "and the loss: three strikes is a game"
+    );
+    assert!(settled[&a].rating.is_some() && settled[&b].rating.is_some());
+    let pb = api.progress(&b_token).await;
+    assert_eq!(pb["counters"]["online_games"], 1, "{pb}");
+    let pa = api.progress(&a_token).await;
+    assert_eq!(pa["counters"]["online_wins"], 1, "{pa}");
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_short_loss_decided_on_the_board_still_counts_as_a_game() {
+    let api = Api::start().await;
+    let (_, a) = api.guest().await;
+    let (b_token, b) = api.guest().await;
+    // b struck once and never left: a cleared the board first.
+    let m = match_between(a, b, EndReason::Finished, [(9, false), (1, false)], false);
+    let settled = settle(&api, &m).await;
+    let p = api.progress(&b_token).await;
+    assert_eq!(
+        p["counters"]["online_games"], 1,
+        "a game played to the end is a game played, however short: {p}"
+    );
+    assert!(
+        p["badges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|badge| badge["id"] == "online_debut"),
+        "and it is the player's debut: {p}"
+    );
+    assert_eq!(
+        p["level"]["xp_total"],
+        online_xp(false, 1, false),
+        "XP is carrom-core's game_xp, which pays a loss under three strikes nothing"
+    );
+    assert!(
+        settled[&b].rating.is_some(),
+        "the loss is rated like any other"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_division_pays_once_however_often_it_is_reached() {
+    let api = Api::start().await;
+    let (a_token, a) = api.guest().await;
+    let (_, b) = api.guest().await;
+    let game = |winner: Uuid, loser: Uuid| {
+        match_between(
+            winner,
+            loser,
+            EndReason::Finished,
+            [(5, false), (5, false)],
+            false,
+        )
+    };
+    let rating = |s: &HashMap<Uuid, Settled>| s[&a].rating.clone().expect("ranked").after;
+
+    let first = settle(&api, &game(a, b)).await;
+    assert!(rating(&first) >= 1000, "a first win stays in Silver");
+    assert_eq!(api.entries(&format!("division:{a}:silver")).await, 1);
+
+    let mut lost = 0;
+    while rating(&settle(&api, &game(b, a)).await) >= 1000 {
+        lost += 1;
+        assert!(lost < 10, "losses take a player below 1000");
+    }
+    let p = api.progress(&a_token).await;
+    assert_eq!(p["ranked"]["division"], "bronze", "{p}");
+
+    let mut won = 0;
+    loop {
+        let settled = settle(&api, &game(a, b)).await;
+        assert!(
+            settled[&a].grants.iter().all(|g| g.source != "division"),
+            "Silver was paid already: {:?}",
+            settled[&a].grants
+        );
+        if rating(&settled) >= 1000 {
+            break;
+        }
+        won += 1;
+        assert!(won < 10, "wins bring the player back");
+    }
+    assert_eq!(
+        api.entries(&format!("division:{a}:silver")).await,
+        1,
+        "back in Silver, its reward is not paid twice"
+    );
+    assert_eq!(api.entries(&format!("badge:{a}:division_silver")).await, 1);
     api.stop().await;
 }
 

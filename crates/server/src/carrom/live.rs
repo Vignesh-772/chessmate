@@ -190,7 +190,13 @@ async fn settle(state: &CarromState, finished: Vec<FinishedMatch>) -> Settlement
             tracing::error!(%error, match_id = %m.match_id, "could not record a match");
         }
         let mut coins = HashMap::new();
-        for &winner in &m.winners {
+        // A win handed over by a quit pays nothing, coins included.
+        let winners: &[Uuid] = if progress::is_void(&m) {
+            &[]
+        } else {
+            &m.winners
+        };
+        for &winner in winners {
             match store::award_win(&state.db, winner, m.match_id, &economy, day_start).await {
                 Ok(paid) => {
                     coins.insert(winner, paid);

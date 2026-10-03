@@ -111,6 +111,10 @@ pub struct SeatStats {
     pub multi_pots: u32,
     /// Strikes that sank the striker.
     pub fouls: u32,
+    /// The seat left before the end: it resigned, was abandoned or timed
+    /// out. A seat still at the table when the game ended did not, however
+    /// few strikes it took.
+    pub left: bool,
 }
 
 impl SeatStats {
@@ -931,6 +935,7 @@ impl CarromHub {
             .get_mut(&match_id)
             .expect("forfeiting from a live match");
         m.seats[usize::from(seat)].out = true;
+        m.stats[usize::from(seat)].left = true;
         let departed = m.seats[usize::from(seat)].user;
         // The departed player is no longer in this game for any purpose:
         // they may queue again, and a reconnect finds nothing to resume.
