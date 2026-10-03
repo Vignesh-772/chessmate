@@ -450,15 +450,21 @@ pub async fn award_win(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Charge {
     Charged,
-    /// This room's first start was paid for already; later games are free.
+    /// This game of the room was paid for already (a retried start).
     AlreadyCharged,
     NoCards,
 }
 
-/// Takes one room card from the host for a room's first game.
-pub async fn charge_room_card(pool: &PgPool, host: Uuid, room: Uuid) -> Result<Charge, StoreError> {
+/// Takes one room card from the host for game `game` (1, 2, …) of a room.
+/// Every match costs a card; the key makes a retried start pay once.
+pub async fn charge_room_card(
+    pool: &PgPool,
+    host: Uuid,
+    room: Uuid,
+    game: u32,
+) -> Result<Charge, StoreError> {
     let mut conn = pool.acquire().await?;
-    let key = format!("room:{room}:start");
+    let key = format!("room:{room}:game:{game}");
     let room_ref = room.to_string();
     match post(
         &mut conn,
@@ -620,28 +626,57 @@ pub async fn join_room(pool: &PgPool, code: &str, user: Uuid) -> Result<Join, St
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Leave {
-    /// The host left, so the room is gone for everybody.
+    /// The last member left, so the room is closed.
     Closed(Room),
-    /// A member left; this is the room without them.
+    /// A member left; this is the room without them. When the host left, the
+    /// next member in seat order is the host now.
     Left(Room),
     NotMember,
 }
 
+/// Leaves a room. The room stays open while anyone is in it: a host who leaves
+/// hands the room to the next member, and the last one out closes it (the
+/// owner's rule of 3 October 2026).
 pub async fn leave_room(pool: &PgPool, id: Uuid, user: Uuid) -> Result<Leave, StoreError> {
-    let closed: Option<RoomRow> = sqlx::query_as(concat!("update rooms set status = 'closed' where id = $1 and host_id = $2 and status = 'open' returning ", room_columns!()))
+    let row: Option<RoomRow> = sqlx::query_as(concat!(
+        "update rooms set \
+           host_id = case when host_id = $2 and cardinality(array_remove(members, $2)) > 0 \
+                          then (array_remove(members, $2))[1] else host_id end, \
+           status = case when cardinality(array_remove(members, $2)) = 0 then 'closed' else status end, \
+           members = array_remove(members, $2) \
+         where id = $1 and status = 'open' and $2 = any(members) returning ",
+        room_columns!()
+    ))
     .bind(id)
     .bind(user)
     .fetch_optional(pool)
     .await?;
-    if let Some(row) = closed {
-        return Ok(Leave::Closed(to_room(row)));
-    }
-    let left: Option<RoomRow> = sqlx::query_as(concat!("update rooms set members = array_remove(members, $2) where id = $1 and status = 'open' and $2 = any(members) returning ", room_columns!()))
+    Ok(match row {
+        None => Leave::NotMember,
+        Some(row) if row.6 == "closed" => Leave::Closed(to_room(row)),
+        Some(row) => Leave::Left(to_room(row)),
+    })
+}
+
+/// The host hands the room to another member. `None` when the caller is not
+/// the host of this open room or the new host is not in it.
+pub async fn set_room_host(
+    pool: &PgPool,
+    id: Uuid,
+    host: Uuid,
+    new_host: Uuid,
+) -> Result<Option<Room>, StoreError> {
+    let row: Option<RoomRow> = sqlx::query_as(concat!(
+        "update rooms set host_id = $3 \
+         where id = $1 and status = 'open' and host_id = $2 and $3 = any(members) returning ",
+        room_columns!()
+    ))
     .bind(id)
-    .bind(user)
+    .bind(host)
+    .bind(new_host)
     .fetch_optional(pool)
     .await?;
-    Ok(left.map_or(Leave::NotMember, |row| Leave::Left(to_room(row))))
+    Ok(row.map(to_room))
 }
 
 /// Every open room this user is in, so creating a new room can leave the old

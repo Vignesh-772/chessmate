@@ -922,7 +922,8 @@ fn the_first_room_start_asks_for_a_room_card_before_dealing() {
         out,
         vec![Out::Effect(Effect::ChargeRoomCard {
             room_id: ROOM,
-            host: user(1)
+            host: user(1),
+            game: 1,
         })],
         "nothing is dealt until the card is paid for"
     );
@@ -966,29 +967,39 @@ fn a_host_with_no_room_cards_is_told_and_nothing_starts() {
 }
 
 #[test]
-fn a_rematch_in_the_same_room_is_not_charged_again() {
+fn every_match_in_a_room_uses_a_room_card_and_counts_on_its_scoreboard() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
     hub.sync_room(room(&[1, 2], 2), Vec::new());
     start(&mut hub, 1, 10);
     hub.room_charged(ROOM, ChargeResult::Charged, 20);
-    send(&mut hub, 2, ClientMsg::Resign, 30);
+    let after = send(&mut hub, 2, ClientMsg::Resign, 30);
     assert!(
         !hub.room_in_play(ROOM),
         "the room is back in its lobby after the game"
     );
+    let board = to(&after, 1).into_iter().find_map(|m| match m {
+        ServerMsg::RoomUpdate { scoreboard, .. } => Some(scoreboard),
+        _ => None,
+    });
+    let board = board.expect("the lobby hears the scoreboard when a match ends");
+    assert_eq!(board.len(), 2, "both players are on it: {board:?}");
+    assert_eq!(
+        board.iter().map(|r| (r.wins, r.games)).collect::<Vec<_>>(),
+        vec![(1, 1), (0, 1)],
+        "the host won (the other resigned); both played one game"
+    );
 
     let again = start(&mut hub, 1, 40);
-    assert!(
-        !again.iter().any(|o| matches!(o, Out::Effect(_))),
-        "the card pays for the room, not for each game in it"
-    );
-    assert!(
-        to(&again, 2)
-            .iter()
-            .any(|m| matches!(m, ServerMsg::MatchFound { .. })),
-        "the rematch is dealt straight away"
+    assert_eq!(
+        again,
+        vec![Out::Effect(Effect::ChargeRoomCard {
+            room_id: ROOM,
+            host: user(1),
+            game: 2,
+        })],
+        "the second match asks for its own card (the owner's rule: every match uses one)"
     );
 }
 

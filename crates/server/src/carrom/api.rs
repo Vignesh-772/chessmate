@@ -52,6 +52,7 @@ pub fn router(state: CarromState) -> Router {
         .route("/ads/ssv", get(super::ad_rewards::ssv))
         .route("/rooms", post(super::rooms::create))
         .route("/rooms/join", post(super::rooms::join))
+        .route("/rooms/{id}/host", post(super::rooms::set_host))
         .route("/rooms/{id}", delete(super::rooms::leave))
         .route("/ws", get(super::ws::handler))
         .layer(middleware::from_fn_with_state(state.clone(), version_gate))

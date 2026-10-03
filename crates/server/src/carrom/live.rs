@@ -134,8 +134,12 @@ async fn apply(state: &CarromState, mut out: Vec<Out>, mut finished: Vec<Finishe
             return;
         }
         for effect in effects {
-            let Effect::ChargeRoomCard { room_id, host } = effect;
-            let result = match store::charge_room_card(&state.db, host, room_id).await {
+            let Effect::ChargeRoomCard {
+                room_id,
+                host,
+                game,
+            } = effect;
+            let result = match store::charge_room_card(&state.db, host, room_id, game).await {
                 Ok(store::Charge::Charged) => ChargeResult::Charged,
                 Ok(store::Charge::AlreadyCharged) => ChargeResult::AlreadyCharged,
                 Ok(store::Charge::NoCards) => ChargeResult::NoCards,

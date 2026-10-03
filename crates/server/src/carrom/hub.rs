@@ -11,11 +11,13 @@
 //! shot the client is aiming. A `shoot` names the number it was aimed at, so a
 //! retry after a dropped connection is recognisably the same shot.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use carrom_core::layout::{Kind, kind};
 use carrom_core::rules::Queen;
-use carrom_core::wire::{ClientMsg, EndReason, PlayerView, SeatView, ServerMsg, close_code};
+use carrom_core::wire::{
+    ClientMsg, EndReason, PlayerView, RoomScore, SeatView, ServerMsg, close_code,
+};
 use carrom_core::{GameConfig, GameState, Mode, ShotOutcome, Status, apply_shot, state_hash};
 use uuid::Uuid;
 
@@ -63,9 +65,13 @@ impl Default for Timing {
 /// Something only the caller can do, whose result comes back as an event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    /// Take one room card from the host for this room's first game, then call
+    /// Take one room card from the host for this room's next game, then call
     /// [`CarromHub::room_charged`].
-    ChargeRoomCard { room_id: Uuid, host: Uuid },
+    ChargeRoomCard {
+        room_id: Uuid,
+        host: Uuid,
+        game: u32,
+    },
 }
 
 // `Send` carries a whole `GameState` and the others are tiny. Boxing it would
@@ -222,10 +228,12 @@ struct Match {
 
 struct Lobby {
     snapshot: RoomSnapshot,
-    /// Whether the first game's room card has been taken. Later games in the
-    /// same room are free; the ledger key `room:{id}:start` guarantees it
-    /// even if this flag is lost to a restart.
-    charged: bool,
+    /// Matches started in this room. Every match costs the host one room
+    /// card (the owner's rule of 3 October 2026), charged under the ledger key
+    /// `room:{id}:game:{n}`, so a retried start never pays twice.
+    games: u32,
+    /// Each player's (wins, games) across this room's matches: the room scoreboard.
+    scores: BTreeMap<Uuid, (u32, u32)>,
     starting: bool,
     match_id: Option<Uuid>,
 }
@@ -416,7 +424,7 @@ impl CarromHub {
                 self.leave_queues(user);
                 Vec::new()
             }
-            ClientMsg::RoomStart { room_id } => self.room_start(user, &room_id, now),
+            ClientMsg::RoomStart { room_id } => self.room_start(user, &room_id),
             ClientMsg::Aim {
                 turn,
                 place,
@@ -538,7 +546,8 @@ impl CarromHub {
                     room_id,
                     Lobby {
                         snapshot,
-                        charged: false,
+                        games: 0,
+                        scores: BTreeMap::new(),
                         starting: false,
                         match_id: None,
                     },
@@ -564,7 +573,7 @@ impl CarromHub {
         out
     }
 
-    fn room_start(&mut self, user: Uuid, room_id: &str, now: u64) -> Vec<Out> {
+    fn room_start(&mut self, user: Uuid, room_id: &str) -> Vec<Out> {
         let Ok(room_id) = Uuid::parse_str(room_id) else {
             return vec![self.to(user, error("no_such_room", "that room does not exist"))];
         };
@@ -578,13 +587,11 @@ impl CarromHub {
             return vec![self.to(user, refusal)];
         }
         let lobby = self.lobbies.get_mut(&room_id).expect("checked above");
-        if lobby.charged {
-            return self.start_room_match(room_id, now);
-        }
         lobby.starting = true;
         vec![Out::Effect(Effect::ChargeRoomCard {
             room_id,
             host: user,
+            game: lobby.games + 1,
         })]
     }
 
@@ -623,7 +630,6 @@ impl CarromHub {
         let host = lobby.snapshot.host;
         match result {
             ChargeResult::Charged | ChargeResult::AlreadyCharged => {
-                lobby.charged = true;
                 if let Some(refusal) = self.why_not_start(room_id) {
                     return self.to_opt(host, refusal).into_iter().collect();
                 }
@@ -632,7 +638,7 @@ impl CarromHub {
             ChargeResult::NoCards => self
                 .to_opt(
                     host,
-                    error("no_room_cards", "starting a room needs a room card"),
+                    error("no_room_cards", "every match uses one room card"),
                 )
                 .into_iter()
                 .collect(),
@@ -654,6 +660,9 @@ impl CarromHub {
         let (match_id, out) = self.start_match(players, mode, Some((room_id, code)), now);
         if let Some(lobby) = self.lobbies.get_mut(&room_id) {
             lobby.match_id = match_id;
+            if match_id.is_some() {
+                lobby.games += 1;
+            }
         }
         out
     }
@@ -675,6 +684,21 @@ impl CarromHub {
                 }
             })
             .collect();
+        let scoreboard = snap
+            .members
+            .iter()
+            .enumerate()
+            .filter_map(|(seat, &user)| {
+                let &(wins, games) = lobby.scores.get(&user)?;
+                let view = self.player_view(seat as u8, user);
+                Some(RoomScore {
+                    public_id: view.public_id,
+                    name: view.name,
+                    wins,
+                    games,
+                })
+            })
+            .collect();
         let msg = ServerMsg::RoomUpdate {
             room_id: room_id.to_string(),
             code: snap.code.clone(),
@@ -684,6 +708,7 @@ impl CarromHub {
                 .position(|&m| m == snap.host)
                 .unwrap_or(0) as u8,
             seats,
+            scoreboard,
         };
         snap.members
             .iter()
@@ -1040,7 +1065,7 @@ impl CarromHub {
         };
         // Everybody who sat down hears the result, including anyone who
         // forfeited earlier: they are owed the ending of a game they were in.
-        let out: Vec<Out> = self.matches[&match_id]
+        let mut out: Vec<Out> = self.matches[&match_id]
             .seats
             .iter()
             .filter_map(|s| self.to_opt(s.user, msg.clone()))
@@ -1068,10 +1093,20 @@ impl CarromHub {
                 self.profiles.remove(&seat.user);
             }
         }
+        let mut room_scored = None;
         if let Some((room_id, _)) = &m.room
             && let Some(lobby) = self.lobbies.get_mut(room_id)
         {
             lobby.match_id = None;
+            // The room scoreboard: a game for everyone who sat down, a win for each winner.
+            for (p, seat) in m.seats.iter().enumerate() {
+                let entry = lobby.scores.entry(seat.user).or_insert((0, 0));
+                entry.1 += 1;
+                if winners.contains(&(p as u8)) {
+                    entry.0 += 1;
+                }
+            }
+            room_scored = Some(*room_id);
         }
         self.finished.push(FinishedMatch {
             match_id,
@@ -1091,6 +1126,9 @@ impl CarromHub {
                 .collect(),
             stats: m.stats,
         });
+        if let Some(room_id) = room_scored {
+            out.extend(self.room_update(room_id));
+        }
         out
     }
 

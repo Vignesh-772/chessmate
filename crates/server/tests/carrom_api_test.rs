@@ -238,20 +238,10 @@ async fn equipping_needs_ownership_and_the_right_slot() {
 }
 
 #[tokio::test]
-async fn a_room_needs_a_card_to_create_and_has_only_its_seats() {
+async fn a_room_is_free_to_create_and_has_only_its_seats() {
     let api = Api::start().await;
     let (host, guest, third) = (api.guest().await, api.guest().await, api.guest().await);
     let two = json!({"seats": 2, "mode": "freestyle"});
-    let (status, body) = api
-        .call("POST", "/rooms", Some(&host), Some(two.clone()))
-        .await;
-    assert_eq!(
-        (status, body["error"].as_str()),
-        (402, Some("no_room_cards")),
-        "{body}"
-    );
-
-    api.call("POST", "/daily/claim", Some(&host), None).await;
     let (status, room) = api.call("POST", "/rooms", Some(&host), Some(two)).await;
     assert_eq!(status, 200, "{room}");
     let (status, _) = api
@@ -274,8 +264,8 @@ async fn a_room_needs_a_card_to_create_and_has_only_its_seats() {
     assert_eq!((status, body["error"].as_str()), (409, Some("room_full")));
     let wallet = api.call("GET", "/wallet", Some(&host), None).await.1;
     assert_eq!(
-        wallet["room_cards"], 1,
-        "creating a room does not spend the card; starting it does"
+        wallet["room_cards"], 0,
+        "a host with no cards can still open a room: only starting a match spends one"
     );
     api.stop().await;
 }
@@ -529,5 +519,99 @@ async fn a_player_can_rename_themself_and_pick_an_avatar() {
         )
         .await;
     assert_eq!(status, 400, "only the shipped avatars can be picked");
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_room_outlives_its_host_hands_over_on_request_and_closes_when_empty() {
+    let api = Api::start().await;
+    let (host, friend, third) = (api.guest().await, api.guest().await, api.guest().await);
+    let (status, room) = api
+        .call(
+            "POST",
+            "/rooms",
+            Some(&host),
+            Some(json!({"seats": 4, "mode": "freestyle"})),
+        )
+        .await;
+    assert_eq!(status, 200, "creating a room is free: {room}");
+    let (id, code) = (
+        room["room_id"].as_str().unwrap().to_owned(),
+        room["code"].as_str().unwrap().to_owned(),
+    );
+    for who in [&friend, &third] {
+        let (status, body) = api
+            .call(
+                "POST",
+                "/rooms/join",
+                Some(who),
+                Some(json!({"code": code})),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let public_id = |token: &str| {
+        let api = &api;
+        let token = token.to_owned();
+        async move {
+            api.call("GET", "/me", Some(&token), None).await.1["user"]["public_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let (friend_id, third_id) = (public_id(&friend).await, public_id(&third).await);
+
+    let (status, _) = api
+        .call(
+            "POST",
+            &format!("/rooms/{id}/host"),
+            Some(&friend),
+            Some(json!({"public_id": third_id})),
+        )
+        .await;
+    assert_eq!(status, 403, "only the host can hand the room over");
+    let (status, _) = api
+        .call(
+            "POST",
+            &format!("/rooms/{id}/host"),
+            Some(&host),
+            Some(json!({"public_id": friend_id})),
+        )
+        .await;
+    assert_eq!(status, 204, "the host hands the room to a member");
+
+    let (status, _) = api
+        .call("DELETE", &format!("/rooms/{id}"), Some(&friend), None)
+        .await;
+    assert_eq!(status, 204, "the new host leaves");
+    let (status, _) = api
+        .call(
+            "POST",
+            &format!("/rooms/{id}/host"),
+            Some(&host),
+            Some(json!({"public_id": third_id})),
+        )
+        .await;
+    assert_eq!(
+        status, 204,
+        "the next member in seat order (the first host) is host again, and can hand over"
+    );
+
+    for who in [&host, &third] {
+        let (status, _) = api
+            .call("DELETE", &format!("/rooms/{id}"), Some(who), None)
+            .await;
+        assert_eq!(status, 204);
+    }
+    let (status, _) = api
+        .call(
+            "POST",
+            "/rooms/join",
+            Some(&friend),
+            Some(json!({"code": code})),
+        )
+        .await;
+    assert_ne!(status, 200, "the last one out closed the room");
     api.stop().await;
 }

@@ -107,15 +107,8 @@ pub async fn create(
             "a room has 2 or 4 seats",
         ));
     }
-    // Checked here, charged at the first start (api.md). Creating a room you
-    // could never start would only strand whoever joined it.
-    if store::wallet(&state.db, host).await?.room_cards < 1 {
-        return Err(ApiError::new(
-            StatusCode::PAYMENT_REQUIRED,
-            "no_room_cards",
-            "creating a room needs a room card",
-        ));
-    }
+    // Creating a room is free; each match uses one of the host's room cards
+    // when it starts (the owner's rule of 3 October 2026).
     leave_others(&state, host, None).await?;
     let mode = serde_json::to_value(request.mode)
         .ok()
@@ -198,5 +191,41 @@ pub async fn leave(
             mirror(&state, outcome).await;
             Ok(StatusCode::NO_CONTENT)
         }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HostRequest {
+    /// The member who becomes host.
+    pub public_id: String,
+}
+
+/// The host hands the room to another member (owner's rule: the host can swap).
+pub async fn set_host(
+    State(state): State<CarromState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    ApiJson(request): ApiJson<HostRequest>,
+) -> Result<StatusCode, ApiError> {
+    let me = caller(&state, &headers)?;
+    let target = crate::store::user_by_public_id(&state.db, &request.public_id)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "no_such_player",
+                "that player is not in the room",
+            )
+        })?;
+    match store::set_room_host(&state.db, id, me, target.id).await? {
+        Some(room) => {
+            sync(&state, &room).await;
+            Ok(StatusCode::NO_CONTENT)
+        }
+        None => Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "not_host",
+            "only the host can hand the room to someone in it",
+        )),
     }
 }
