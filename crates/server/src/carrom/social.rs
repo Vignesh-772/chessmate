@@ -62,6 +62,16 @@ async fn are_friends(pool: &PgPool, a: Uuid, b: Uuid) -> Result<bool, ApiError> 
 }
 
 type PersonRow = (Uuid, String, String, Option<String>);
+type RequestRow = (i64, String, String, Option<String>, DateTime<Utc>);
+type NotificationRow = (
+    i64,
+    String,
+    String,
+    String,
+    Value,
+    Option<DateTime<Utc>>,
+    DateTime<Utc>,
+);
 
 pub async fn list(
     State(state): State<CarromState>,
@@ -76,7 +86,7 @@ pub async fn list(
     .fetch_all(&state.db)
     .await
     .map_err(db)?;
-    let incoming: Vec<(i64, String, String, Option<String>, DateTime<Utc>)> = sqlx::query_as(
+    let incoming: Vec<RequestRow> = sqlx::query_as(
         "select r.id, u.public_id, u.display_name, p.avatar, r.created_at from friend_requests r join users u on u.id = r.from_user \
          left join profiles p on p.user_id = u.id where r.to_user = $1 and r.status = 'pending' order by r.created_at desc",
     )
@@ -369,7 +379,7 @@ pub async fn inbox(
     Query(q): Query<InboxQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let me = current_user(&state, &headers).await?.id;
-    let rows: Vec<(i64, String, String, String, Value, Option<DateTime<Utc>>, DateTime<Utc>)> = sqlx::query_as(
+    let rows: Vec<NotificationRow> = sqlx::query_as(
         "select id, kind, title, body, data, read_at, created_at from notifications where user_id = $1 order by created_at desc limit $2",
     )
     .bind(me)
