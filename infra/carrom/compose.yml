@@ -1,0 +1,73 @@
+# What runs on Carrom's API host (api.vickyapp.in).
+#
+# Its own instance, not ChessMate's: the multi-app binary always boots chess
+# too and migrates whatever DATABASE_URL names, so sharing the chess box would
+# mean either touching chess's database or running two servers behind one
+# Caddy. Here chess points at an empty database nobody uses, and Caddy only
+# lets /carrom/* in. The day chess moves onto this binary, the two hosts merge.
+
+name: carrom
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: carrom
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # The chess half of the binary needs a database to migrate; it is never
+      # reachable from outside (see the Caddyfile). The carrom database is
+      # created by the server on first boot.
+      POSTGRES_DB: chess_unused
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U carrom -d chess_unused"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  server:
+    image: ${IMAGE}
+    restart: unless-stopped
+    depends_on:
+      postgres: {condition: service_healthy}
+      valkey: {condition: service_healthy}
+    environment:
+      DATABASE_URL: postgres://carrom:${POSTGRES_PASSWORD}@postgres:5432/chess_unused
+      DATABASE_URL_CARROM: postgres://carrom:${POSTGRES_PASSWORD}@postgres:5432/carrom
+      VALKEY_URL: redis://valkey:6379
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET_CARROM: ${JWT_SECRET_CARROM}
+      # The Android app mints Google ID tokens for the WEB client of the
+      # carrom-guys Firebase project. Empty until that client exists: Google
+      # sign-in answers unknown_provider, guest accounts work.
+      CARROM_GOOGLE_CLIENT_IDS: ${CARROM_GOOGLE_CLIENT_IDS:-}
+      # Enables /carrom/admin. Unset means no admin endpoints at all.
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      RUST_LOG: server=info,tower_http=warn
+    expose: ["8080"]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [server]
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+
+volumes:
+  pgdata:
+  caddydata:
+  caddyconfig:
