@@ -2,7 +2,8 @@
 # Carrom on the shared API host (the chessmate-api instance), over SSM.
 #
 #   infra/carrom/ship.sh build      build carrom-server:latest locally
-#   infra/carrom/ship.sh install    first time: copy the kit to /opt/carrom and run host/install.sh
+#   infra/carrom/ship.sh install ENV  first time: copy the kit and the .env file ENV
+#                                     (from the secrets repo) to /opt/carrom, run host/install.sh
 #   infra/carrom/ship.sh            build, push, and restart Carrom on the new image
 #
 # Restarting ends Carrom rooms and matches in progress (they live in memory);
@@ -51,7 +52,9 @@ build)
     build
     ;;
 install)
-    script="mkdir -p /opt/carrom && cd /opt/carrom"
+    env_file=${2:?usage: ship.sh install path/to/carrom.env}
+    script="mkdir -p /opt/carrom && cd /opt/carrom && umask 077"
+    script+=" && echo $(base64 < "$env_file" | tr -d '\n') | base64 -d > .env"
     for f in compose.yml Caddyfile.block host/deploy.sh host/backup.sh host/install.sh; do
         script+=" && echo $(base64 < "$here/$f" | tr -d '\n') | base64 -d > $(basename "$f")"
     done

@@ -2,8 +2,8 @@
 #
 # Its own compose project, database and cache: nothing here reads or writes
 # ChessMate's containers or volumes. The one shared piece is ChessMate's Caddy,
-# which already owns ports 80/443; the server joins chessmate_default so that
-# Caddy can reach it as carrom-server-1 (see Caddyfile.block).
+# which already owns ports 80/443; the carrom service joins chessmate_default
+# so that Caddy can reach it as carrom-server-1 (see Caddyfile.block).
 #
 # The multi-app binary always boots chess too and migrates whatever
 # DATABASE_URL names, so chess here points at an empty database in Carrom's own
@@ -38,8 +38,13 @@ services:
       timeout: 3s
       retries: 10
 
-  server:
+  # Not called "server": compose gives every container its service name as a
+  # DNS alias on each network it joins, and on chessmate_default "server" is
+  # what ChessMate's Caddy proxies to. A second "server" there would take a
+  # share of chess traffic.
+  carrom:
     image: ${IMAGE}
+    container_name: carrom-server-1
     restart: unless-stopped
     depends_on:
       postgres: {condition: service_healthy}

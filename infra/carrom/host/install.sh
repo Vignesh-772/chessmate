@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runs ON the shared API host, once: installs Carrom beside ChessMate.
-# Expects compose.yml, Caddyfile.block, deploy.sh and backup.sh in /opt/carrom
-# (ship.sh install puts them there). Safe to re-run.
+# Expects compose.yml, Caddyfile.block, deploy.sh, backup.sh and .env in
+# /opt/carrom (ship.sh install puts the files there; .env comes from the
+# owner's secrets repo). Safe to re-run.
 #
 # The only thing it changes outside /opt/carrom is ChessMate's Caddyfile, and
 # only by appending the api.vickyapp.in block: validated before Caddy reloads
@@ -10,6 +11,7 @@
 set -euo pipefail
 cd /opt/carrom
 chmod +x deploy.sh backup.sh
+chmod 600 .env
 
 bash deploy.sh
 
