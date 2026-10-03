@@ -23,6 +23,7 @@ pub mod db;
 pub mod hub;
 pub mod iap;
 pub mod live;
+pub mod play_games;
 pub mod profile;
 pub mod progress;
 pub mod progress_api;
@@ -50,6 +51,9 @@ pub struct CarromState {
     /// AdMob callback verification. Verifies by default; `main` reads
     /// `ADS_SSV_MODE` and starts the hourly key refresh.
     pub ads: Arc<ads::SsvVerifier>,
+    /// Play Games sign-in. None until `main` finds its client id and secret,
+    /// and then `play_games` answers as an unconfigured provider.
+    pub play_games: Option<Arc<play_games::PlayGames>>,
 }
 
 impl CarromState {
@@ -70,6 +74,7 @@ impl CarromState {
             admin_token: None,
             store_verifier: Arc::new(iap::FakeStore),
             ads: Arc::new(ads::SsvVerifier::new(ads::SsvMode::Verify)),
+            play_games: None,
         }
     }
 

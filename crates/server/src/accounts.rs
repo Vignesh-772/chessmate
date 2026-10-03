@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::api::{ApiError, Verifiers};
 use crate::auth::jwt::{AgeBracket, Jwt, RefreshToken};
-use crate::auth::verifier::VerifyError;
+use crate::auth::verifier::{VerifiedIdentity, VerifyError};
 use crate::store::{self, RefreshOutcome};
 
 /// One app's view of the account machinery.
@@ -62,7 +62,24 @@ impl Accounts<'_> {
                 ),
                 other => ApiError::new(StatusCode::UNAUTHORIZED, "bad_identity", other.to_string()),
             })?;
+        self.exchange_verified(identity, request.age_bracket, request.display_name)
+            .await
+    }
 
+    /// As [`Accounts::exchange`], for an identity the caller has already
+    /// verified. For providers whose check is a network round trip (carrom's
+    /// Play Games), which the synchronous [`Verifiers`] cannot make. Every
+    /// rule after verification is this one function's, whichever way the
+    /// identity arrived.
+    ///
+    /// # Errors
+    /// `age_bracket_required`, or a store failure.
+    pub async fn exchange_verified(
+        &self,
+        identity: VerifiedIdentity,
+        age_bracket: Option<&str>,
+        display_name: Option<&str>,
+    ) -> Result<SignedIn, ApiError> {
         let existing =
             store::user_for_identity(self.db, &identity.provider, &identity.subject).await?;
 
@@ -71,22 +88,18 @@ impl Accounts<'_> {
             None => {
                 // First sight of this identity: the age gate must be answered now.
                 // Defaulting it would be choosing on a child's behalf.
-                let bracket = request
-                    .age_bracket
-                    .and_then(AgeBracket::parse)
-                    .ok_or_else(|| {
-                        ApiError::new(
-                            StatusCode::BAD_REQUEST,
-                            "age_bracket_required",
-                            "a new account must state its age bracket",
-                        )
-                    })?;
+                let bracket = age_bracket.and_then(AgeBracket::parse).ok_or_else(|| {
+                    ApiError::new(
+                        StatusCode::BAD_REQUEST,
+                        "age_bracket_required",
+                        "a new account must state its age bracket",
+                    )
+                })?;
 
                 // A generated name rather than "Player". A leaderboard and a game
                 // history full of identical names is unreadable, and it makes the
                 // account read as a placeholder rather than as yours.
-                let name = request
-                    .display_name
+                let name = display_name
                     .map(str::to_owned)
                     .filter(|n| !n.trim().is_empty())
                     .or_else(|| identity.display_name.clone())
@@ -213,7 +226,19 @@ impl Accounts<'_> {
                     other.to_string(),
                 ),
             })?;
+        self.link_verified(user_id, &identity).await
+    }
 
+    /// As [`Accounts::link`], for an identity the caller has already verified
+    /// (see [`Accounts::exchange_verified`]).
+    ///
+    /// # Errors
+    /// `identity_taken`, `no_such_user`, or a store failure.
+    pub async fn link_verified(
+        &self,
+        user_id: Uuid,
+        identity: &VerifiedIdentity,
+    ) -> Result<store::User, ApiError> {
         store::link_identity(self.db, user_id, &identity.provider, &identity.subject).await?;
 
         store::user(self.db, user_id).await?.ok_or_else(|| {

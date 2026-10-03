@@ -14,10 +14,11 @@ use uuid::Uuid;
 use super::CarromState;
 use super::catalog;
 use super::config::{CarromConfig, Gate};
+use super::play_games::{self, PlayGamesError};
 use super::store::{self, EconomyError};
 use crate::accounts::{Accounts, Credentials, SignedIn};
 use crate::api::{ApiError, ApiJson, token_rejection};
-use crate::auth::jwt::ACCESS_TOKEN_TTL;
+use crate::auth::jwt::{ACCESS_TOKEN_TTL, AgeBracket};
 use crate::config::Platform;
 
 pub fn router(state: CarromState) -> Router {
@@ -356,18 +357,116 @@ async fn exchange(
     State(state): State<CarromState>,
     ApiJson(request): ApiJson<ExchangeRequest>,
 ) -> Result<Json<Session>, ApiError> {
-    let signed_in = accounts(&state)
-        .exchange(Credentials {
-            provider: &request.provider,
-            token: &request.token,
-            age_bracket: request.age_bracket.as_deref(),
-            display_name: request.display_name.as_deref(),
-        })
-        .await?;
+    let signed_in = if request.provider == play_games::PROVIDER {
+        exchange_play_games(&state, &request).await?
+    } else {
+        accounts(&state)
+            .exchange(Credentials {
+                provider: &request.provider,
+                token: &request.token,
+                age_bracket: request.age_bracket.as_deref(),
+                display_name: request.display_name.as_deref(),
+            })
+            .await?
+    };
     if let Some(fingerprint) = request.device_fingerprint.as_deref() {
         store::record_device(&state.db, signed_in.user.id, fingerprint).await?;
     }
     session(&state, signed_in).await
+}
+
+/// Play Games sign-in: the code is checked with Google first, then the shared
+/// account rules run on the identity it names (contract §4).
+///
+/// Google redeems a code once, and a first sign-in spends it before learning
+/// the account is new. So a sign-in that stops at `age_bracket_required`
+/// keeps the identity for the retry that answers the age gate with the same
+/// code; any other retry needs a fresh code.
+async fn exchange_play_games(
+    state: &CarromState,
+    request: &ExchangeRequest,
+) -> Result<SignedIn, ApiError> {
+    let play = state
+        .play_games
+        .as_deref()
+        .ok_or_else(|| play_games_not_configured(Endpoint::Exchange))?;
+    let identity = match play.take_awaiting_age(&request.token) {
+        Some(identity) => identity,
+        None => play
+            .verify(&request.token)
+            .await
+            .map_err(|e| play_games_error(e, Endpoint::Exchange))?,
+    };
+    // Named after the Play Games profile only when the app sent no name, the
+    // name passes carrom's own rules, and the account is not a child's:
+    // children keep the name the game gives them, as PATCH /me enforces.
+    let child =
+        request.age_bracket.as_deref().and_then(AgeBracket::parse) == Some(AgeBracket::Under13);
+    let mut account = identity.clone();
+    account.display_name = account
+        .display_name
+        .filter(|_| !child)
+        .and_then(|name| super::profile::check_name(&name).ok());
+    let signed_in = accounts(state)
+        .exchange_verified(
+            account,
+            request.age_bracket.as_deref(),
+            request.display_name.as_deref(),
+        )
+        .await;
+    if let Err(error) = &signed_in
+        && error.code() == "age_bracket_required"
+    {
+        play.await_age(&request.token, identity);
+    }
+    signed_in
+}
+
+/// Which endpoint a Play Games failure is answered on. Each answers in the
+/// codes it already uses for Google, so the app reads one vocabulary per
+/// endpoint whatever the provider.
+#[derive(Clone, Copy)]
+enum Endpoint {
+    Exchange,
+    Link,
+}
+
+fn play_games_not_configured(endpoint: Endpoint) -> ApiError {
+    match endpoint {
+        Endpoint::Exchange => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "unknown_provider",
+            format!("no verifier for `{}`", play_games::PROVIDER),
+        ),
+        Endpoint::Link => ApiError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "provider_not_configured",
+            format!(
+                "{} sign-in is not set up on this server yet",
+                play_games::PROVIDER
+            ),
+        ),
+    }
+}
+
+fn play_games_error(error: PlayGamesError, endpoint: Endpoint) -> ApiError {
+    match (error, endpoint) {
+        (error @ PlayGamesError::Refused(_), Endpoint::Exchange) => {
+            ApiError::new(StatusCode::UNAUTHORIZED, "bad_identity", error.to_string())
+        }
+        (error @ PlayGamesError::Refused(_), Endpoint::Link) => ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "bad_identity_token",
+            error.to_string(),
+        ),
+        // Not the player's fault and not a bad code: say so, so the app
+        // offers a retry rather than telling them their account is wrong.
+        (error @ PlayGamesError::Unavailable(_), _) => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "provider_unavailable",
+            error.to_string(),
+        ),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -395,9 +494,21 @@ async fn link(
     ApiJson(request): ApiJson<LinkRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let me = caller(&state, &headers)?;
-    let user = accounts(&state)
-        .link(me, &request.provider, &request.token)
-        .await?;
+    let user = if request.provider == play_games::PROVIDER {
+        let play = state
+            .play_games
+            .as_deref()
+            .ok_or_else(|| play_games_not_configured(Endpoint::Link))?;
+        let identity = play
+            .verify(&request.token)
+            .await
+            .map_err(|e| play_games_error(e, Endpoint::Link))?;
+        accounts(&state).link_verified(me, &identity).await?
+    } else {
+        accounts(&state)
+            .link(me, &request.provider, &request.token)
+            .await?
+    };
     Ok(Json(json!({ "user": UserView::from(user) })))
 }
 

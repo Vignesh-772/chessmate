@@ -144,6 +144,14 @@ impl ApiError {
         }
     }
 
+    /// The machine-readable code, for a caller that reacts to one error
+    /// differently (carrom remembers a Play Games identity across the age
+    /// gate).
+    #[must_use]
+    pub(crate) fn code(&self) -> &'static str {
+        self.code
+    }
+
     /// Adds a field to the error body. `error` and `message` cannot be
     /// replaced this way: every client reads those two.
     #[must_use]

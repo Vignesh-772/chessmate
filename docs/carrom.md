@@ -35,6 +35,8 @@ and `ws://localhost:8080/carrom/v1/ws`. From an Android emulator use
 | `DATABASE_URL_CARROM` | `postgres://chessmate:chessmate@localhost:5432/carrom` | Carrom's own database. It is created if missing when the role may create databases. |
 | `JWT_SECRET_CARROM` | development secret, with a warning | Signs carrom sessions. Must differ from `JWT_SECRET` in production. |
 | `CARROM_GOOGLE_CLIENT_IDS` | unset, which disables Google sign-in | Comma-separated. List both the web and iOS client ids (see CLAUDE.md). |
+| `CARROM_PLAY_GAMES_CLIENT_ID`, `CARROM_PLAY_GAMES_CLIENT_SECRET` | unset, which disables Play Games sign-in | The carrom-guys project's web OAuth client, the one the app passes to `requestServerSideAccess`. |
+| `CARROM_PLAY_GAMES_TOKEN_URL`, `CARROM_PLAY_GAMES_PLAYER_URL` | Google's | Only to point Play Games sign-in at a local stand-in. |
 | `ADMIN_TOKEN` | unset, which makes config read-only | Shared with chess. Enables `PUT /carrom/v1/app-config` and the admin API. |
 | `CARROM_CONFIG_SOURCE` | unset, which is the database | `firebase` serves the config from the carrom-guys project's Remote Config server template (below). |
 | `CARROM_FIREBASE_SERVICE_ACCOUNT_FILE`, `CARROM_FIREBASE_SERVICE_ACCOUNT` | unset | The service account Remote Config is read as: a path, or inline JSON. A missing, unreadable or empty file falls back to the inline one, and with neither the server logs an error and reads the database. |
@@ -116,7 +118,7 @@ from `/auth/exchange`, whose `aud` is `carrom`. A chess token gets
 |---|---|
 | `GET /health` | Carrom's database only. The root `/health` stays chess's. |
 | `GET /app-config`, `PUT /app-config` | Has an ETag, so an unchanged document costs a 304. PUT needs the `x-admin-token` header. |
-| `POST /auth/exchange`, `/auth/refresh`, `/auth/link` | Same rules as chess: the age gate on first sign-in, and rotating refresh tokens with reuse detection. |
+| `POST /auth/exchange`, `/auth/refresh`, `/auth/link` | Same rules as chess: the age gate on first sign-in, and rotating refresh tokens with reuse detection. Providers `device`, `google` and `play_games` (below). |
 | `GET /me`, `DELETE /me` | Delete has a 24 h grace period, and signing in again cancels it. |
 | `GET /catalog`, `GET /wallet` | Wallet includes the last 20 ledger lines that moved coins or room cards. The room-card price is the config's `room_cards.price_coins`. |
 | `POST /shop/buy`, `POST /shop/equip` | Buy needs an `idempotency_key`. Errors are `402 insufficient_funds` and `409 already_owned`. Equip also takes the cosmetics progression grants: carrom-core's `progression.json` items and the Journey's chapter boards. The shop sells nothing progression awards. |
@@ -138,6 +140,31 @@ Every request may carry `platform`/`build`, as query parameters or as
 `x-client-platform`/`x-client-build` headers. A build below
 `min_supported_build` gets `426 update_required`, and the socket is closed with
 4001.
+
+## Play Games sign-in
+
+The app sends a Play Games server auth code as `token` with `provider:
+"play_games"`. The server trades it at Google's token endpoint for an access
+token (the web client's id and secret, `redirect_uri` empty), asks
+`games/v1/players/me` who it belongs to, and the identity is `play_games` /
+`playerId` (`carrom/play_games.rs`). The shared `Verifiers` are synchronous
+JWT checks, so carrom's handlers verify the code first and pass the identity
+to `Accounts::exchange_verified` / `link_verified`, where every other rule
+lives.
+
+- A new account takes the Play Games display name when the app sends none,
+  unless it is a child's (`under_13` keeps a generated name) or the name fails
+  carrom's name rules.
+- Google redeems a code once, and a first sign-in spends it before learning
+  the account is new. A sign-in that stops at `400 age_bracket_required`
+  remembers the player for 10 minutes, so the retry that answers the age gate
+  may send the same code. Every other retry needs a fresh code.
+- Errors are the ones each endpoint already uses for Google. Exchange: `401
+  bad_identity` for a code Google refuses, `400 unknown_provider` when the
+  client id or secret is unset. Link: `401 bad_identity_token`, `501
+  provider_not_configured`, and `409 identity_taken` when the player belongs
+  to another account. Both: `503 provider_unavailable` when Google cannot be
+  reached or refuses our client.
 
 ## The socket
 

@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use axum::Json;
 use axum::body::Body;
 use axum::http::{Request, header};
 use http_body_util::BodyExt;
@@ -1006,5 +1007,275 @@ async fn friends_are_added_by_code_and_invited_to_rooms_through_the_inbox() {
         0
     );
     let _ = asha_code;
+    api.stop().await;
+}
+
+// ---- Play Games sign-in ------------------------------------------------------
+
+/// A stand-in for Google's token endpoint and Games' `players/me`.
+///
+/// A code `good:<n>:<nonce>` belongs to player `player-<n>`, shown as
+/// `Player <n>` (`good:short:<nonce>` is shown as `Q`, too short for a carrom
+/// name). Each code redeems once, as Google's do. Anything else, or the wrong
+/// client, is `400 invalid_grant`.
+async fn mock_google() -> String {
+    use axum::extract::Form;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{Arc, Mutex};
+
+    let spent = Arc::new(Mutex::new(HashSet::<String>::new()));
+    let app = axum::Router::new()
+        .route(
+            "/token",
+            post(move |Form(form): Form<HashMap<String, String>>| {
+                let spent = spent.clone();
+                async move {
+                    let field = |k: &str| form.get(k).map(String::as_str);
+                    let client_ok = field("grant_type") == Some("authorization_code")
+                        && field("client_id") == Some("test-client")
+                        && field("client_secret") == Some("test-secret")
+                        && field("redirect_uri") == Some("");
+                    let code = field("code").unwrap_or_default().to_owned();
+                    let player = code
+                        .strip_prefix("good:")
+                        .and_then(|rest| rest.split(':').next())
+                        .map(str::to_owned);
+                    match player {
+                        Some(player) if client_ok && spent.lock().unwrap().insert(code) => {
+                            Json(json!({"access_token": format!("at:{player}"), "expires_in": 3599, "token_type": "Bearer"}))
+                                .into_response()
+                        }
+                        _ => (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_grant"})))
+                            .into_response(),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/players/me",
+            get(|headers: HeaderMap| async move {
+                let player = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer at:"))
+                    .map(str::to_owned);
+                match player {
+                    Some(player) => {
+                        let name = if player == "short" {
+                            "Q".to_owned()
+                        } else {
+                            format!("Player {player}")
+                        };
+                        Json(json!({"kind": "games#player", "playerId": format!("player-{player}"), "displayName": name}))
+                            .into_response()
+                    }
+                    None => StatusCode::UNAUTHORIZED.into_response(),
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
+/// As `Api::start`, with Play Games sign-in pointed at `base`.
+async fn api_with_play_games(base: &str) -> Api {
+    let api = Api::start().await;
+    let mut state = CarromState::new(api.pool.clone(), b"carrom-api-test", Duration::ZERO);
+    state.play_games = Some(std::sync::Arc::new(
+        server::carrom::play_games::PlayGames::new("test-client".into(), "test-secret".into())
+            .with_endpoints(format!("{base}/token"), format!("{base}/players/me")),
+    ));
+    Api {
+        app: axum::Router::new().nest("/carrom/v1", server::carrom::api::router(state)),
+        ..api
+    }
+}
+
+#[tokio::test]
+async fn play_games_signs_in_a_new_player_and_the_same_player_again() {
+    let api = api_with_play_games(&mock_google().await).await;
+    let first = json!({"provider": "play_games", "token": "good:1:a"});
+    let (status, body) = api
+        .call("POST", "/auth/exchange", None, Some(first.clone()))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("age_bracket_required")),
+        "a new account answers the age gate, as device and google do: {body}"
+    );
+
+    // The same code again, now with the age: Google has already spent it, so
+    // the server must remember what it said.
+    let mut answered = first.clone();
+    answered["age_bracket"] = json!("adult");
+    let (status, body) = api
+        .call("POST", "/auth/exchange", None, Some(answered.clone()))
+        .await;
+    assert_eq!(
+        status, 200,
+        "the retry that answers the age gate signs in: {body}"
+    );
+    let id = body["user"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        body["user"]["name"], "Player 1",
+        "a new account with no name sent takes its Play Games name: {body}"
+    );
+    assert_eq!(body["user"]["guest"], false, "{body}");
+    assert!(body["access_token"].is_string() && body["refresh_token"].is_string());
+
+    let (status, body) = api
+        .call("POST", "/auth/exchange", None, Some(answered))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (401, Some("bad_identity")),
+        "a code signs in once: {body}"
+    );
+
+    let again = json!({"provider": "play_games", "token": "good:1:b"});
+    let (status, body) = api.call("POST", "/auth/exchange", None, Some(again)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["user"]["id"], id,
+        "the same Play Games player is the same account, with no age asked: {body}"
+    );
+
+    let named = json!({"provider": "play_games", "token": "good:2:a", "age_bracket": "adult", "display_name": "Chennai Ace"});
+    let (_, body) = api.call("POST", "/auth/exchange", None, Some(named)).await;
+    assert_eq!(
+        body["user"]["name"], "Chennai Ace",
+        "a name the app sends wins over the Play Games one: {body}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_play_games_name_is_used_only_when_carrom_would_allow_it() {
+    let api = api_with_play_games(&mock_google().await).await;
+    let child = json!({"provider": "play_games", "token": "good:3:a", "age_bracket": "under_13"});
+    let (status, body) = api.call("POST", "/auth/exchange", None, Some(child)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_ne!(
+        body["user"]["name"], "Player 3",
+        "a child's account keeps a name the game gives it, never free text: {body}"
+    );
+    let short = json!({"provider": "play_games", "token": "good:short:a", "age_bracket": "adult"});
+    let (status, body) = api.call("POST", "/auth/exchange", None, Some(short)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_ne!(
+        body["user"]["name"], "Q",
+        "a Play Games name that breaks carrom's name rules is not used: {body}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn play_games_links_to_a_guest_and_never_takes_a_player_from_another_account() {
+    let api = api_with_play_games(&mock_google().await).await;
+    let ada = api.guest().await;
+    let ada_id = api.user_id(&ada).await;
+    let link = |code: &str| json!({"provider": "play_games", "token": code});
+
+    let (status, body) = api
+        .call("POST", "/auth/link", Some(&ada), Some(link("good:5:a")))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["user"]["id"],
+        ada_id.to_string(),
+        "returns {{user}}: {body}"
+    );
+
+    let (status, body) = api
+        .call("POST", "/auth/exchange", None, Some(link("good:5:b")))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["user"]["id"],
+        ada_id.to_string(),
+        "signing in with the linked player reaches the guest's account and its progress: {body}"
+    );
+
+    let (status, _) = api
+        .call("POST", "/auth/link", Some(&ada), Some(link("good:5:c")))
+        .await;
+    assert_eq!(status, 200, "linking a player already ours is fine");
+
+    let bo = api.guest().await;
+    let (status, body) = api
+        .call("POST", "/auth/link", Some(&bo), Some(link("good:5:d")))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("identity_taken")),
+        "a player who belongs to another account is refused, not moved: {body}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_play_games_code_google_refuses_is_a_bad_identity_on_each_endpoint() {
+    let api = api_with_play_games(&mock_google().await).await;
+    let bad = json!({"provider": "play_games", "token": "made-up", "age_bracket": "adult"});
+    let (status, body) = api
+        .call("POST", "/auth/exchange", None, Some(bad.clone()))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (401, Some("bad_identity")),
+        "exchange answers a refused code as it answers a bad Google token: {body}"
+    );
+    let token = api.guest().await;
+    let (status, body) = api
+        .call("POST", "/auth/link", Some(&token), Some(bad))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (401, Some("bad_identity_token")),
+        "link answers it as it answers a bad Google token: {body}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn play_games_unreachable_is_a_retry_not_a_bad_code() {
+    // Nothing listens on the discard port, so the connection is refused.
+    let api = api_with_play_games("http://127.0.0.1:9").await;
+    let code = json!({"provider": "play_games", "token": "good:6:a", "age_bracket": "adult"});
+    let (status, body) = api.call("POST", "/auth/exchange", None, Some(code)).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (503, Some("provider_unavailable")),
+        "Google being down is not the player's code being bad: {body}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn play_games_without_a_client_secret_is_an_unconfigured_provider() {
+    let api = Api::start().await;
+    let code = json!({"provider": "play_games", "token": "good:7:a", "age_bracket": "adult"});
+    let (status, body) = api
+        .call("POST", "/auth/exchange", None, Some(code.clone()))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("unknown_provider")),
+        "exchange answers as it does for Google with no client ids: {body}"
+    );
+    let token = api.guest().await;
+    let (status, body) = api
+        .call("POST", "/auth/link", Some(&token), Some(code))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (501, Some("provider_not_configured")),
+        "link answers as it does for Google with no client ids: {body}"
+    );
     api.stop().await;
 }
