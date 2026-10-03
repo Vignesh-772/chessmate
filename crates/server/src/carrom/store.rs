@@ -6,7 +6,7 @@
 //! replayed idempotency key inserts nothing. Nothing here reads a balance and
 //! then writes one.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -19,6 +19,9 @@ use crate::store::StoreError;
 pub struct Wallet {
     pub coins: i64,
     pub room_cards: i64,
+    /// When the next free room card arrives; absent while the refill is not running.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_card_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -135,14 +138,103 @@ pub async fn ensure_account(pool: &PgPool, user: Uuid) -> Result<(), StoreError>
     Ok(())
 }
 
+// ---- room-card refill ------------------------------------------------------
+
+/// Minutes between free room cards (the owner's rule: 4 cards in 2 hours).
+pub const REFILL_MINUTES: i64 = 30;
+/// The refill runs only while a player holds fewer than this many cards.
+pub const REFILL_CAP: i64 = 4;
+
+/// What the refill owes a player holding `cards` whose clock started at
+/// `clock`: the cards to credit, and the clock afterwards (`None` = stopped).
+/// Pure, so the arithmetic is tested without a database.
+#[must_use]
+pub fn refill_due(
+    cards: i64,
+    clock: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> (i64, Option<DateTime<Utc>>) {
+    if cards >= REFILL_CAP {
+        return (0, None);
+    }
+    let Some(start) = clock else {
+        return (0, Some(now));
+    };
+    let step = Duration::minutes(REFILL_MINUTES);
+    let ticks = ((now - start).num_seconds() / step.num_seconds()).max(0);
+    let credit = ticks.min(REFILL_CAP - cards);
+    if cards + credit >= REFILL_CAP {
+        return (credit, None);
+    }
+    (
+        credit,
+        Some(start + step * i32::try_from(credit).unwrap_or(0)),
+    )
+}
+
+/// Credits any refill that is due and keeps the clock; returns when the next
+/// free card arrives. Lazy: it runs whenever a wallet is read, under the
+/// wallet's row lock, and the ledger key (the tick the clock started at)
+/// makes a repeat pay nothing.
+pub async fn refill(
+    pool: &PgPool,
+    user: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, StoreError> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(i64, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "select room_cards, cards_refill_at from wallets where user_id = $1 for update",
+    )
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((cards, clock)) = row else {
+        return Ok(None);
+    };
+    let (credit, next) = refill_due(cards, clock, now);
+    if let (true, Some(start)) = (credit > 0, clock) {
+        let key = format!("refill:{user}:{}", start.timestamp());
+        post(
+            &mut tx,
+            &Entry {
+                user,
+                coins: 0,
+                room_cards: credit,
+                reason: "refill",
+                reference: None,
+                key: &key,
+            },
+        )
+        .await
+        .map_err(|e| match e {
+            EconomyError::Store(e) => e,
+            other => StoreError::Corrupt(other.to_string()),
+        })?;
+    }
+    if next != clock {
+        sqlx::query("update wallets set cards_refill_at = $2 where user_id = $1")
+            .bind(user)
+            .bind(next)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(next.map(|c| c + Duration::minutes(REFILL_MINUTES)))
+}
+
 pub async fn wallet(pool: &PgPool, user: Uuid) -> Result<Wallet, StoreError> {
+    let next_card_at = refill(pool, user, Utc::now()).await?;
     let row: Option<(i64, i64)> =
         sqlx::query_as("select coins, room_cards from wallets where user_id = $1")
             .bind(user)
             .fetch_optional(pool)
             .await?;
     let (coins, room_cards) = row.unwrap_or((0, 0));
-    Ok(Wallet { coins, room_cards })
+    Ok(Wallet {
+        coins,
+        room_cards,
+        next_card_at,
+    })
 }
 
 pub async fn recent_ledger(
@@ -883,4 +975,60 @@ pub fn day_start(now: DateTime<Utc>) -> DateTime<Utc> {
         .and_hms_opt(0, 0, 0)
         .expect("midnight exists")
         .and_utc()
+}
+
+#[cfg(test)]
+mod refill_tests {
+    use super::*;
+
+    fn at(minutes: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(1_790_000_000, 0).unwrap() + Duration::minutes(minutes)
+    }
+
+    #[test]
+    fn a_card_comes_back_every_thirty_minutes_below_four() {
+        assert_eq!(
+            refill_due(1, Some(at(0)), at(29)),
+            (0, Some(at(0))),
+            "not before 30 minutes"
+        );
+        assert_eq!(
+            refill_due(1, Some(at(0)), at(30)),
+            (1, Some(at(30))),
+            "one card at 30 minutes, clock moves on"
+        );
+        assert_eq!(
+            refill_due(1, Some(at(0)), at(65)),
+            (2, Some(at(60))),
+            "two at 65 minutes; the extra 5 carry over"
+        );
+    }
+
+    #[test]
+    fn the_refill_stops_at_four_and_never_takes_cards_away() {
+        assert_eq!(
+            refill_due(2, Some(at(0)), at(600)),
+            (2, None),
+            "a long wait fills up to 4, no further"
+        );
+        assert_eq!(
+            refill_due(4, Some(at(0)), at(600)),
+            (0, None),
+            "at 4 the clock stops"
+        );
+        assert_eq!(
+            refill_due(10, None, at(600)),
+            (0, None),
+            "welcome cards above 4 are kept and do not refill"
+        );
+    }
+
+    #[test]
+    fn spending_below_four_starts_the_clock() {
+        assert_eq!(
+            refill_due(3, None, at(5)),
+            (0, Some(at(5))),
+            "the clock starts when the balance is first seen below 4"
+        );
+    }
 }

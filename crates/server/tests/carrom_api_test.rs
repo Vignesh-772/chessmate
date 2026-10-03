@@ -108,7 +108,12 @@ async fn a_new_carrom_account_answers_the_age_gate_and_starts_with_its_kit() {
     assert_eq!(status, 200, "{me}");
     assert_eq!(me["user"]["guest"], true, "api.md's user shape: {me}");
     assert!(me["user"]["name"].is_string() && me["user"]["public_id"].is_string());
-    assert_eq!(me["wallet"], json!({"coins": 0, "room_cards": 0}));
+    assert_eq!(me["wallet"]["coins"], 0);
+    assert_eq!(me["wallet"]["room_cards"], 0);
+    assert!(
+        me["wallet"]["next_card_at"].is_string(),
+        "below 4 cards the free refill clock runs and says when the next card comes: {me}"
+    );
     assert_eq!(
         me["equipped"],
         json!({"striker": "striker.classic", "board": "board.classic", "coins": "coins.classic"}),
@@ -144,7 +149,7 @@ async fn the_daily_bonus_pays_once_a_day() {
     let (status, body) = api.call("POST", "/daily/claim", Some(&token), None).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(
-        body["wallet"],
+        json!({"coins": body["wallet"]["coins"], "room_cards": body["wallet"]["room_cards"]}),
         json!({"coins": 100, "room_cards": 1}),
         "api.md's daily amounts"
     );
@@ -178,13 +183,16 @@ async fn buying_needs_the_coins_and_a_replayed_key_charges_once() {
         .call("POST", "/shop/buy", Some(&token), Some(card.clone()))
         .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["wallet"], json!({"coins": 0, "room_cards": 2}));
+    assert_eq!(
+        json!({"coins": body["wallet"]["coins"], "room_cards": body["wallet"]["room_cards"]}),
+        json!({"coins": 0, "room_cards": 2})
+    );
     let (status, body) = api
         .call("POST", "/shop/buy", Some(&token), Some(card))
         .await;
     assert_eq!(status, 200, "a replay answers rather than failing: {body}");
     assert_eq!(
-        body["wallet"],
+        json!({"coins": body["wallet"]["coins"], "room_cards": body["wallet"]["room_cards"]}),
         json!({"coins": 0, "room_cards": 2}),
         "and charges nothing the second time"
     );
@@ -293,6 +301,13 @@ async fn a_build_below_the_floor_is_refused() {
 #[tokio::test]
 async fn a_store_order_is_granted_exactly_once_and_only_to_its_buyer() {
     let api = Api::start().await;
+    // In-app purchases ship switched off until the store opens; this test is about
+    // what happens when they are on.
+    let configs =
+        server::carrom::config::CarromConfigService::new(api.pool.clone(), Duration::ZERO);
+    let mut config = configs.current().await;
+    config.flags.insert("iap".into(), true);
+    configs.save(&config).await.expect("switch iap on");
     let (buyer, other) = (api.guest().await, api.guest().await);
     let order = json!({"product_id": "coins_1000", "purchase_token": "test-token-1", "order_id": "GPA.0001"});
 

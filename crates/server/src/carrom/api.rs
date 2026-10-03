@@ -403,6 +403,7 @@ async fn wallet(
     Ok(Json(json!({
         "coins": wallet.coins,
         "room_cards": wallet.room_cards,
+        "next_card_at": wallet.next_card_at,
         "recent": store::recent_ledger(&state.db, me, 20).await?,
     })))
 }

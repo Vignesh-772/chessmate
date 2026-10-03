@@ -835,14 +835,9 @@ async fn the_last_checkpoint_of_a_chapter_unlocks_its_board() {
 async fn a_chapter_board_earned_on_the_journey_can_be_worn() {
     let api = Api::start().await;
     let (token, _) = api.guest().await;
-    // Chapter 2's: chapter 1's board is also a career prize, which the
-    // progression table lists, so only the later ones test journey.json.
+    // Chapter 2's board. The chapter boards are listed as items in
+    // progression.json too (so the shop's equip check knows them).
     let chapter = &journey().chapters[1];
-    assert!(
-        table().item(&chapter.board).is_none(),
-        "{} is named by journey.json alone",
-        chapter.board
-    );
     let last = chapter.stages.last().unwrap();
     let stage = won_stage(&last.id);
     let (status, body) = api
@@ -1468,7 +1463,11 @@ async fn a_win_handed_over_by_a_quit_earns_nothing_however_often_it_is_repeated(
     ] {
         assert_eq!(p["counters"][counter], 0, "{counter}: {p}");
     }
-    assert_eq!(api.coins(&winner_token).await, 0, "no division reward");
+    assert_eq!(
+        api.coins(&winner_token).await,
+        server::carrom::progress::WELCOME_COINS,
+        "the welcome coins and nothing more: no division reward"
+    );
     api.stop().await;
 }
 
@@ -1648,6 +1647,41 @@ async fn a_game_without_a_multi_pot_earns_no_sharpshooter() {
     assert!(
         grants_of(&body, "badge").is_empty(),
         "no strike kept two coins, so no multi_pot badge: {body}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn every_account_is_welcomed_once_even_when_its_first_calls_race() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let (a, b) = tokio::join!(
+        api.call("GET", "/progress", Some(&token), None),
+        api.call("GET", "/progress", Some(&token), None)
+    );
+    assert_eq!((a.0, b.0), (200, 200), "{} {}", a.1, b.1);
+    let welcomes = [&a.1, &b.1]
+        .iter()
+        .filter(|body| {
+            body["grants"]
+                .as_array()
+                .is_some_and(|g| g.iter().any(|x| x["source"] == "welcome"))
+        })
+        .count();
+    assert_eq!(
+        welcomes, 1,
+        "exactly one answer celebrates the welcome: {} {}",
+        a.1, b.1
+    );
+    assert_eq!(
+        api.coins(&token).await,
+        server::carrom::progress::WELCOME_COINS,
+        "the welcome coins are paid once"
+    );
+    let (_, again) = api.call("GET", "/progress", Some(&token), None).await;
+    assert!(
+        again.get("grants").is_none(),
+        "a later call carries no welcome: {again}"
     );
     api.stop().await;
 }

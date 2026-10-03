@@ -118,7 +118,15 @@ impl Default for CarromConfig {
             maintenance: None,
             flags: flag::ALL
                 .iter()
-                .map(|&name| (name.to_owned(), name != flag::STAKE_TABLES))
+                // Stake tables are not built; selling coins for money stays off
+                // until the store opens (owner, 3 October 2026). Unknown flags
+                // count as on, so both are written out as false.
+                .map(|&name| {
+                    (
+                        name.to_owned(),
+                        name != flag::STAKE_TABLES && name != flag::IAP,
+                    )
+                })
                 .collect(),
             turn_seconds: 20,
             online_aim_guide: "short".to_owned(),
@@ -255,9 +263,13 @@ mod tests {
         );
         assert_eq!(json["economy"]["win_coins_daily_cap"], 500);
         assert_eq!(json["update"]["nag_interval_hours"], 24);
-        for on in ["online", "rooms", "shop", "iap", "rewarded_ads"] {
+        for on in ["online", "rooms", "shop", "rewarded_ads"] {
             assert_eq!(json["flags"][on], true, "{on} ships on");
         }
+        assert_eq!(
+            json["flags"]["iap"], false,
+            "buying coins with money ships off until the store opens"
+        );
     }
 
     #[test]

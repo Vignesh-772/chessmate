@@ -88,8 +88,17 @@ pub async fn get_progress(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let me = current_user(&state, &headers).await?.id;
-    let snapshot = progress::snapshot(&state.db, me, Utc::now()).await?;
-    Ok(Json(json!(snapshot)))
+    let now = Utc::now();
+    let welcomed = progress::welcome(&state.db, me, now).await?;
+    if welcomed.money_moved {
+        notify_wallet(&state, me).await;
+    }
+    let mut body = json!(progress::snapshot(&state.db, me, now).await?);
+    // Only the first call after an account is made carries the welcome grant.
+    if let (false, Some(body)) = (welcomed.grants.is_empty(), body.as_object_mut()) {
+        body.insert("grants".into(), json!(welcomed.grants));
+    }
+    Ok(Json(body))
 }
 
 /// The 7-day loop. The old fields stay for builds that read only them.
