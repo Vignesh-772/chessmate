@@ -104,6 +104,7 @@ async function player(id) {
   const p = d.progress, w = d.wallet, c = p.counters || {};
   view(`<div class="row"><button class="ghost" onclick="players()">← Players</button><span class="muted">${esc(id)}</span></div>
   <div class="cards"><div class="card"><b>${w.coins}</b><span>coins</span></div><div class="card"><b>${w.room_cards}</b><span>room cards</span></div><div class="card"><b>${p.level.level}</b><span>level · ${esc(p.level.rank)}</span></div><div class="card"><b>${p.ranked.rating}</b><span>${esc(p.ranked.division)} rating</span></div><div class="card"><b>${c.wins || 0} / ${c.games || 0}</b><span>won / played</span></div><div class="card"><b>${(p.career.won || []).length}</b><span>career events won</span></div></div>
+  ${(d.shares_device_with || []).length ? `<p class="bad">Shares a device with: ${d.shares_device_with.map(u => `<a href="#" style="color:var(--gold)" onclick="player('${u}');return false">${u.slice(0, 8)}</a>`).join(', ')}</p>` : ''}
   <h2>Give coins or room cards</h2>
   <div class="row"><input id="gc" type="number" placeholder="Coins" style="width:120px"><input id="gr" type="number" placeholder="Room cards" style="width:120px"><input id="why" placeholder="Reason (kept in the audit log)" style="width:300px"><button class="act" onclick="give('${id}')">Give</button></div>
   <h2>Recent ledger</h2>

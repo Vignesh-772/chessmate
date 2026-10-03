@@ -1685,3 +1685,39 @@ async fn every_account_is_welcomed_once_even_when_its_first_calls_race() {
     );
     api.stop().await;
 }
+
+#[tokio::test]
+async fn a_phone_is_welcomed_once_however_many_accounts_it_makes() {
+    let api = Api::start().await;
+    let phone = "ab".repeat(32);
+    let mut tokens = Vec::new();
+    for n in 0..2 {
+        let (status, body) = api
+            .call(
+                "POST",
+                "/auth/exchange",
+                None,
+                Some(json!({"provider": "device", "token": format!("reinstall-{n}-{}", Uuid::new_v4().simple()),
+                            "age_bracket": "adult", "device_fingerprint": phone})),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        tokens.push(body["access_token"].as_str().unwrap().to_owned());
+    }
+    let (_, first) = api.call("GET", "/progress", Some(&tokens[0]), None).await;
+    assert!(
+        first["grants"].is_array(),
+        "the phone's first account is welcomed: {first}"
+    );
+    let (_, second) = api.call("GET", "/progress", Some(&tokens[1]), None).await;
+    assert!(
+        second.get("grants").is_none(),
+        "a second account on the same phone is not: {second}"
+    );
+    assert_eq!(
+        api.coins(&tokens[1]).await,
+        0,
+        "reinstalling farms no welcome coins"
+    );
+    api.stop().await;
+}

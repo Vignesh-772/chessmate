@@ -831,6 +831,22 @@ pub const WELCOME_ROOM_CARDS: i64 = 10;
 pub async fn welcome(pool: &PgPool, user: Uuid, now: DateTime<Utc>) -> Result<Done, ProgressError> {
     let mut tx = pool.begin().await?;
     let mut player = Player::lock(&mut tx, user, now).await?;
+    // One welcome per device (device binding): a second account on a phone
+    // that was already welcomed gets none, so reinstalling farms nothing.
+    let (welcomed_elsewhere,): (bool,) = sqlx::query_as(
+        "select exists (select 1 from devices d1 join devices d2 \
+            on d2.fingerprint = d1.fingerprint and d2.user_id <> d1.user_id \
+          join ledger l on l.idempotency_key = 'welcome:' || d2.user_id::text || ':joined' \
+          where d1.user_id = $1)",
+    )
+    .bind(user)
+    .fetch_one(&mut *tx)
+    .await?;
+    if welcomed_elsewhere {
+        let done = player.finish(&mut tx).await?;
+        tx.commit().await?;
+        return Ok(done);
+    }
     let reward = Reward {
         coins: WELCOME_COINS,
         room_cards: WELCOME_ROOM_CARDS,

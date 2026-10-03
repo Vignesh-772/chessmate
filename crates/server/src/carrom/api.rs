@@ -315,6 +315,8 @@ pub struct ExchangeRequest {
     pub token: String,
     pub age_bracket: Option<String>,
     pub display_name: Option<String>,
+    /// Salted SHA-256 of the phone's device identifier (device binding).
+    pub device_fingerprint: Option<String>,
 }
 
 async fn session(state: &CarromState, signed_in: SignedIn) -> Result<Json<Session>, ApiError> {
@@ -342,6 +344,9 @@ async fn exchange(
             display_name: request.display_name.as_deref(),
         })
         .await?;
+    if let Some(fingerprint) = request.device_fingerprint.as_deref() {
+        store::record_device(&state.db, signed_in.user.id, fingerprint).await?;
+    }
     session(&state, signed_in).await
 }
 

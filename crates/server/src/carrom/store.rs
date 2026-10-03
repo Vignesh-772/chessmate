@@ -163,6 +163,40 @@ pub async fn admin_grant(
     .await
 }
 
+/// Records that this account signed in on this device. An unrecognisable
+/// fingerprint is ignored rather than refused: binding never blocks sign-in.
+pub async fn record_device(pool: &PgPool, user: Uuid, fingerprint: &str) -> Result<(), StoreError> {
+    let valid = fingerprint.len() == 64
+        && fingerprint
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !valid {
+        return Ok(());
+    }
+    sqlx::query(
+        "insert into devices (fingerprint, user_id) values ($1, $2) \
+         on conflict (fingerprint, user_id) do update set last_seen = now()",
+    )
+    .bind(fingerprint)
+    .bind(user)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Other accounts that have signed in on any of this account's devices.
+pub async fn device_siblings(pool: &PgPool, user: Uuid) -> Result<Vec<Uuid>, StoreError> {
+    let rows: Vec<(Uuid,)> = sqlx::query_as(
+        "select distinct d2.user_id from devices d1 join devices d2 \
+           on d2.fingerprint = d1.fingerprint and d2.user_id <> d1.user_id \
+         where d1.user_id = $1",
+    )
+    .bind(user)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
 // ---- room-card refill ------------------------------------------------------
 
 /// Minutes between free room cards (the owner's rule: 4 cards in 2 hours).
