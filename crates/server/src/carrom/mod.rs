@@ -22,6 +22,8 @@ pub mod db;
 pub mod hub;
 pub mod iap;
 pub mod live;
+pub mod progress;
+pub mod progress_api;
 pub mod purchases;
 pub mod rooms;
 pub mod shop;

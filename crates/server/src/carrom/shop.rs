@@ -1,9 +1,9 @@
-//! Spending coins, equipping, and the daily bonus.
+//! Spending coins and equipping. The daily bonus is progression's
+//! (`progress_api::daily_claim`).
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use chrono::{Duration, Utc};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -112,21 +112,4 @@ pub async fn equip(
     Ok(Json(
         json!({ "equipped": store::equipped(&state.db, me).await? }),
     ))
-}
-
-/// Once per UTC day. The amounts are the served economy's, read here.
-pub async fn daily_claim(
-    State(state): State<CarromState>,
-    headers: HeaderMap,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let me = current_user(&state, &headers).await?.id;
-    let economy = state.config.current().await.economy;
-    let now = Utc::now();
-    store::claim_daily(&state.db, me, now.date_naive(), &economy).await?;
-    notify_wallet(&state, me).await;
-    Ok(Json(json!({
-        "wallet": store::wallet(&state.db, me).await?,
-        "granted": { "coins": economy.daily_coins, "room_cards": economy.daily_room_cards },
-        "next_claim_at": store::day_start(now) + Duration::days(1),
-    })))
 }

@@ -129,6 +129,9 @@ pub struct ApiError {
     status: StatusCode,
     code: &'static str,
     message: String,
+    /// Fields an error documents beside `error` and `message`, such as
+    /// carrom's `409 locked {needs}`.
+    details: serde_json::Map<String, serde_json::Value>,
 }
 
 impl ApiError {
@@ -137,17 +140,27 @@ impl ApiError {
             status,
             code,
             message: message.into(),
+            details: serde_json::Map::new(),
         }
+    }
+
+    /// Adds a field to the error body. `error` and `message` cannot be
+    /// replaced this way: every client reads those two.
+    #[must_use]
+    pub(crate) fn with(mut self, key: &str, value: impl Into<serde_json::Value>) -> Self {
+        if key != "error" && key != "message" {
+            self.details.insert(key.to_owned(), value.into());
+        }
+        self
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (
-            self.status,
-            Json(serde_json::json!({ "error": self.code, "message": self.message })),
-        )
-            .into_response()
+        let mut body = self.details;
+        body.insert("error".to_owned(), self.code.into());
+        body.insert("message".to_owned(), self.message.into());
+        (self.status, Json(serde_json::Value::Object(body))).into_response()
     }
 }
 

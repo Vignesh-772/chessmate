@@ -6,7 +6,7 @@
 //! replayed idempotency key inserts nothing. Nothing here reads a balance and
 //! then writes one.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -37,8 +37,6 @@ pub enum EconomyError {
     AlreadyOwned,
     #[error("that item is not owned")]
     NotOwned,
-    #[error("already claimed today")]
-    AlreadyClaimed,
     #[error("that order was granted to another account")]
     OrderOwnedByOther,
     #[error("the daily cap has been reached")]
@@ -298,44 +296,6 @@ pub async fn equip(
         }
         _ => EconomyError::from(e),
     })?;
-    Ok(())
-}
-
-/// Pays the daily bonus, once per UTC day. The claim row's key is the rule and
-/// the ledger key is the replay guard, in one transaction.
-pub async fn claim_daily(
-    pool: &PgPool,
-    user: Uuid,
-    day: NaiveDate,
-    economy: &Economy,
-) -> Result<(), EconomyError> {
-    let mut tx = pool.begin().await?;
-    let claimed = sqlx::query(
-        "insert into daily_claims (user_id, day) values ($1, $2) on conflict do nothing",
-    )
-    .bind(user)
-    .bind(day)
-    .execute(&mut *tx)
-    .await?;
-    if claimed.rows_affected() == 0 {
-        return Err(EconomyError::AlreadyClaimed);
-    }
-    if economy.daily_coins != 0 || economy.daily_room_cards != 0 {
-        let key = format!("daily:{user}:{day}");
-        post(
-            &mut tx,
-            &Entry {
-                user,
-                coins: economy.daily_coins,
-                room_cards: economy.daily_room_cards,
-                reason: "daily",
-                reference: None,
-                key: &key,
-            },
-        )
-        .await?;
-    }
-    tx.commit().await?;
     Ok(())
 }
 

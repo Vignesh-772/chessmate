@@ -32,7 +32,17 @@ pub fn router(state: CarromState) -> Router {
         .route("/wallet", get(wallet))
         .route("/shop/buy", post(super::shop::buy))
         .route("/shop/equip", post(super::shop::equip))
-        .route("/daily/claim", post(super::shop::daily_claim))
+        .route("/daily/claim", post(super::progress_api::daily_claim))
+        .route("/progress", get(super::progress_api::get_progress))
+        .route("/chest/free/open", post(super::progress_api::open_chest))
+        .route("/missions/claim", post(super::progress_api::claim_mission))
+        .route("/journey/verify", post(super::progress_api::verify_stage))
+        .route(
+            "/journey/checkpoint",
+            post(super::progress_api::claim_checkpoint),
+        )
+        .route("/games/report", post(super::progress_api::report_game))
+        .route("/career/result", post(super::progress_api::career_result))
         .route("/store/play/verify", post(super::purchases::play_verify))
         .route("/ads/ticket", post(super::ad_rewards::ticket))
         .route("/ads/ssv", get(super::ad_rewards::ssv))
@@ -50,7 +60,6 @@ impl From<EconomyError> for ApiError {
             EconomyError::Insufficient => (StatusCode::PAYMENT_REQUIRED, "insufficient_funds"),
             EconomyError::AlreadyOwned => (StatusCode::CONFLICT, "already_owned"),
             EconomyError::NotOwned => (StatusCode::CONFLICT, "not_owned"),
-            EconomyError::AlreadyClaimed => (StatusCode::CONFLICT, "already_claimed"),
             EconomyError::OrderOwnedByOther => (StatusCode::CONFLICT, "order_owned_by_other"),
             EconomyError::CapReached => (StatusCode::TOO_MANY_REQUESTS, "ad_cap_reached"),
             EconomyError::Store(_) => {
