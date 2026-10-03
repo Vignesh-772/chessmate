@@ -1,39 +1,75 @@
 #!/usr/bin/env bash
-# Build the server image with carrom-core beside it, push it, and restart the
-# Carrom host on it. Rooms and matches in progress end, so ship when it's quiet.
+# Carrom on the shared API host (the chessmate-api instance), over SSM.
 #
-#   infra/carrom/ship.sh            build + push + deploy
-#   infra/carrom/ship.sh build      build only (carrom-server:latest locally)
+#   infra/carrom/ship.sh build      build carrom-server:latest locally
+#   infra/carrom/ship.sh install    first time: copy the kit to /opt/carrom and run host/install.sh
+#   infra/carrom/ship.sh            build, push, and restart Carrom on the new image
 #
-# Expects the carrom-guys checkout next to this repo (../carrom-guys), as the
-# workspace Cargo.toml's path dependency does.
+# Restarting ends Carrom rooms and matches in progress (they live in memory);
+# ChessMate and Trace & Write are not restarted. Expects the carrom-guys
+# checkout next to this repo, as the workspace's path dependency does.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-carrom=$(cd "$repo/../carrom-guys" && pwd)
 export AWS_DEFAULT_REGION=ap-south-1
 
-ctx=$(mktemp -d)
-trap 'rm -rf "$ctx"' EXIT
-mkdir -p "$ctx/chessmate-platform" "$ctx/carrom-guys/unity/Assets/Carrom"
-rsync -a --exclude target "$repo"/{Cargo.toml,Cargo.lock,rust-toolchain.toml,crates,conformance} "$ctx/chessmate-platform/"
-rsync -a --exclude target "$carrom"/{core-rs,conformance,docs} "$ctx/carrom-guys/"
-rsync -a "$carrom/unity/Assets/Carrom/Resources" "$ctx/carrom-guys/unity/Assets/Carrom/"
-cp "$here/Dockerfile" "$ctx/Dockerfile"
-tag=$(git -C "$repo" rev-parse --short HEAD)-$(git -C "$carrom" rev-parse --short HEAD)
-docker build --platform linux/arm64 -t "carrom-server:$tag" -t carrom-server:latest "$ctx"
-[ "${1:-}" = build ] && exit 0
+instance() {
+    aws ec2 describe-instances --filters Name=tag:Name,Values=chessmate-api Name=instance-state-name,Values=running \
+        --query 'Reservations[0].Instances[0].InstanceId' --output text
+}
 
-account=$(aws sts get-caller-identity --query Account --output text)
-registry=$account.dkr.ecr.ap-south-1.amazonaws.com
-aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null
-docker tag "carrom-server:$tag" "$registry/carrom-server:$tag"
-docker push -q "$registry/carrom-server:$tag"
+# Runs commands on the host and prints their output; fails if they fail.
+on_host() {
+    local id command status
+    id=$(instance)
+    command=$(aws ssm send-command --instance-ids "$id" --document-name AWS-RunShellScript \
+        --comment "carrom: $1" --parameters "$(jq -n --arg c "$2" '{commands: [$c]}')" \
+        --query Command.CommandId --output text)
+    aws ssm wait command-executed --command-id "$command" --instance-id "$id" 2>/dev/null || true
+    aws ssm get-command-invocation --command-id "$command" --instance-id "$id" \
+        --query '[StandardOutputContent,StandardErrorContent]' --output text
+    status=$(aws ssm get-command-invocation --command-id "$command" --instance-id "$id" --query Status --output text)
+    [ "$status" = Success ] || { echo "carrom: $1 -> $status" >&2; return 1; }
+}
 
-instance=$(aws ec2 describe-instances --filters Name=tag:Name,Values=carrom-api Name=instance-state-name,Values=running \
-    --query 'Reservations[0].Instances[0].InstanceId' --output text)
-command=$(aws ssm send-command --instance-ids "$instance" --document-name AWS-RunShellScript \
-    --parameters "commands=[\"bash /opt/carrom/deploy.sh $tag\"]" --query Command.CommandId --output text)
-aws ssm wait command-executed --command-id "$command" --instance-id "$instance" || true
-aws ssm get-command-invocation --command-id "$command" --instance-id "$instance" \
-    --query '[Status,StandardErrorContent]' --output text
+build() {
+    local carrom ctx
+    carrom=$(cd "$repo/../carrom-guys" && pwd)
+    ctx=$(mktemp -d)
+    mkdir -p "$ctx/chessmate-platform" "$ctx/carrom-guys/unity/Assets/Carrom"
+    rsync -a --exclude target "$repo"/{Cargo.toml,Cargo.lock,rust-toolchain.toml,crates,conformance} "$ctx/chessmate-platform/"
+    rsync -a --exclude target "$carrom"/{core-rs,conformance,docs} "$ctx/carrom-guys/"
+    rsync -a "$carrom/unity/Assets/Carrom/Resources" "$ctx/carrom-guys/unity/Assets/Carrom/"
+    cp "$here/Dockerfile" "$ctx/Dockerfile"
+    tag=$(git -C "$repo" rev-parse --short HEAD)-$(git -C "$carrom" rev-parse --short HEAD)
+    docker build --platform linux/arm64 -t "carrom-server:$tag" -t carrom-server:latest "$ctx"
+    rm -rf "$ctx"
+}
+
+case "${1:-}" in
+build)
+    build
+    ;;
+install)
+    script="mkdir -p /opt/carrom && cd /opt/carrom"
+    for f in compose.yml Caddyfile.block host/deploy.sh host/backup.sh host/install.sh; do
+        script+=" && echo $(base64 < "$here/$f" | tr -d '\n') | base64 -d > $(basename "$f")"
+    done
+    on_host install "$script && bash install.sh"
+    ;;
+"")
+    build
+    account=$(aws sts get-caller-identity --query Account --output text)
+    registry=$account.dkr.ecr.ap-south-1.amazonaws.com
+    aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null
+    docker tag "carrom-server:$tag" "$registry/carrom-server:$tag"
+    docker tag "carrom-server:$tag" "$registry/carrom-server:latest"
+    docker push -q "$registry/carrom-server:$tag"
+    docker push -q "$registry/carrom-server:latest"
+    on_host "deploy $tag" "bash /opt/carrom/deploy.sh $tag"
+    ;;
+*)
+    sed -n '2,10p' "$0"
+    exit 2
+    ;;
+esac

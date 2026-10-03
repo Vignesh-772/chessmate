@@ -1,8 +1,9 @@
 #!/bin/bash
-# Runs ON the Carrom host: fetch the secrets, log in to ECR, pull and start.
+# Runs ON the shared API host: fetch Carrom's secrets, log in to ECR, pull and start.
 # Safe to re-run, and it is how every new version ships:
 #   bash /opt/carrom/deploy.sh [image-tag]     (default: latest)
-# A restart ends rooms and matches in progress (they live in memory).
+# A restart ends Carrom rooms and matches in progress (they live in memory);
+# the other apps on the host are not touched.
 set -euo pipefail
 cd /opt/carrom
 REGION=ap-south-1
@@ -30,4 +31,3 @@ aws ecr get-login-password --region "$REGION" \
     | docker login --username AWS --password-stdin "$REGISTRY" >/dev/null
 docker compose pull server
 docker compose up -d
-docker image prune -f >/dev/null
