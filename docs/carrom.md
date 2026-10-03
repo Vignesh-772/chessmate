@@ -52,9 +52,16 @@ from `/auth/exchange`, whose `aud` is `carrom`. A chess token gets
 | `GET /app-config`, `PUT /app-config` | Has an ETag, so an unchanged document costs a 304. PUT needs the `x-admin-token` header. |
 | `POST /auth/exchange`, `/auth/refresh`, `/auth/link` | Same rules as chess: the age gate on first sign-in, and rotating refresh tokens with reuse detection. |
 | `GET /me`, `DELETE /me` | Delete has a 24 h grace period, and signing in again cancels it. |
-| `GET /catalog`, `GET /wallet` | Wallet includes the last 20 ledger lines. |
-| `POST /shop/buy`, `POST /shop/equip` | Buy needs an `idempotency_key`. Errors are `402 insufficient_funds` and `409 already_owned`. |
-| `POST /daily/claim` | Once per UTC day, otherwise `409 already_claimed`. |
+| `GET /catalog`, `GET /wallet` | Wallet includes the last 20 ledger lines that moved coins or room cards. |
+| `POST /shop/buy`, `POST /shop/equip` | Buy needs an `idempotency_key`. Errors are `402 insufficient_funds` and `409 already_owned`. Equip also takes the cosmetics progression grants (carrom-core's `progression.json` items). |
+| `GET /progress` | api.md's `Progress`. Makes the player's progress row on first read. |
+| `POST /daily/claim` | The 7-day loop from `progression.json`, once per UTC day, otherwise `409 already_claimed`. Keeps the old `wallet`, `granted`, `next_claim_at` and adds `grants`, `progress`. A claim made under the old flat bonus counts as a day of the loop. |
+| `POST /chest/free/open` | `409 nothing_banked`. A new player starts with one chest banked; a full bank stops the clock. |
+| `POST /missions/claim` | `404 no_such_mission`, `409 not_complete`, `409 already_claimed`. |
+| `POST /journey/verify` | Replays the strikes with carrom-core. `404 no_such_stage`, `422 bad_shot {index, reason}`, `422 not_won {reason}` where reason is `forbidden`, `out_of_shots` or `incomplete` (the strikes ran out first). Answers this replay's `stars`. |
+| `POST /journey/checkpoint` | `404 not_a_checkpoint`, `409 not_cleared`, `409 already_claimed`. The last stage's checkpoint adds the chapter's board. |
+| `POST /games/report` | Idempotent on `local_id` (`400 bad_local_id`); `400 bad_kind` for anything but `computer` and `pass_and_play`. Takes an optional `fouled`, without which a win is not a clean win. Pass and play is recorded and pays nothing. |
+| `POST /career/result` | Idempotent on `local_id`. `404 no_such_event`, `409 locked {needs}` where `needs` is `"5 district titles"` or the id of the event to win first. An event already won answers 200 with no grants. |
 | `POST /rooms`, `POST /rooms/join`, `DELETE /rooms/{id}` | Creating a room needs 1 room card. The card is charged at the first `room_start`. |
 | `POST /store/play/verify` | Grants once per `(store, order_id)`, then consumes. A replay returns the first grant, and another account's order gets `409 order_owned_by_other`. |
 | `POST /ads/ticket` | Gives the `custom_data` for AdMob SSV. Answers `429 ad_cap_reached` at `ad_daily_cap`, which counts credits plus outstanding tickets. |
@@ -93,6 +100,19 @@ Every request may carry `platform`/`build`, as query parameters or as
   200 drops it is closed with 1008.
 - A winner's `game_over` carries `rewards.coins`: `win_coins`, capped at
   `win_coins_daily_cap` a UTC day. A `wallet_update` follows it.
+- Each player's `game_over` also carries their `grants` (the `match` grant
+  shows its XP and the win coins again, then level-ups, divisions, badges)
+  and, for quick match, `rating {before, after, division}`. Quick match is
+  ranked by chess's Glicko-2 (`rating.rs`) from 1000; private rooms are not.
+  Partners in Classic are not rated against each other, and two losers of a
+  four-way Freestyle game are not rated against each other either.
+- A loss in fewer than 3 strikes is a quit: the rating moves and the streak
+  ends, and nothing else is counted or paid.
+- Reaching a division pays its reward and badge once, for every division at
+  or below the new rating, so a first ranked win at 1000+ pays Silver.
+- What each player took is kept in `match_results`, so a player who was away
+  when the game ended gets the same rating and grants with the late
+  `game_over`.
 
 ## Sparring bots
 
@@ -126,7 +146,8 @@ winner was paid 50 coins. The carrom database then held two `matches` rows, a
 ```sh
 cargo test -p server --lib carrom           # hub rules, config, catalog (unit, no database)
 cargo test -p server --test carrom_db_test  # database creation, shared platform columns, ledger rules
-cargo test -p server --test carrom_ws_test  # real sockets: queue → shot → resign → paid; room card; 4005
+cargo test -p server --test carrom_ws_test  # real sockets: queue → shot → resign → paid; room card; 4005; ranked
+cargo test -p server --test carrom_progress_test  # every progression endpoint and error; single grants under retries and concurrency
 ```
 
 To try a purchase and an ad reward locally (with `ADS_SSV_MODE=insecure-dev`):
@@ -160,3 +181,13 @@ curl -s "localhost:8080/carrom/v1/ads/ssv?custom_data=$TICKET&transaction_id=loc
   config document.
 - **Build.** The workspace needs `../carrom-guys/core-rs` on disk. CI and the
   Dockerfile do not have it yet (ADR 0011).
+- **Online cushion pots are not counted.** A match's `ShotOutcome` does not
+  say whether the striker met a cushion first, and the rule that decides it
+  is private to carrom-core's `challenge`. Offline reports count them.
+- **Journey chapter boards past the first cannot be worn.** `board.mumbai`
+  and the rest are granted at a chapter's last checkpoint but are in neither
+  the shop catalog nor `progression.json`'s items, so `/shop/equip` refuses
+  them.
+- **A `game_over` delivered late can miss its grants** if the player
+  reconnects in the moment between the match ending and its settlement
+  committing. It then carries the result alone.

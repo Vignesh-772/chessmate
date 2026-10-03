@@ -194,6 +194,15 @@ make something feel faster — render optimistically and reconcile instead.
   `.await`.** `Body` is not `Sync`, and the resulting "FromFn is not a
   Service" error does not say that. Copy what you need out of the request
   first.
+- **Carrom progression locks the player's `progress` row first** (`carrom/
+  progress.rs`), then writes the ledger, which locks the wallet. Keep that
+  order, and lock several players' rows sorted by id, or two requests will
+  deadlock. The row is made on first use: a test that edits it directly must
+  read `/progress` first, or its `update` touches nothing.
+- **Progression grants are ledger entries, including ones worth no money.**
+  Their key is api.md's with the account inserted (`levelup:{user}:{L}`),
+  and the progression reasons may post zero coins and cards. Anything that
+  lists the ledger as coin history filters those out.
 - **`carrom-core` is a path dependency on `../carrom-guys/core-rs`.** Its
   `wire.rs` is mirrored by the Unity client, so change it there, never by
   redefining its types here.

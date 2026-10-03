@@ -56,6 +56,9 @@ pub struct Maintenance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Economy {
+    /// No longer paid from here: the daily claim pays carrom-core's 7-day
+    /// calendar. Still served, for builds that show it; keep it equal to
+    /// the calendar's first day.
     pub daily_coins: i64,
     pub daily_room_cards: i64,
     pub win_coins: i64,
