@@ -715,3 +715,98 @@ async fn the_admin_dashboard_needs_its_token_and_its_grants_pay_once() {
     );
     api.stop().await;
 }
+
+#[tokio::test]
+async fn friends_are_added_by_code_and_invited_to_rooms_through_the_inbox() {
+    let api = Api::start().await;
+    let (asha, bala) = (api.guest().await, api.guest().await);
+    let code = |token: String| {
+        let api = &api;
+        async move {
+            api.call("GET", "/me", Some(&token), None).await.1["user"]["public_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let (asha_code, bala_code) = (code(asha.clone()).await, code(bala.clone()).await);
+
+    let (status, body) = api
+        .call(
+            "POST",
+            "/friends/requests",
+            Some(&asha),
+            Some(json!({"public_id": bala_code})),
+        )
+        .await;
+    assert_eq!(status, 201, "{body}");
+    let (status, _) = api
+        .call(
+            "POST",
+            "/friends/requests",
+            Some(&asha),
+            Some(json!({"public_id": bala_code})),
+        )
+        .await;
+    assert_eq!(status, 409, "one request at a time");
+
+    let (_, inbox) = api.call("GET", "/notifications", Some(&bala), None).await;
+    assert_eq!(inbox["unread"], 1, "{inbox}");
+    assert_eq!(inbox["notifications"][0]["kind"], "friend_request");
+    let (_, friends) = api.call("GET", "/friends", Some(&bala), None).await;
+    let request = friends["requests_in"][0]["id"]
+        .as_i64()
+        .expect("the request waits for Bala");
+    let (status, _) = api
+        .call(
+            "POST",
+            &format!("/friends/requests/{request}/accept"),
+            Some(&bala),
+            None,
+        )
+        .await;
+    assert_eq!(status, 204);
+    let (_, friends) = api.call("GET", "/friends", Some(&asha), None).await;
+    assert_eq!(
+        friends["friends"][0]["public_id"], bala_code,
+        "they are friends now: {friends}"
+    );
+
+    let (_, room) = api
+        .call(
+            "POST",
+            "/rooms",
+            Some(&asha),
+            Some(json!({"seats": 2, "mode": "freestyle"})),
+        )
+        .await;
+    let room_id = room["room_id"].as_str().unwrap();
+    let (status, _) = api
+        .call(
+            "POST",
+            &format!("/rooms/{room_id}/invite"),
+            Some(&asha),
+            Some(json!({"public_id": bala_code})),
+        )
+        .await;
+    assert_eq!(status, 204, "a friend can be invited to the room");
+    let (_, inbox) = api.call("GET", "/notifications", Some(&bala), None).await;
+    let invite = inbox["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["kind"] == "room_invite")
+        .cloned()
+        .expect("the invite is in the inbox");
+    assert_eq!(invite["data"]["code"], room["code"], "with the room's code");
+    let (status, _) = api
+        .call("POST", "/notifications/read", Some(&bala), None)
+        .await;
+    assert_eq!(status, 204);
+    assert_eq!(
+        api.call("GET", "/notifications", Some(&bala), None).await.1["unread"],
+        0
+    );
+    let _ = asha_code;
+    api.stop().await;
+}

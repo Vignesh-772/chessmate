@@ -1260,6 +1260,12 @@ impl CarromHub {
         out
     }
 
+    /// Whether this player has a socket open now.
+    #[must_use]
+    pub fn is_online(&self, user: Uuid) -> bool {
+        self.online.contains_key(&user)
+    }
+
     /// How many players are connected right now.
     #[must_use]
     pub fn online_count(&self) -> usize {

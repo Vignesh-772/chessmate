@@ -67,6 +67,18 @@ pub fn router(state: CarromState) -> Router {
         .route("/rooms", post(super::rooms::create))
         .route("/rooms/join", post(super::rooms::join))
         .route("/rooms/{id}/host", post(super::rooms::set_host))
+        .route("/rooms/{id}/invite", post(super::social::invite))
+        .route("/friends", get(super::social::list))
+        .route("/friends/requests", post(super::social::request))
+        .route("/friends/requests/{id}/accept", post(super::social::accept))
+        .route(
+            "/friends/requests/{id}/decline",
+            post(super::social::decline),
+        )
+        .route("/friends/{public_id}", delete(super::social::remove))
+        .route("/notifications", get(super::social::inbox))
+        .route("/notifications/read", post(super::social::mark_read))
+        .route("/push/register", post(super::social::register_push))
         .route("/rooms/{id}", delete(super::rooms::leave))
         .route("/ws", get(super::ws::handler))
         .layer(middleware::from_fn_with_state(state.clone(), version_gate))
