@@ -138,6 +138,31 @@ pub async fn ensure_account(pool: &PgPool, user: Uuid) -> Result<(), StoreError>
     Ok(())
 }
 
+/// Coins or room cards moved by hand from the admin dashboard (ledger reason
+/// `admin`). Negative amounts take back; a balance never goes below zero.
+pub async fn admin_grant(
+    pool: &PgPool,
+    user: Uuid,
+    coins: i64,
+    room_cards: i64,
+    key: &str,
+    note: &str,
+) -> Result<Posted, EconomyError> {
+    let mut conn = pool.acquire().await.map_err(StoreError::from)?;
+    post(
+        &mut conn,
+        &Entry {
+            user,
+            coins,
+            room_cards,
+            reason: "admin",
+            reference: Some(note),
+            key,
+        },
+    )
+    .await
+}
+
 // ---- room-card refill ------------------------------------------------------
 
 /// Minutes between free room cards (the owner's rule: 4 cards in 2 hours).

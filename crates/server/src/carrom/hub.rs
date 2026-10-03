@@ -34,6 +34,26 @@ pub struct Profile {
     pub striker_skin: Option<String>,
 }
 
+/// A live match, as the admin dashboard lists it.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LiveMatch {
+    pub match_id: Uuid,
+    pub room_code: Option<String>,
+    pub mode: String,
+    pub players: Vec<LivePlayer>,
+    pub shots: u32,
+    pub started_at_ms: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LivePlayer {
+    pub user: Uuid,
+    pub name: String,
+    pub score: i32,
+    pub connected: bool,
+    pub out: bool,
+}
+
 /// The clock rules. Defaults are the documented ones; tests shrink nothing,
 /// they just move `now`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1209,6 +1229,42 @@ impl CarromHub {
     }
 
     // ---- addressing -------------------------------------------------------
+
+    /// What the admin dashboard shows of the live matches.
+    #[must_use]
+    pub fn live_matches(&self) -> Vec<LiveMatch> {
+        let mut out: Vec<LiveMatch> = self
+            .matches
+            .iter()
+            .map(|(id, m)| LiveMatch {
+                match_id: *id,
+                room_code: m.room.as_ref().map(|(_, code)| code.clone()),
+                mode: format!("{:?}", m.state.config.mode).to_lowercase(),
+                players: m
+                    .seats
+                    .iter()
+                    .enumerate()
+                    .map(|(p, s)| LivePlayer {
+                        name: self.player_view(p as u8, s.user).name,
+                        user: s.user,
+                        score: m.state.scores.get(p).copied().unwrap_or(0),
+                        connected: self.online.contains_key(&s.user),
+                        out: s.out,
+                    })
+                    .collect(),
+                shots: m.state.shot_number,
+                started_at_ms: m.started_at_ms,
+            })
+            .collect();
+        out.sort_by_key(|m| std::cmp::Reverse(m.started_at_ms));
+        out
+    }
+
+    /// How many players are connected right now.
+    #[must_use]
+    pub fn online_count(&self) -> usize {
+        self.online.len()
+    }
 
     fn player_view(&self, seat: u8, user: Uuid) -> PlayerView {
         let profile = self.profiles.get(&user);

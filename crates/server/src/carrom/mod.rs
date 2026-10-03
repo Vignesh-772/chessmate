@@ -14,6 +14,7 @@ use crate::auth::verifier::DeviceVerifier;
 use crate::platform::AppId;
 
 pub mod ad_rewards;
+pub mod admin;
 pub mod ads;
 pub mod api;
 pub mod catalog;

@@ -33,6 +33,47 @@ impl Api {
         Self { app, pool, name }
     }
 
+    /// As `start`, with the admin dashboard switched on.
+    async fn start_with_admin(token: &str) -> Self {
+        let api = Self::start().await;
+        let mut state = CarromState::new(api.pool.clone(), b"carrom-api-test", Duration::ZERO);
+        state.admin_token = Some(token.to_owned());
+        let app = axum::Router::new().nest("/carrom/v1", server::carrom::api::router(state));
+        Self { app, ..api }
+    }
+
+    async fn admin(
+        &self,
+        method: &str,
+        path: &str,
+        token: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(format!("/carrom/v1{path}"))
+            .header("x-admin-token", token);
+        let body = match body {
+            Some(json) => {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+                Body::from(json.to_string())
+            }
+            None => Body::empty(),
+        };
+        let response = self
+            .app
+            .clone()
+            .oneshot(builder.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
     async fn call(
         &self,
         method: &str,
@@ -613,5 +654,64 @@ async fn a_room_outlives_its_host_hands_over_on_request_and_closes_when_empty() 
         )
         .await;
     assert_ne!(status, 200, "the last one out closed the room");
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn the_admin_dashboard_needs_its_token_and_its_grants_pay_once() {
+    let api = Api::start_with_admin("s3cret-admin").await;
+    let player = api.guest().await;
+    let (_, me) = api.call("GET", "/me", Some(&player), None).await;
+    let id = me["user"]["id"].as_str().unwrap().to_owned();
+
+    let (status, _) = api.admin("GET", "/admin/overview", "wrong", None).await;
+    assert_eq!(status, 401, "a wrong token is refused");
+    let (status, page) = api.call("GET", "/admin", None, None).await;
+    assert_eq!(
+        status, 200,
+        "the page itself loads and asks for the token: {page}"
+    );
+
+    let (status, overview) = api
+        .admin("GET", "/admin/overview", "s3cret-admin", None)
+        .await;
+    assert_eq!(status, 200, "{overview}");
+    assert!(overview["users"].as_i64().unwrap() >= 1, "{overview}");
+
+    let (status, found) = api
+        .admin("GET", &format!("/admin/users?q={id}"), "s3cret-admin", None)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        found["users"][0]["id"], id,
+        "a player is found by account id"
+    );
+
+    let grant = json!({"coins": 250, "room_cards": 3, "reason": "make-good for a bug", "idempotency_key": "click-1"});
+    for _ in 0..2 {
+        let (status, body) = api
+            .admin(
+                "POST",
+                &format!("/admin/users/{id}/grant"),
+                "s3cret-admin",
+                Some(grant.clone()),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let wallet = api.call("GET", "/wallet", Some(&player), None).await.1;
+    assert_eq!(
+        (wallet["coins"].as_i64(), wallet["room_cards"].as_i64()),
+        (Some(250), Some(3)),
+        "a double click pays once: {wallet}"
+    );
+    let (_, log) = api
+        .admin("GET", "/admin/actions", "s3cret-admin", None)
+        .await;
+    assert_eq!(
+        log["actions"].as_array().map(Vec::len),
+        Some(1),
+        "the grant is in the audit log once: {log}"
+    );
     api.stop().await;
 }

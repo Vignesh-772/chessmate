@@ -47,6 +47,20 @@ pub fn router(state: CarromState) -> Router {
         .route("/games/report", post(super::progress_api::report_game))
         .route("/career/result", post(super::progress_api::career_result))
         .route("/support/reports", post(super::support::report))
+        .route("/admin", get(super::admin::page))
+        .route("/admin/overview", get(super::admin::overview))
+        .route("/admin/users", get(super::admin::users))
+        .route("/admin/users/{id}", get(super::admin::user))
+        .route("/admin/users/{id}/grant", post(super::admin::grant))
+        .route("/admin/rooms", get(super::admin::rooms))
+        .route("/admin/rooms/{id}/close", post(super::admin::close_room))
+        .route("/admin/matches", get(super::admin::matches))
+        .route("/admin/reports", get(super::admin::reports))
+        .route(
+            "/admin/reports/{id}/close",
+            post(super::admin::close_report),
+        )
+        .route("/admin/actions", get(super::admin::actions))
         .route("/store/play/verify", post(super::purchases::play_verify))
         .route("/ads/ticket", post(super::ad_rewards::ticket))
         .route("/ads/ssv", get(super::ad_rewards::ssv))
@@ -221,37 +235,45 @@ async fn app_config(State(state): State<CarromState>, headers: HeaderMap) -> Res
     ([(header::ETAG, etag)], Json(document)).into_response()
 }
 
-/// Replaces the whole document, behind `ADMIN_TOKEN`, as chess's does.
-async fn put_config(
-    State(state): State<CarromState>,
-    headers: HeaderMap,
-    ApiJson(document): ApiJson<CarromConfig>,
-) -> Result<Json<CarromConfig>, ApiError> {
+/// Checks the `x-admin-token` header against `ADMIN_TOKEN`, in constant time
+/// (a timing oracle on a bearer secret is a slow way in). Without a configured
+/// token, admin routes do not exist.
+pub(crate) fn require_admin(state: &CarromState, headers: &HeaderMap) -> Result<(), ApiError> {
     let Some(expected) = state.admin_token.as_deref() else {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "not_enabled",
-            "configuration is not writable on this server",
+            "administration is not enabled on this server",
         ));
     };
     let offered = headers
         .get("x-admin-token")
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
-    // Constant-time: a timing oracle on a bearer secret is a slow way in.
     let same = offered.len() == expected.len()
         && offered
             .bytes()
             .zip(expected.bytes())
             .fold(0u8, |acc, (a, b)| acc | (a ^ b))
             == 0;
-    if !same {
-        return Err(ApiError::new(
+    if same {
+        Ok(())
+    } else {
+        Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "bad_admin_token",
             "wrong admin token",
-        ));
+        ))
     }
+}
+
+/// Replaces the whole document, behind `ADMIN_TOKEN`, as chess's does.
+async fn put_config(
+    State(state): State<CarromState>,
+    headers: HeaderMap,
+    ApiJson(document): ApiJson<CarromConfig>,
+) -> Result<Json<CarromConfig>, ApiError> {
+    require_admin(&state, &headers)?;
     Ok(Json(state.config.save(&document).await?))
 }
 
