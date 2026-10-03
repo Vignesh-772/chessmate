@@ -13,8 +13,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use carrom_core::layout::{Kind, kind};
+use carrom_core::rules::Queen;
 use carrom_core::wire::{ClientMsg, EndReason, PlayerView, SeatView, ServerMsg, close_code};
-use carrom_core::{GameConfig, GameState, Mode, Status, apply_shot, state_hash};
+use carrom_core::{GameConfig, GameState, Mode, ShotOutcome, Status, apply_shot, state_hash};
 use uuid::Uuid;
 
 /// One WebSocket connection. Connections are keyed by this, never by user:
@@ -94,6 +96,61 @@ pub enum ChargeResult {
     Failed,
 }
 
+/// What one seat did in a match, counted from the server's own shot
+/// results: the facts its XP, counters and missions are paid on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SeatStats {
+    /// Strikes this seat took. Skipped turns are not strikes.
+    pub shots: u32,
+    /// Coins of its own that a clean strike of its kept: any coin in
+    /// Freestyle, its colour in Classic and Disc Pool.
+    pub own_pieces: u32,
+    /// Queens this seat's strike covered.
+    pub queens: u32,
+    /// Strikes that kept two or more of its own coins.
+    pub multi_pots: u32,
+    /// Strikes that sank the striker.
+    pub fouls: u32,
+}
+
+impl SeatStats {
+    /// Counts one strike by the seat that took it. `queen_before` is the
+    /// queen as it stood before the strike.
+    fn count(&mut self, state: &GameState, queen_before: Queen, outcome: &ShotOutcome) {
+        self.shots += 1;
+        if outcome.foul {
+            self.fouls += 1;
+            return;
+        }
+        let shooter = outcome.shooter;
+        let own = |id: usize| match state.config.mode {
+            Mode::Freestyle => matches!(kind(id), Kind::White | Kind::Black),
+            Mode::Classic | Mode::DiscPool => {
+                kind(id)
+                    == if state.team_of(shooter) == 0 {
+                        Kind::White
+                    } else {
+                        Kind::Black
+                    }
+            }
+        };
+        // A coin the rules put straight back (a due paid, a colour finished
+        // before the queen) was not kept.
+        let kept = outcome
+            .pocketed
+            .iter()
+            .filter(|&&id| own(usize::from(id)) && !outcome.returned.contains(&id))
+            .count() as u32;
+        self.own_pieces += kept;
+        if kept >= 2 {
+            self.multi_pots += 1;
+        }
+        if !matches!(queen_before, Queen::Covered(_)) && matches!(state.queen, Queen::Covered(_)) {
+            self.queens += 1;
+        }
+    }
+}
+
 /// A match that has ended, for the caller to record and pay out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinishedMatch {
@@ -107,6 +164,11 @@ pub struct FinishedMatch {
     pub shots: u32,
     pub final_hash: String,
     pub started_at_ms: u64,
+    /// Who each seat played for: its own seat in Freestyle, its team in
+    /// Classic and Disc Pool. Seats on one side are partners, not opponents.
+    pub sides: Vec<u8>,
+    /// Seat order.
+    pub stats: Vec<SeatStats>,
 }
 
 /// A room as the database holds it; the hub mirrors it for the lobby.
@@ -150,6 +212,8 @@ struct Match {
     /// Every `shot_result` sent, by turn number. A duplicate `shoot` is
     /// answered from here rather than simulated again.
     played: HashMap<u32, ServerMsg>,
+    /// Seat order.
+    stats: Vec<SeatStats>,
 }
 
 struct Lobby {
@@ -708,6 +772,7 @@ impl CarromHub {
                 deadline_ms: now + self.timing.turn_ms,
                 started_at_ms: now,
                 played: HashMap::new(),
+                stats: vec![SeatStats::default(); players.len()],
             },
         );
 
@@ -780,12 +845,14 @@ impl CarromHub {
             return vec![self.to(user, reject("not_your_turn"))];
         }
 
+        let queen_before = m.state.queen;
         let outcome = match apply_shot(&mut m.state, &shot, |_, _| {}) {
             Ok(outcome) => outcome,
             // The rules refused it before simulating, so the state is
             // untouched and the turn clock keeps running.
             Err(e) => return vec![self.to(user, reject(e.code()))],
         };
+        m.stats[usize::from(seat)].count(&m.state, queen_before, &outcome);
         m.seats[usize::from(seat)].consecutive_timeouts = 0;
         let steps = u64::from(outcome.steps);
         let result = ServerMsg::ShotResult {
@@ -1014,6 +1081,10 @@ impl CarromHub {
             shots: m.state.shot_number,
             final_hash: state_hash(&m.state),
             started_at_ms: m.started_at_ms,
+            sides: (0..m.seats.len() as u8)
+                .map(|p| side_of(&m.state, p))
+                .collect(),
+            stats: m.stats,
         });
         out
     }
