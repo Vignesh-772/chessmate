@@ -1,7 +1,8 @@
 //! Running the hub: routing its messages to sockets, carrying out its
 //! effects, paying out finished matches and ticking its clocks.
 
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -12,6 +13,7 @@ use uuid::Uuid;
 
 use super::CarromState;
 use super::hub::{CarromHub, ChargeResult, ConnId, Effect, FinishedMatch, Out, Timing};
+use super::progress::{self, Settled};
 use super::store;
 
 /// What a socket's writer is asked to do.
@@ -99,12 +101,12 @@ async fn apply(state: &CarromState, mut out: Vec<Out>, mut finished: Vec<Finishe
     // loops until a batch has none left. The hub lock is never held across
     // the database call an effect makes.
     loop {
-        let rewards = settle(state, std::mem::take(&mut finished)).await;
+        let mut settled = settle(state, std::mem::take(&mut finished)).await;
         let mut effects = Vec::new();
         for item in out.drain(..) {
             match item {
                 Out::Send { conn, user, msg } => {
-                    let msg = with_rewards(msg, user, &rewards);
+                    let msg = with_settlement(state, msg, user, &mut settled).await;
                     if let Ok(text) = serde_json::to_string(&msg) {
                         state.live.sockets.send(conn, Frame::Text(text)).await;
                     }
@@ -120,8 +122,13 @@ async fn apply(state: &CarromState, mut out: Vec<Out>, mut finished: Vec<Finishe
             }
         }
         // After game_over, so the client shows the result before the balance.
-        for (&(_, winner), _) in rewards.iter().filter(|(_, coins)| **coins > 0) {
-            notify_wallet(state, winner).await;
+        let paid: BTreeSet<Uuid> = settled
+            .iter()
+            .filter(|(_, s)| s.win_coins.unwrap_or(0) > 0 || s.money_moved)
+            .map(|(&(_, user), _)| user)
+            .collect();
+        for user in paid {
+            notify_wallet(state, user).await;
         }
         if effects.is_empty() {
             return;
@@ -147,21 +154,24 @@ async fn apply(state: &CarromState, mut out: Vec<Out>, mut finished: Vec<Finishe
     }
 }
 
-/// Coins paid per (match, winner) in this batch.
-type Payouts = HashMap<(Uuid, Uuid), i64>;
+/// What each (match, player) took from a match settled in this batch.
+type Settlements = HashMap<(Uuid, Uuid), Settled>;
 
-/// Records finished matches and pays their winners.
+/// Records finished matches, pays their winners and settles everyone's
+/// progression: XP, counters, missions, badges, and for quick match the
+/// rating.
 ///
 /// A failure is logged, not retried: the players already have their result,
 /// and a missing payout is a smaller problem than a result held back behind a
 /// broken database.
-async fn settle(state: &CarromState, finished: Vec<FinishedMatch>) -> Payouts {
-    let mut paid = Payouts::new();
+async fn settle(state: &CarromState, finished: Vec<FinishedMatch>) -> Settlements {
+    let mut settled = Settlements::new();
     if finished.is_empty() {
-        return paid;
+        return settled;
     }
     let economy = state.config.current().await.economy;
-    let day_start = store::day_start(Utc::now());
+    let now = Utc::now();
+    let day_start = store::day_start(now);
     for m in finished {
         let started_at = chrono::DateTime::from_timestamp_millis(m.started_at_ms as i64)
             .unwrap_or_else(Utc::now);
@@ -179,42 +189,95 @@ async fn settle(state: &CarromState, finished: Vec<FinishedMatch>) -> Payouts {
         if let Err(error) = store::record_match(&state.db, &record).await {
             tracing::error!(%error, match_id = %m.match_id, "could not record a match");
         }
+        let mut coins = HashMap::new();
         for &winner in &m.winners {
             match store::award_win(&state.db, winner, m.match_id, &economy, day_start).await {
-                Ok(coins) => {
-                    paid.insert((m.match_id, winner), coins);
+                Ok(paid) => {
+                    coins.insert(winner, paid);
                 }
                 Err(error) => tracing::error!(%error, %winner, "could not pay a win"),
             }
         }
+        match progress::settle_match(&state.db, &m, &coins, now).await {
+            Ok(players) => {
+                for (user, result) in players {
+                    settled.insert((m.match_id, user), result);
+                }
+            }
+            Err(error) => {
+                tracing::error!(%error, match_id = %m.match_id, "could not settle a match's progression");
+                // The win coins were paid on their own; game_over still says so.
+                for (user, paid) in coins {
+                    settled.insert(
+                        (m.match_id, user),
+                        Settled {
+                            win_coins: Some(paid),
+                            ..Settled::default()
+                        },
+                    );
+                }
+            }
+        }
     }
-    paid
+    settled
 }
 
-/// Fills in a winner's `rewards` on their own copy of `game_over`.
-fn with_rewards(msg: ServerMsg, user: Uuid, paid: &Payouts) -> ServerMsg {
-    match msg {
-        ServerMsg::GameOver {
+/// Fills in a player's own copy of `game_over`: their win coins, rating
+/// change and grants. An ending delivered late, to a player who was away
+/// when it happened, is filled from what was recorded when it settled.
+async fn with_settlement(
+    state: &CarromState,
+    msg: ServerMsg,
+    user: Uuid,
+    settled: &mut Settlements,
+) -> ServerMsg {
+    let ServerMsg::GameOver {
+        match_id,
+        winners,
+        reason,
+        rewards: None,
+        rating: None,
+        grants,
+    } = msg
+    else {
+        return msg;
+    };
+    let Ok(id) = Uuid::parse_str(&match_id) else {
+        return ServerMsg::GameOver {
             match_id,
             winners,
             reason,
             rewards: None,
-            rating,
+            rating: None,
             grants,
-        } => {
-            let coins = Uuid::parse_str(&match_id)
-                .ok()
-                .and_then(|id| paid.get(&(id, user)).copied());
-            ServerMsg::GameOver {
-                match_id,
-                winners,
-                reason,
-                rewards: coins.map(|coins| Rewards { coins }),
-                rating,
-                grants,
+        };
+    };
+    if let Entry::Vacant(slot) = settled.entry((id, user)) {
+        match progress::match_result(&state.db, id, user).await {
+            Ok(Some(result)) => {
+                slot.insert(result);
             }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, %id, "could not read a settled match"),
         }
-        other => other,
+    }
+    match settled.get(&(id, user)) {
+        Some(result) => ServerMsg::GameOver {
+            match_id,
+            winners,
+            reason,
+            rewards: result.win_coins.map(|coins| Rewards { coins }),
+            rating: result.rating.clone(),
+            grants: result.grants.clone(),
+        },
+        None => ServerMsg::GameOver {
+            match_id,
+            winners,
+            reason,
+            rewards: None,
+            rating: None,
+            grants,
+        },
     }
 }
 

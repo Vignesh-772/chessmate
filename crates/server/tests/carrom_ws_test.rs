@@ -67,6 +67,20 @@ impl Server {
         )
     }
 
+    async fn get(&self, path: &str, token: &str) -> (u16, serde_json::Value) {
+        let response = reqwest::Client::new()
+            .get(format!("http://{}/carrom/v1{path}", self.base))
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("request");
+        let status = response.status().as_u16();
+        (
+            status,
+            response.json().await.unwrap_or(serde_json::Value::Null),
+        )
+    }
+
     /// A new guest's access token.
     async fn guest(&self, name: &str) -> String {
         let (status, body) = self
@@ -260,13 +274,20 @@ async fn two_players_queue_play_a_shot_and_the_winner_is_paid() {
             matches!(m, ServerMsg::WalletUpdate { .. })
         })
         .await;
+    // The win also levels the player up and reaches a division, which pay
+    // too; what the socket reports must be what the ledger holds.
+    let (_, ledger) = server.get("/wallet", &a).await;
     assert_eq!(
         wallet,
         ServerMsg::WalletUpdate {
-            coins: 50,
-            room_cards: 0
+            coins: ledger["coins"].as_i64().unwrap(),
+            room_cards: ledger["room_cards"].as_i64().unwrap(),
         },
         "and the balance follows, from the ledger"
+    );
+    assert!(
+        ledger["coins"].as_i64().unwrap() >= 50,
+        "the win coins are in it: {ledger}"
     );
     let loser = sb
         .until("game_over", |m| matches!(m, ServerMsg::GameOver { .. }))

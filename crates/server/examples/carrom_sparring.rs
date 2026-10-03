@@ -301,6 +301,8 @@ async fn main() {
                 winners,
                 reason,
                 rewards,
+                rating,
+                grants,
                 ..
             } => {
                 let won = winners.contains(&you);
@@ -310,6 +312,30 @@ async fn main() {
                     shots,
                     if won { "won" } else { "did not win" }
                 );
+                match rating {
+                    Some(r) => println!(
+                        "{}: rating {} -> {} ({})",
+                        args.name, r.before, r.after, r.division
+                    ),
+                    None => println!("{}: unrated", args.name),
+                }
+                for g in grants {
+                    println!(
+                        "{}: granted [{}] {}: {} coins, {} room cards, {} XP{}{}",
+                        args.name,
+                        g.source,
+                        g.title,
+                        g.reward.coins,
+                        g.reward.room_cards,
+                        g.reward.xp,
+                        if g.reward.items.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", items {:?}", g.reward.items)
+                        },
+                        g.badge.map(|b| format!(", badge {b}")).unwrap_or_default()
+                    );
+                }
                 let _ = socket.close(None).await;
                 return;
             }
