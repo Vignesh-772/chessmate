@@ -286,7 +286,15 @@ async fn put_config(
     ApiJson(document): ApiJson<CarromConfig>,
 ) -> Result<Json<CarromConfig>, ApiError> {
     require_admin(&state, &headers)?;
-    Ok(Json(state.config.save(&document).await?))
+    match state.config.save(&document).await {
+        Ok(saved) => Ok(Json(saved)),
+        Err(error @ super::config::SaveError::Remote) => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "config_is_remote",
+            error.to_string(),
+        )),
+        Err(super::config::SaveError::Store(error)) => Err(error.into()),
+    }
 }
 
 // ---- accounts ---------------------------------------------------------------

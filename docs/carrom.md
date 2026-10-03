@@ -35,7 +35,9 @@ and `ws://localhost:8080/carrom/v1/ws`. From an Android emulator use
 | `DATABASE_URL_CARROM` | `postgres://chessmate:chessmate@localhost:5432/carrom` | Carrom's own database. It is created if missing when the role may create databases. |
 | `JWT_SECRET_CARROM` | development secret, with a warning | Signs carrom sessions. Must differ from `JWT_SECRET` in production. |
 | `CARROM_GOOGLE_CLIENT_IDS` | unset, which disables Google sign-in | Comma-separated. List both the web and iOS client ids (see CLAUDE.md). |
-| `ADMIN_TOKEN` | unset, which makes config read-only | Shared with chess. Enables `PUT /carrom/v1/app-config`. |
+| `ADMIN_TOKEN` | unset, which makes config read-only | Shared with chess. Enables `PUT /carrom/v1/app-config` and the admin API. |
+| `CARROM_CONFIG_SOURCE` | unset, which is the database | `firebase` serves the config from the carrom-guys project's Remote Config server template (below). |
+| `CARROM_FIREBASE_SERVICE_ACCOUNT_FILE`, `CARROM_FIREBASE_SERVICE_ACCOUNT` | unset | The service account Remote Config is read as: a path, or inline JSON. A missing, unreadable or empty file falls back to the inline one, and with neither the server logs an error and reads the database. |
 | `STORE_MODE` | `fake` | `fake` accepts only purchase tokens starting `test-`. `play` asks Google Play. |
 | `PLAY_PACKAGE_NAME`, `PLAY_SERVICE_ACCOUNT_JSON` | unset | Needed for `STORE_MODE=play`. An unusable value falls back to `fake`, never to "accept everything". |
 | `ADS_SSV_MODE` | verify | `insecure-dev` skips AdMob's signature check. Use it for local runs only. |
@@ -69,6 +71,28 @@ purpose: the progression tables and the daily calendar are carrom-core's, the
 multi-pot and per-report caps are a contract with the client's projection, and
 the socket's idle timeout and flood limits are a contract with the client's
 ping rate.
+
+**From Firebase Remote Config.** With `CARROM_CONFIG_SOURCE=firebase` the
+document comes from the server template (namespace `firebase-server`) of the
+`carrom-guys` project, read once a minute and on a 30-second watch, failing
+open to the last good copy or the defaults (`carrom/remote_config.rs`). The
+mapping is generic:
+
+- `flag_<name>` is one boolean per flag. An absent one keeps its compiled-in
+  default: on, except `iap` and `stake_tables`. Only `true` or `1` is true.
+- Every other top-level key of the document is a parameter of the same name
+  holding JSON, deep-merged over the defaults, so `{"refill_to": 6}` changes
+  one field. A value that is not JSON is a plain string (`short`).
+- A parameter that does not fit the document is dropped with a warning; the
+  rest still apply. So is a parameter that names no key of the document.
+- `PUT /app-config` answers `409 config_is_remote` while Remote Config is the
+  source, since the database copy would never be served.
+
+`infra/carrom/remoteconfig.template.json` holds every parameter with today's
+defaults and a description; a unit test fails if it drifts from the compiled-in
+document. Publish it with
+`tool/publish_server_config.py --project carrom-guys infra/carrom/remoteconfig.template.json`
+(`firebase deploy` writes the client template, which the server never reads).
 
 **The room-card refill** (owner's rule, 3 October 2026): a player who spends
 their last card starts a clock, and 30 minutes later the wallet is topped up to

@@ -28,6 +28,7 @@ pub mod progress;
 pub mod progress_api;
 pub mod purchases;
 pub mod push;
+pub mod remote_config;
 pub mod rooms;
 pub mod shop;
 pub mod social;

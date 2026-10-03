@@ -17,6 +17,13 @@ if [ -n "${1:-}" ]; then
     sed -i "s#^IMAGE=.*#IMAGE=$REGISTRY/carrom-server:$1#" .env
 fi
 
+# compose.yml bind-mounts this file. A bind mount of a missing path makes
+# Docker create a directory there, which then blocks the real file; an empty
+# file instead reads as "no service account" and config comes from the
+# database until the real one is put in place (then: docker compose up -d
+# --force-recreate carrom).
+[ -e firebase-sa.json ] || install -m 0444 /dev/null firebase-sa.json
+
 aws ecr get-login-password --region "$REGION" \
     | docker login --username AWS --password-stdin "$REGISTRY" >/dev/null
 docker compose pull carrom

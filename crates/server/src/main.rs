@@ -242,6 +242,14 @@ async fn carrom_state(admin_token: Option<String>) -> server::carrom::CarromStat
     });
 
     let mut state = CarromState::new(pool.clone(), secret.as_bytes(), Duration::from_secs(60));
+    // Chosen by CARROM_CONFIG_SOURCE: the carrom database, or the server
+    // template of the carrom-guys Firebase project. Watched, so a console
+    // change lands (and is logged) without waiting for a request.
+    state.config = server::carrom::remote_config::from_env(pool.clone());
+    tokio::spawn(server::carrom::remote_config::watch_forever(
+        state.config.clone(),
+        server::carrom::remote_config::WATCH_EVERY,
+    ));
     let google = google_verifier("CARROM_GOOGLE_CLIENT_IDS").await;
     if let Some(verifier) = google.clone() {
         tokio::spawn(verifier::refresh_forever(

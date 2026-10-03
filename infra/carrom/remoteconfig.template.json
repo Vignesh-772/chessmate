@@ -1,0 +1,135 @@
+{
+  "parameters": {
+    "flag_online": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Quick match against other players. Off answers 403 feature_disabled; offline play is untouched."
+    },
+    "flag_rooms": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Private rooms joined by code."
+    },
+    "flag_shop": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Spending coins on cosmetics and room cards."
+    },
+    "flag_iap": {
+      "defaultValue": {
+        "value": "false"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Buying coins with real money through the store. Stays false until the store opens: an absent switch would count as on."
+    },
+    "flag_rewarded_ads": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Watching an ad for coins or a room card."
+    },
+    "flag_stake_tables": {
+      "defaultValue": {
+        "value": "false"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Tables with a coin stake. Not built, and off until legal advice on India's Online Gaming Act 2025. Keep it written as false."
+    },
+    "config_version": {
+      "defaultValue": {
+        "value": "1"
+      },
+      "valueType": "NUMBER",
+      "description": "Bump on every publish. The client notices a new document by it; the server logs it so a change can be seen landing."
+    },
+    "min_supported_build": {
+      "defaultValue": {
+        "value": "{\"android\": 1, \"ios\": 1}"
+      },
+      "valueType": "JSON",
+      "description": "The floor. Below it a build gets 426 update_required and socket close 4001. Never raise it above a build that is live in the store."
+    },
+    "latest_build": {
+      "defaultValue": {
+        "value": "{\"android\": 12, \"ios\": 0}"
+      },
+      "valueType": "JSON",
+      "description": "The newest build, for optional update prompts. A partial object keeps the other platform's default."
+    },
+    "update": {
+      "defaultValue": {
+        "value": "{\"mode\": \"none\", \"nag_interval_hours\": 24, \"max_nags\": 3}"
+      },
+      "valueType": "JSON",
+      "description": "mode: none | optional | forced. Optional prompts at most max_nags times, nag_interval_hours apart."
+    },
+    "maintenance": {
+      "defaultValue": {
+        "value": "null"
+      },
+      "valueType": "STRING",
+      "description": "null when the game is up. {\"message\": \"...\", \"eta\": \"...\"} takes online play down (503 maintenance) with that message. Offline play is untouched."
+    },
+    "turn_seconds": {
+      "defaultValue": {
+        "value": "20"
+      },
+      "valueType": "NUMBER",
+      "description": "The online turn clock in seconds. Clamped to 5-120."
+    },
+    "online_aim_guide": {
+      "defaultValue": {
+        "value": "short"
+      },
+      "valueType": "STRING",
+      "description": "How much aim line an online player sees: none | short | full. A plain string; no quotes needed."
+    },
+    "economy": {
+      "defaultValue": {
+        "value": "{\"daily_coins\": 100, \"daily_room_cards\": 1, \"win_coins\": 50, \"win_coins_daily_cap\": 500, \"ad_coins\": 50, \"ad_room_cards\": 1, \"ad_daily_cap\": 10, \"welcome_coins\": 500}"
+      },
+      "valueType": "JSON",
+      "description": "Coins and cards paid out. win_coins is capped at win_coins_daily_cap a UTC day; ad_daily_cap counts ads a day; welcome_coins is a new account's. Partial objects keep the rest."
+    },
+    "room_cards": {
+      "defaultValue": {
+        "value": "{\"refill_when_below\": 1, \"refill_to\": 10, \"refill_step\": 10, \"refill_minutes\": 30, \"price_coins\": 100, \"max_per_purchase\": 50, \"welcome\": 10}"
+      },
+      "valueType": "JSON",
+      "description": "Refill runs while cards < refill_when_below; every refill_minutes adds refill_step, never past refill_to (0 min = at once). price_coins is the shop price, welcome a new account's."
+    },
+    "matchmaking": {
+      "defaultValue": {
+        "value": "{\"bot_offer_after_seconds\": 30}"
+      },
+      "valueType": "JSON",
+      "description": "bot_offer_after_seconds: how long a player waits alone in a queue before the bot game is offered. Clamped to 5-600."
+    },
+    "match": {
+      "defaultValue": {
+        "value": "{\"disconnect_grace_seconds\": 60, \"timeouts_to_forfeit\": 3}"
+      },
+      "valueType": "JSON",
+      "description": "disconnect_grace_seconds (10-600): time to come back before forfeiting. timeouts_to_forfeit (1-10): turns in a row run out before forfeiting."
+    },
+    "rooms": {
+      "defaultValue": {
+        "value": "{\"idle_minutes\": 120}"
+      },
+      "valueType": "JSON",
+      "description": "idle_minutes: how long a new private room stays joinable. Clamped to 10-1440."
+    }
+  },
+  "parameterGroups": {},
+  "conditions": [],
+  "version": {
+    "description": "Carrom Guys server config: what GET /carrom/v1/app-config serves. Server namespace only; the app never reads Remote Config itself."
+  }
+}

@@ -15,6 +15,7 @@ use tokio::sync::RwLock;
 
 use super::hub::Timing;
 use crate::config::{BuildFloor, Platform, UpdateMode};
+use crate::config_source::{RemoteConfig, Source};
 
 /// Every carrom feature that can be switched off. The Unity client has the
 /// same list.
@@ -355,23 +356,55 @@ struct Cached {
     fetched_at: Instant,
 }
 
-/// The carrom document, cached in front of the carrom database's `app_config`.
-///
-/// Database only: Remote Config is chess's operator console, and carrom has no
-/// Firebase project yet. Adding one is `config_source`'s pattern again.
+/// Why `PUT /app-config` did not save.
+#[derive(Debug, thiserror::Error)]
+pub enum SaveError {
+    /// This server reads Firebase Remote Config, so a database write would be
+    /// accepted and then never served, which looks exactly like a bug.
+    #[error("this server's config comes from Firebase Remote Config; publish the change there")]
+    Remote,
+    #[error(transparent)]
+    Store(#[from] crate::store::StoreError),
+}
+
+/// The carrom document, cached in front of its source: the carrom database's
+/// `app_config`, or the server template of the carrom-guys Firebase project
+/// (`CARROM_CONFIG_SOURCE=firebase`, see `remote_config`). Chess's
+/// `config_source` is the same pattern for chess's own project.
 pub struct CarromConfigService {
     db: PgPool,
+    remote: Option<RemoteConfig>,
     cache: RwLock<Option<Cached>>,
     ttl: Duration,
 }
 
 impl CarromConfigService {
+    /// Reads the carrom database.
     #[must_use]
     pub fn new(db: PgPool, ttl: Duration) -> Self {
         Self {
             db,
+            remote: None,
             cache: RwLock::new(None),
             ttl,
+        }
+    }
+
+    /// Reads Firebase Remote Config's server template.
+    #[must_use]
+    pub fn firebase(db: PgPool, remote: RemoteConfig, ttl: Duration) -> Self {
+        Self {
+            remote: Some(remote),
+            ..Self::new(db, ttl)
+        }
+    }
+
+    #[must_use]
+    pub fn source(&self) -> Source {
+        if self.remote.is_some() {
+            Source::Firebase
+        } else {
+            Source::Database
         }
     }
 
@@ -383,7 +416,23 @@ impl CarromConfigService {
         {
             return cached.document.clone();
         }
-        let fetched = crate::store::load_document::<CarromConfig>(&self.db).await;
+        self.refresh().await
+    }
+
+    /// Fetches regardless of the cache, and keeps what it gets. A failure
+    /// keeps the stale copy without extending its age, so the next call tries
+    /// again.
+    pub async fn refresh(&self) -> CarromConfig {
+        let fetched = match &self.remote {
+            None => crate::store::load_document::<CarromConfig>(&self.db)
+                .await
+                .map_err(|error| error.to_string()),
+            Some(remote) => remote
+                .template()
+                .await
+                .map(|template| super::remote_config::from_template(&template))
+                .map_err(|error| error.to_string()),
+        };
         let mut cache = self.cache.write().await;
         match fetched {
             Ok(document) => {
@@ -394,7 +443,7 @@ impl CarromConfigService {
                 document
             }
             Err(error) => {
-                tracing::warn!(%error, "carrom config unreadable; serving the last good copy");
+                tracing::warn!(%error, source = ?self.source(), "carrom config unreadable; serving the last good copy");
                 cache
                     .as_ref()
                     .map_or_else(CarromConfig::default, |c| c.document.clone())
@@ -406,11 +455,12 @@ impl CarromConfigService {
     /// write is visible on this server at once.
     ///
     /// # Errors
-    /// If the database write fails.
-    pub async fn save(
-        &self,
-        document: &CarromConfig,
-    ) -> Result<CarromConfig, crate::store::StoreError> {
+    /// [`SaveError::Remote`] while Remote Config is the source, or if the
+    /// database write fails.
+    pub async fn save(&self, document: &CarromConfig) -> Result<CarromConfig, SaveError> {
+        if self.remote.is_some() {
+            return Err(SaveError::Remote);
+        }
         let mut next = document.clone();
         next.config_version = document.config_version + 1;
         crate::store::save_document(&self.db, next.config_version, &next).await?;

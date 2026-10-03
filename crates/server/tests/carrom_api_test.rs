@@ -399,6 +399,55 @@ async fn the_refill_and_the_card_price_follow_the_served_config() {
 }
 
 #[tokio::test]
+async fn a_server_reading_remote_config_fails_open_and_refuses_database_writes() {
+    let api = Api::start().await;
+    // A service account whose key cannot sign: every fetch fails, locally,
+    // without reaching Google.
+    let account = json!({
+        "project_id": "carrom-guys",
+        "client_email": "config-reader@carrom-guys.iam.gserviceaccount.com",
+        "private_key": "not a key"
+    });
+    let remote = server::config_source::RemoteConfig::new(&account.to_string()).unwrap();
+    let mut state = CarromState::new(api.pool.clone(), b"carrom-api-test", Duration::ZERO);
+    state.config = std::sync::Arc::new(server::carrom::config::CarromConfigService::firebase(
+        api.pool.clone(),
+        remote,
+        Duration::ZERO,
+    ));
+    state.admin_token = Some("carrom-admin-token-for-tests".to_owned());
+    let api = Api {
+        app: axum::Router::new().nest("/carrom/v1", server::carrom::api::router(state)),
+        ..api
+    };
+
+    let (status, document) = api.call("GET", "/app-config", None, None).await;
+    assert_eq!(
+        status, 200,
+        "an unreachable Remote Config must not take the config down: {document}"
+    );
+    assert_eq!(
+        document["room_cards"]["refill_to"], 10,
+        "with no good copy yet, the compiled-in defaults are served: {document}"
+    );
+
+    let (status, body) = api
+        .admin(
+            "PUT",
+            "/app-config",
+            "carrom-admin-token-for-tests",
+            Some(json!({"turn_seconds": 30})),
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("config_is_remote")),
+        "a database write would be accepted and never served: {body}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
 async fn equipping_needs_ownership_and_the_right_slot() {
     let api = Api::start().await;
     let token = api.guest().await;
