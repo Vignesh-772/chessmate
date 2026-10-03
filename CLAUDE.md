@@ -211,6 +211,20 @@ make something feel faster — render optimistically and reconcile instead.
 - **`carrom-core` is a path dependency on `../carrom-guys/core-rs`.** Its
   `wire.rs` is mirrored by the Unity client, so change it there, never by
   redefining its types here.
+- **Carrom's Remote Config mapping is generic** (`carrom/remote_config.rs`):
+  `flag_*` switches, and every other parameter named after a top-level key
+  of `CarromConfig`, deep-merged over the defaults. A new config field is a
+  parameter the day it ships, but `infra/carrom/remoteconfig.template.json`
+  must gain it too: a unit test reads that file and fails until it equals the
+  compiled-in document. Values are served raw and clamped where used.
+- **A Play Games server auth code redeems once, at Google.** A first sign-in
+  spends it before learning the account is new, so the `age_bracket_required`
+  answer remembers the player for the retry (`PlayGames::await_age`). Any
+  other retry needs a fresh code from the app.
+- **A bind mount of a missing host file makes Docker create a directory**
+  there, which then blocks the real file. `infra/carrom/host/deploy.sh` puts
+  an empty `firebase-sa.json` in place first; the server reads an empty or
+  missing account as "no account" and serves config from its database.
 
 ## Working in this repo
 
