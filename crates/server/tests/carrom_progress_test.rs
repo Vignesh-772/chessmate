@@ -1,0 +1,1238 @@
+//! Carrom progression over REST, in process, on a fresh database per test:
+//! every endpoint and error code of api.md's "Progression, Journey, career
+//! and ranked", and that a grant is paid once however often, and however
+//! concurrently, it is asked for.
+//!
+//!     docker compose -f infra/docker-compose.yml up -d postgres
+
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, header};
+use carrom_core::challenge::{ChallengeStatus, Stage, journey, replay};
+use carrom_core::progression::table;
+use futures_util::future::join_all;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use server::carrom::{CarromState, db};
+use sqlx::{Connection, Executor, PgConnection, PgPool};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const ADMIN_URL: &str = "postgres://chessmate:chessmate@localhost:5432/chessmate";
+
+struct Api {
+    app: axum::Router,
+    pool: PgPool,
+    name: String,
+}
+
+impl Api {
+    async fn start() -> Self {
+        let name = format!("carrom_progress_{}", Uuid::new_v4().simple());
+        let url = ADMIN_URL.rsplit_once('/').unwrap().0.to_owned() + "/" + &name;
+        db::ensure_database(&url).await.expect("create database");
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(20)
+            .connect(&url)
+            .await
+            .expect("connect");
+        db::migrate(&pool).await.expect("migrate");
+        let state = CarromState::new(pool.clone(), b"carrom-progress-test", Duration::ZERO);
+        let app = axum::Router::new().nest("/carrom/v1", server::carrom::api::router(state));
+        Self { app, pool, name }
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(format!("/carrom/v1{path}"));
+        if let Some(token) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let body = match body {
+            Some(json) => {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+                Body::from(json.to_string())
+            }
+            None => Body::empty(),
+        };
+        let response = self
+            .app
+            .clone()
+            .oneshot(builder.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn post(&self, path: &str, token: &str, body: Value) -> (u16, Value) {
+        self.call("POST", path, Some(token), Some(body)).await
+    }
+
+    async fn progress(&self, token: &str) -> Value {
+        let (status, body) = self.call("GET", "/progress", Some(token), None).await;
+        assert_eq!(status, 200, "{body}");
+        body
+    }
+
+    async fn coins(&self, token: &str) -> i64 {
+        let (_, wallet) = self.call("GET", "/wallet", Some(token), None).await;
+        wallet["coins"].as_i64().unwrap()
+    }
+
+    /// A new guest: their access token and account id.
+    async fn guest(&self) -> (String, Uuid) {
+        let device = format!("carrom-progress-{}", Uuid::new_v4().simple());
+        let (status, body) = self
+            .call(
+                "POST",
+                "/auth/exchange",
+                None,
+                Some(json!({"provider": "device", "token": device, "age_bracket": "adult"})),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        let id = Uuid::parse_str(body["user"]["id"].as_str().unwrap()).unwrap();
+        (body["access_token"].as_str().unwrap().to_owned(), id)
+    }
+
+    /// Ledger entries under one key, which must never be more than one.
+    async fn entries(&self, key: &str) -> i64 {
+        let (n,): (i64,) = sqlx::query_as("select count(*) from ledger where idempotency_key = $1")
+            .bind(key)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        n
+    }
+
+    /// Sets a player's XP directly, as if they had earned it before.
+    async fn set_xp(&self, token: &str, user: Uuid, xp: i64) {
+        // The row is made on first use; reading progress makes it.
+        self.progress(token).await;
+        let done = sqlx::query("update progress set xp_total = $2 where user_id = $1")
+            .bind(user)
+            .bind(xp)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        assert_eq!(done.rows_affected(), 1);
+    }
+
+    async fn sql(&self, statement: &'static str, user: Uuid) {
+        sqlx::query(statement)
+            .bind(user)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn stop(self) {
+        self.pool.close().await;
+        let drop: &'static str = Box::leak(
+            format!(r#"drop database if exists "{}" with (force)"#, self.name).into_boxed_str(),
+        );
+        if let Ok(mut admin) = PgConnection::connect(ADMIN_URL).await {
+            let _ = admin.execute(drop).await;
+        }
+    }
+}
+
+fn sources(answer: &Value) -> Vec<String> {
+    answer["grants"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no grants in {answer}"))
+        .iter()
+        .map(|g| g["source"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn grants_of<'a>(answer: &'a Value, source: &str) -> Vec<&'a Value> {
+    answer["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|g| g["source"] == source)
+        .collect()
+}
+
+fn shots(list: &[carrom_core::ShotInput]) -> Value {
+    serde_json::to_value(list).unwrap()
+}
+
+/// The first stage whose own solution replays to three stars.
+fn three_star_stage() -> &'static Stage {
+    journey()
+        .stages()
+        .find(|s| {
+            matches!(
+                replay(s, &s.solution).map(|st| st.status),
+                Ok(ChallengeStatus::Won { stars: 3 })
+            )
+        })
+        .expect("journey.json has a stage whose solution earns three stars")
+}
+
+fn won_stage(id: &str) -> &'static Stage {
+    let stage = journey().stage(id).unwrap();
+    assert!(
+        matches!(
+            replay(stage, &stage.solution).map(|s| s.status),
+            Ok(ChallengeStatus::Won { .. })
+        ),
+        "stage {id}'s own solution must win it"
+    );
+    stage
+}
+
+fn today() -> i64 {
+    server::carrom::progress::day_number(chrono::Utc::now().date_naive())
+}
+
+// ---- reading ----------------------------------------------------------------
+
+#[tokio::test]
+async fn a_new_players_progress_has_api_mds_shape_and_starting_values() {
+    let api = Api::start().await;
+    let (status, body) = api.call("GET", "/progress", None, None).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (401, Some("missing_token"))
+    );
+
+    let (token, _) = api.guest().await;
+    let p = api.progress(&token).await;
+    assert_eq!(
+        p["level"],
+        json!({"level": 1, "xp_total": 0, "xp_into_level": 0, "xp_for_next": 61, "rank": "Rookie"}),
+        "carrom-core's curve: L1 costs 61"
+    );
+    assert_eq!(p["daily"]["claims"], 0);
+    assert_eq!(p["daily"]["claimable"], true);
+    assert!(p["daily"]["next_at"].is_string());
+    assert_eq!(
+        (&p["free_chest"]["banked"], &p["free_chest"]["max_banked"]),
+        (&json!(1), &json!(2)),
+        "a new player has a first chest to open: {p}"
+    );
+    assert_eq!(p["missions"]["day"], today());
+    let ids: Vec<&str> = p["missions"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    let expected: Vec<&str> = table()
+        .missions_for_day(today())
+        .iter()
+        .map(|m| m.id.as_str())
+        .collect();
+    assert_eq!(ids, expected, "today's missions are carrom-core's pick");
+    assert_eq!(p["journey"], json!({"stars": {}, "checkpoints": []}));
+    assert_eq!(p["career"], json!({"won": [], "trophies": []}));
+    assert_eq!(
+        p["ranked"],
+        json!({"rating": 1000, "rd": 350, "games": 0, "division": "silver", "provisional": true}),
+        "api.md's starting standing"
+    );
+    assert_eq!(p["badges"], json!([]));
+    assert_eq!(p["counters"]["games"], 0);
+    assert_eq!(p["counters"]["computer_xp_today"], 0);
+    assert_eq!(
+        p["counters"].as_object().unwrap().len(),
+        12,
+        "api.md's twelve counters: {}",
+        p["counters"]
+    );
+    api.stop().await;
+}
+
+// ---- the daily calendar -----------------------------------------------------
+
+#[tokio::test]
+async fn the_daily_calendar_pays_the_tables_days_in_turn_once_a_day() {
+    let api = Api::start().await;
+    let (token, user) = api.guest().await;
+    let mut expected_coins = 0;
+    let mut xp = 0;
+    for n in 0..8i64 {
+        let (status, body) = api.post("/daily/claim", &token, json!({})).await;
+        assert_eq!(status, 200, "claim {n}: {body}");
+        let reward = table().daily_reward(n);
+        assert_eq!(
+            body["granted"],
+            json!({"coins": reward.coins, "room_cards": reward.room_cards}),
+            "old builds still read granted; claim {n} pays day {} of the loop",
+            n % 7 + 1
+        );
+        assert!(body["next_claim_at"].is_string(), "old field kept");
+        let daily = grants_of(&body, "daily");
+        assert_eq!(daily.len(), 1, "one daily grant: {body}");
+        assert_eq!(daily[0]["reward"]["xp"], reward.xp);
+        expected_coins += reward.coins;
+        let before = table().level_for_total_xp(xp).level;
+        xp += reward.xp;
+        for level in before + 1..=table().level_for_total_xp(xp).level {
+            expected_coins += table().level_reward(level).coins;
+        }
+        assert_eq!(body["wallet"]["coins"], expected_coins, "claim {n}: {body}");
+        assert_eq!(body["progress"]["daily"]["claims"], n + 1);
+        assert_eq!(body["progress"]["daily"]["claimable"], false);
+
+        let (status, again) = api.post("/daily/claim", &token, json!({})).await;
+        assert_eq!(
+            (status, again["error"].as_str()),
+            (409, Some("already_claimed")),
+            "once a day"
+        );
+        // A day passes.
+        api.sql(
+            "update daily_claims set day = day - 1 where user_id = $1",
+            user,
+        )
+        .await;
+        api.sql(
+            "update progress set last_claim_day = last_claim_day - 1 where user_id = $1",
+            user,
+        )
+        .await;
+    }
+    assert_eq!(
+        api.entries(&format!("daily:{user}:1")).await,
+        1,
+        "api.md's key daily:{{n}}, scoped to the account"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_claim_under_the_old_flat_bonus_counts_as_a_day_of_the_loop() {
+    let api = Api::start().await;
+    let (token, user) = api.guest().await;
+    sqlx::query("insert into daily_claims (user_id, day) values ($1, current_date - 1)")
+        .bind(user)
+        .execute(&api.pool)
+        .await
+        .unwrap();
+    let (status, body) = api.post("/daily/claim", &token, json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["granted"]["coins"],
+        table().daily_reward(1).coins,
+        "the second claim ever pays day 2"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn concurrent_daily_claims_pay_one_day() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let answers = join_all((0..8).map(|_| api.post("/daily/claim", &token, json!({})))).await;
+    let ok = answers.iter().filter(|(s, _)| *s == 200).count();
+    let refused = answers
+        .iter()
+        .filter(|(s, b)| *s == 409 && b["error"] == "already_claimed")
+        .count();
+    assert_eq!((ok, refused), (1, 7), "{answers:?}");
+    assert_eq!(api.coins(&token).await, table().daily_reward(0).coins);
+    api.stop().await;
+}
+
+// ---- the free chest ---------------------------------------------------------
+
+#[tokio::test]
+async fn the_free_chest_opens_what_is_banked_and_refills_on_its_clock() {
+    let api = Api::start().await;
+    let (token, user) = api.guest().await;
+    let (status, body) = api.post("/chest/free/open", &token, json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    let chest = grants_of(&body, "free_chest");
+    let contents = &table().free_chest.contents;
+    assert_eq!(chest.len(), 1);
+    assert_eq!(
+        (&chest[0]["reward"]["coins"], &chest[0]["reward"]["xp"]),
+        (&json!(contents.coins), &json!(contents.xp)),
+        "the table's fixed contents"
+    );
+    assert_eq!(body["progress"]["free_chest"]["banked"], 0);
+
+    let (status, body) = api.post("/chest/free/open", &token, json!({})).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("nothing_banked"))
+    );
+
+    // Three cooldowns pass: the bank fills to two and stops there.
+    api.sql(
+        "update progress set chest_next_at = now() - interval '17 hours' where user_id = $1",
+        user,
+    )
+    .await;
+    assert_eq!(api.progress(&token).await["free_chest"]["banked"], 2);
+    for _ in 0..2 {
+        let (status, body) = api.post("/chest/free/open", &token, json!({})).await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let (status, _) = api.post("/chest/free/open", &token, json!({})).await;
+    assert_eq!(status, 409, "two banked, two opened");
+    assert_eq!(
+        api.entries(&format!("chest:{user}:3")).await,
+        1,
+        "api.md's key chest:{{n}}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn concurrent_chest_opens_open_only_what_is_banked() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let answers = join_all((0..6).map(|_| api.post("/chest/free/open", &token, json!({})))).await;
+    let ok = answers.iter().filter(|(s, _)| *s == 200).count();
+    assert_eq!(ok, 1, "one chest was banked: {answers:?}");
+    assert_eq!(api.coins(&token).await, table().free_chest.contents.coins);
+    api.stop().await;
+}
+
+// ---- missions ---------------------------------------------------------------
+
+#[tokio::test]
+async fn a_mission_pays_its_coins_and_xp_once_and_only_when_complete() {
+    let api = Api::start().await;
+    let (token, user) = api.guest().await;
+    let todays = table().missions_for_day(today());
+    let mission = todays[0];
+    let not_today = table()
+        .mission_pool
+        .iter()
+        .find(|m| !todays.iter().any(|t| t.id == m.id))
+        .expect("the pool is larger than a day");
+
+    let (status, body) = api
+        .post("/missions/claim", &token, json!({"id": not_today.id}))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (404, Some("no_such_mission")),
+        "not one of today's"
+    );
+    let (status, body) = api
+        .post("/missions/claim", &token, json!({"id": mission.id}))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("not_complete"))
+    );
+
+    sqlx::query(
+        "insert into mission_progress (user_id, day, mission_id, progress) values ($1, $2, $3, $4)",
+    )
+    .bind(user)
+    .bind(today() as i32)
+    .bind(&mission.id)
+    .bind(mission.target as i32)
+    .execute(&api.pool)
+    .await
+    .unwrap();
+    let answers =
+        join_all((0..4).map(|_| api.post("/missions/claim", &token, json!({"id": mission.id}))))
+            .await;
+    let paid: Vec<&Value> = answers
+        .iter()
+        .filter(|(s, _)| *s == 200)
+        .map(|(_, b)| b)
+        .collect();
+    assert_eq!(paid.len(), 1, "claimed at once, paid once: {answers:?}");
+    assert!(
+        answers
+            .iter()
+            .filter(|(s, _)| *s != 200)
+            .all(|(s, b)| *s == 409 && b["error"] == "already_claimed"),
+        "{answers:?}"
+    );
+    let grant = grants_of(paid[0], "mission");
+    let reward = table().mission_reward(&mission.id).unwrap();
+    assert_eq!(
+        (&grant[0]["reward"]["coins"], &grant[0]["reward"]["xp"]),
+        (&json!(reward.coins), &json!(reward.xp)),
+        "its own coins plus the table's mission XP"
+    );
+    let listed = paid[0]["progress"]["missions"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == mission.id.as_str())
+        .unwrap();
+    assert_eq!(listed["claimed"], true);
+    assert_eq!(
+        api.entries(&format!("mission:{user}:{}:{}", today(), mission.id))
+            .await,
+        1,
+        "api.md's key mission:{{day}}:{{id}}"
+    );
+    api.stop().await;
+}
+
+// ---- the Journey ------------------------------------------------------------
+
+#[tokio::test]
+async fn a_stages_real_solution_earns_three_stars_and_each_tier_pays_once() {
+    let api = Api::start().await;
+    let (token, user) = api.guest().await;
+    let stage = three_star_stage();
+    let claim = json!({"stage_id": stage.id, "shots": shots(&stage.solution)});
+    let (status, body) = api.post("/journey/verify", &token, claim.clone()).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["stars"], 3);
+    let stars = grants_of(&body, "stage");
+    assert_eq!(stars.len(), 3, "one grant per star tier: {body}");
+    assert_eq!(
+        sources(&body),
+        ["stage", "stage", "stage", "level_up"],
+        "120 XP from nothing is level 2, paid with the stars"
+    );
+    for (n, grant) in stars.iter().enumerate() {
+        let reward = table().stage_star_reward(n as u32 + 1);
+        assert_eq!(
+            (&grant["reward"]["coins"], &grant["reward"]["xp"]),
+            (&json!(reward.coins), &json!(reward.xp)),
+            "star {}",
+            n + 1
+        );
+    }
+    assert_eq!(body["progress"]["journey"]["stars"][&stage.id], 3);
+    assert_eq!(
+        body["progress"]["level"]["xp_total"],
+        (1..=3)
+            .map(|n| table().stage_star_reward(n).xp)
+            .sum::<i64>()
+    );
+    assert_eq!(
+        api.entries(&format!("stage:{user}:{}:star3", stage.id))
+            .await,
+        1
+    );
+
+    let (status, again) = api.post("/journey/verify", &token, claim).await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["stars"], 3);
+    assert!(
+        grants_of(&again, "stage").is_empty(),
+        "stars already held are not paid again: {again}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn concurrent_verifications_of_one_stage_pay_its_stars_once() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let stage = three_star_stage();
+    let claim = json!({"stage_id": stage.id, "shots": shots(&stage.solution)});
+    let answers =
+        join_all((0..5).map(|_| api.post("/journey/verify", &token, claim.clone()))).await;
+    assert!(answers.iter().all(|(s, _)| *s == 200), "{answers:?}");
+    let paid: usize = answers
+        .iter()
+        .map(|(_, b)| grants_of(b, "stage").len())
+        .sum();
+    assert_eq!(paid, 3, "three tiers, paid once between them");
+    let p = api.progress(&token).await;
+    assert_eq!(
+        p["level"]["xp_total"],
+        (1..=3)
+            .map(|n| table().stage_star_reward(n).xp)
+            .sum::<i64>()
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_truncated_solution_earns_fewer_stars_or_is_not_won() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let stage = journey()
+        .stages()
+        .find(|s| s.solution.len() >= 2)
+        .expect("a stage whose solution takes two strikes or more");
+    let short = &stage.solution[..stage.solution.len() - 1];
+    let (status, body) = api
+        .post(
+            "/journey/verify",
+            &token,
+            json!({"stage_id": stage.id, "shots": shots(short)}),
+        )
+        .await;
+    match replay(stage, short).unwrap().status {
+        ChallengeStatus::Won { stars } => {
+            assert_eq!((status, body["stars"].as_u64()), (200, Some(stars.into())));
+        }
+        ChallengeStatus::Playing => assert_eq!(
+            (status, body["error"].as_str(), body["reason"].as_str()),
+            (422, Some("not_won"), Some("incomplete")),
+            "{body}"
+        ),
+        ChallengeStatus::Failed { reason } => assert_eq!(
+            (status, body["error"].as_str(), &body["reason"]),
+            (422, Some("not_won"), &serde_json::to_value(reason).unwrap()),
+            "{body}"
+        ),
+    }
+    assert!(
+        status != 200 || body["stars"].as_u64() < Some(3),
+        "a truncated solution never earns full marks: {body}"
+    );
+    if status != 200 {
+        assert_eq!(
+            api.progress(&token).await["level"]["xp_total"],
+            0,
+            "a stage not won pays nothing"
+        );
+    }
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn garbage_strikes_are_refused_with_their_index_and_reason() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let stage = journey().stages().next().unwrap();
+    let garbage = json!({"place": 0, "dir_x": 0, "dir_y": -5, "power": 5000});
+    let (status, body) = api
+        .post(
+            "/journey/verify",
+            &token,
+            json!({"stage_id": stage.id, "shots": [garbage]}),
+        )
+        .await;
+    assert_eq!(
+        (
+            status,
+            body["error"].as_str(),
+            &body["index"],
+            body["reason"].as_str()
+        ),
+        (422, Some("bad_shot"), &json!(0), Some("bad_power")),
+        "{body}"
+    );
+
+    // A refused strike after a good one names its own index.
+    let two = journey()
+        .stages()
+        .find(|s| {
+            s.solution.len() >= 2
+                && matches!(
+                    replay(s, &s.solution[..1]).map(|st| st.status),
+                    Ok(ChallengeStatus::Playing)
+                )
+        })
+        .unwrap();
+    let off = json!({"place": 99_999_999_999i64, "dir_x": 0, "dir_y": 1000, "power": 500});
+    let (status, body) = api
+        .post(
+            "/journey/verify",
+            &token,
+            json!({"stage_id": two.id, "shots": [two.solution[0], off]}),
+        )
+        .await;
+    assert_eq!(
+        (
+            status,
+            body["error"].as_str(),
+            &body["index"],
+            body["reason"].as_str()
+        ),
+        (422, Some("bad_shot"), &json!(1), Some("off_baseline")),
+        "{body}"
+    );
+
+    let (status, body) = api
+        .post(
+            "/journey/verify",
+            &token,
+            json!({"stage_id": "99-1", "shots": []}),
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (404, Some("no_such_stage"))
+    );
+    let (status, body) = api
+        .post(
+            "/journey/verify",
+            &token,
+            json!({"stage_id": stage.id, "shots": []}),
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str(), body["reason"].as_str()),
+        (422, Some("not_won"), Some("incomplete")),
+        "no strikes win nothing"
+    );
+    assert_eq!(api.progress(&token).await["level"]["xp_total"], 0);
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_checkpoint_needs_its_stage_cleared_and_pays_once() {
+    let api = Api::start().await;
+    let (token, user) = api.guest().await;
+    for not_one in ["1-1", "99-4"] {
+        let (status, body) = api
+            .post("/journey/checkpoint", &token, json!({"stage_id": not_one}))
+            .await;
+        assert_eq!(
+            (status, body["error"].as_str()),
+            (404, Some("not_a_checkpoint")),
+            "{not_one}"
+        );
+    }
+    let (status, body) = api
+        .post("/journey/checkpoint", &token, json!({"stage_id": "1-4"}))
+        .await;
+    assert_eq!((status, body["error"].as_str()), (409, Some("not_cleared")));
+
+    let stage = won_stage("1-4");
+    let (status, body) = api
+        .post(
+            "/journey/verify",
+            &token,
+            json!({"stage_id": "1-4", "shots": shots(&stage.solution)}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let answers = join_all(
+        (0..3).map(|_| api.post("/journey/checkpoint", &token, json!({"stage_id": "1-4"}))),
+    )
+    .await;
+    let paid: Vec<&Value> = answers
+        .iter()
+        .filter(|(s, _)| *s == 200)
+        .map(|(_, b)| b)
+        .collect();
+    assert_eq!(paid.len(), 1, "{answers:?}");
+    assert!(
+        answers
+            .iter()
+            .filter(|(s, _)| *s != 200)
+            .all(|(s, b)| *s == 409 && b["error"] == "already_claimed")
+    );
+    let checkpoint = &table().checkpoint_reward(4).unwrap().reward;
+    let grant = grants_of(paid[0], "checkpoint");
+    assert_eq!(
+        (&grant[0]["reward"]["coins"], &grant[0]["reward"]["xp"]),
+        (&json!(checkpoint.coins), &json!(checkpoint.xp))
+    );
+    assert_eq!(
+        paid[0]["progress"]["journey"]["checkpoints"],
+        json!(["1-4"])
+    );
+    assert_eq!(api.entries(&format!("checkpoint:{user}:1-4")).await, 1);
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn the_last_checkpoint_of_a_chapter_unlocks_its_board() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let chapter = &journey().chapters[0];
+    let last = chapter.stages.last().unwrap();
+    assert!(
+        table()
+            .checkpoint_reward(chapter.stages.len() as u32)
+            .is_some_and(|c| c.chapter_board),
+        "progression.json's last checkpoint carries the chapter board"
+    );
+    let stage = won_stage(&last.id);
+    let (status, _) = api
+        .post(
+            "/journey/verify",
+            &token,
+            json!({"stage_id": last.id, "shots": shots(&stage.solution)}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let (status, body) = api
+        .post("/journey/checkpoint", &token, json!({"stage_id": last.id}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let grant = grants_of(&body, "checkpoint");
+    assert!(
+        grant[0]["reward"]["items"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(chapter.board)),
+        "the chapter's board is granted: {body}"
+    );
+    let (_, me) = api.call("GET", "/me", Some(&token), None).await;
+    assert!(
+        me["inventory"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(chapter.board)),
+        "{me}"
+    );
+    api.stop().await;
+}
+
+// ---- offline game reports ---------------------------------------------------
+
+fn report(local_id: &str, won: bool, pieces: i64) -> Value {
+    json!({"local_id": local_id, "kind": "computer", "won": won, "pieces": pieces, "queens": 0,
+           "cushion_pots": 0, "multi_pots": 0, "clean_sweep": false, "shots": 12,
+           "computer_level": 4, "fouled": false})
+}
+
+#[tokio::test]
+async fn computer_games_pay_xp_until_the_days_cap() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let cap = table().xp.computer_daily_cap;
+    let mut earned = 0;
+    for k in 0..6 {
+        let (status, body) = api
+            .post("/games/report", &token, report(&format!("g{k}"), true, 4))
+            .await;
+        assert_eq!(status, 200, "{body}");
+        let xp = table().xp.computer_win + 4 * table().xp.own_piece;
+        let paid = xp.min(cap - earned);
+        earned += paid;
+        let matched = grants_of(&body, "match");
+        if paid > 0 {
+            assert_eq!(matched[0]["reward"]["xp"], paid, "game {k}: {body}");
+        } else {
+            assert!(matched.is_empty(), "past the cap a game pays no XP: {body}");
+        }
+        assert_eq!(body["progress"]["counters"]["computer_xp_today"], earned);
+    }
+    assert_eq!(earned, cap, "six games of 50 reach the 150 cap");
+    let p = api.progress(&token).await;
+    assert_eq!(p["counters"]["games"], 6);
+    assert_eq!(p["counters"]["wins"], 6);
+    assert_eq!(p["counters"]["pieces"], 24);
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_reports_counts_are_clamped_to_one_games_worth() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let wild = json!({"local_id": "wild", "kind": "computer", "won": true, "pieces": 500,
+                      "queens": 9, "cushion_pots": 400, "multi_pots": 300, "clean_sweep": true,
+                      "shots": 1_000_000});
+    let (status, body) = api.post("/games/report", &token, wild).await;
+    assert_eq!(status, 200, "{body}");
+    let c = &body["progress"]["counters"];
+    assert_eq!((&c["pieces"], &c["queens"]), (&json!(19), &json!(1)), "{c}");
+    assert_eq!(c["cushion_pots"], 19);
+    assert_eq!(c["multi_pots"], 9);
+    assert_eq!(c["clean_sweeps"], 1);
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_replayed_report_answers_with_its_first_grants_and_pays_nothing_more() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let (status, first) = api
+        .post("/games/report", &token, report("same", true, 9))
+        .await;
+    assert_eq!(status, 200, "{first}");
+    let coins = api.coins(&token).await;
+    let (status, again) = api
+        .post("/games/report", &token, report("same", true, 9))
+        .await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(
+        again["grants"], first["grants"],
+        "the first answer's grants"
+    );
+    assert_eq!(
+        again["progress"]["level"]["xp_total"], first["progress"]["level"]["xp_total"],
+        "and no XP the second time"
+    );
+    assert_eq!(again["progress"]["counters"]["games"], 1);
+    assert_eq!(api.coins(&token).await, coins);
+    api.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_reports_of_one_game_count_it_once() {
+    let api = Api::start().await;
+    let (token, user) = api.guest().await;
+    let answers =
+        join_all((0..8).map(|_| api.post("/games/report", &token, report("burst", true, 9)))).await;
+    assert!(answers.iter().all(|(s, _)| *s == 200), "{answers:?}");
+    let firsts: Vec<&Value> = answers.iter().map(|(_, b)| &b["grants"]).collect();
+    assert!(
+        firsts.iter().all(|g| *g == firsts[0]),
+        "every copy answers with the one result"
+    );
+    let p = api.progress(&token).await;
+    assert_eq!(p["counters"]["games"], 1, "counted once");
+    let xp = table().xp.computer_win + table().xp.match_bonus_cap.min(9 * table().xp.own_piece);
+    assert_eq!(p["level"]["xp_total"], xp);
+    assert_eq!(api.entries(&format!("match:{user}:report:burst")).await, 1);
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_report_moves_todays_missions() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let mut game = report("m1", true, 7);
+    game["queens"] = json!(1);
+    let (status, body) = api.post("/games/report", &token, game).await;
+    assert_eq!(status, 200, "{body}");
+    for m in body["progress"]["missions"]["list"].as_array().unwrap() {
+        let def = table().mission(m["id"].as_str().unwrap()).unwrap();
+        let moved: i64 = match def.metric.as_str() {
+            "games" | "wins" | "queens" | "clean_wins" => 1,
+            "pieces" => 7,
+            _ => 0,
+        };
+        assert_eq!(
+            m["progress"],
+            moved.min(i64::from(def.target)),
+            "mission {} counts {}",
+            def.id,
+            def.metric
+        );
+    }
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn pass_and_play_is_recorded_and_pays_nothing() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let mut game = report("pp", true, 9);
+    game["kind"] = json!("pass_and_play");
+    let (status, body) = api.post("/games/report", &token, game).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["grants"], json!([]));
+    assert_eq!(body["progress"]["counters"]["games"], 0);
+    assert_eq!(body["progress"]["level"]["xp_total"], 0);
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_malformed_report_is_refused() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let mut online = report("x", true, 1);
+    online["kind"] = json!("online");
+    let (status, body) = api.post("/games/report", &token, online).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("bad_kind")),
+        "online games settle on the server"
+    );
+    let (status, body) = api
+        .post("/games/report", &token, report("  ", true, 1))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("bad_local_id"))
+    );
+    let long = "x".repeat(129);
+    let (status, _) = api
+        .post("/games/report", &token, report(&long, true, 1))
+        .await;
+    assert_eq!(status, 400);
+    api.stop().await;
+}
+
+// ---- levels -----------------------------------------------------------------
+
+#[tokio::test]
+async fn a_report_that_crosses_two_levels_grants_both() {
+    let api = Api::start().await;
+    let (token, user) = api.guest().await;
+    // One XP short of level 2, with District open: a title is worth 150 XP,
+    // which carries the player past both level 2 (61) and level 3 (187).
+    api.set_xp(&token, user, 60).await;
+    for k in 1..=6 {
+        sqlx::query("insert into career_wins (user_id, event_id) values ($1, $2)")
+            .bind(user)
+            .bind(format!("street-{k}"))
+            .execute(&api.pool)
+            .await
+            .unwrap();
+    }
+    let (status, body) = api
+        .post(
+            "/career/result",
+            &token,
+            json!({"local_id": "title-1", "event_id": "d1"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let levels: Vec<(&Value, &Value)> = grants_of(&body, "level_up")
+        .iter()
+        .map(|g| (&g["title"], &g["reward"]["coins"]))
+        .collect();
+    assert_eq!(
+        levels,
+        vec![
+            (&json!("Level 2!"), &json!(table().level_reward(2).coins)),
+            (&json!("Level 3!"), &json!(table().level_reward(3).coins)),
+        ],
+        "both levels crossed are paid: {body}"
+    );
+    assert_eq!(body["progress"]["level"]["level"], 3);
+    let (status, again) = api
+        .post(
+            "/career/result",
+            &token,
+            json!({"local_id": "title-1", "event_id": "d1"}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        again["grants"], body["grants"],
+        "a replay is the first answer"
+    );
+    assert_eq!(
+        api.entries(&format!("levelup:{user}:3")).await,
+        1,
+        "api.md's key levelup:{{L}}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_level_reward_item_can_be_equipped() {
+    let api = Api::start().await;
+    let (token, user) = api.guest().await;
+    let level = 4;
+    let item = table().level_reward(level).items[0].clone();
+    // One XP short of the level, then a computer win.
+    api.set_xp(&token, user, table().total_xp_to_reach(level) - 1)
+        .await;
+    let (status, body) = api
+        .post("/games/report", &token, report("lvl", true, 0))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let up = grants_of(&body, "level_up");
+    assert!(
+        up.iter().any(|g| g["reward"]["items"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(item))),
+        "level {level} grants {item}: {body}"
+    );
+    let (status, body) = api
+        .post(
+            "/shop/equip",
+            &token,
+            json!({"slot": "striker", "item_id": item}),
+        )
+        .await;
+    assert_eq!(status, 200, "an earned cosmetic is wearable: {body}");
+    assert_eq!(body["equipped"]["striker"], json!(item));
+    api.stop().await;
+}
+
+// ---- the career -------------------------------------------------------------
+
+async fn win(api: &Api, token: &str, event: &str) -> (u16, Value) {
+    api.post(
+        "/career/result",
+        token,
+        json!({"local_id": format!("run-{event}-{}", Uuid::new_v4().simple()), "event_id": event}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_championship_is_refused_before_five_titles() {
+    let api = Api::start().await;
+    let (token, user) = api.guest().await;
+    let (status, body) = win(&api, &token, "district-champ").await;
+    assert_eq!(
+        (status, body["error"].as_str(), body["needs"].as_str()),
+        (409, Some("locked"), Some("street-6")),
+        "District is closed until the Street boss falls: {body}"
+    );
+    let (status, body) = win(&api, &token, "street-2").await;
+    assert_eq!(
+        (status, body["needs"].as_str()),
+        (409, Some("street-1")),
+        "Street matches open one after another"
+    );
+
+    for k in 1..=6 {
+        let (status, body) = win(&api, &token, &format!("street-{k}")).await;
+        assert_eq!(status, 200, "street-{k}: {body}");
+        assert_eq!(grants_of(&body, "career").len(), 1);
+    }
+    let badges = api.progress(&token).await["badges"].clone();
+    assert!(
+        badges
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["id"] == "street_king"),
+        "beating the Street boss earns its badge: {badges}"
+    );
+    for k in 1..=4 {
+        let (status, _) = win(&api, &token, &format!("d{k}")).await;
+        assert_eq!(status, 200);
+    }
+    let (status, body) = win(&api, &token, "district-champ").await;
+    assert_eq!(
+        (status, body["error"].as_str(), body["needs"].as_str()),
+        (409, Some("locked"), Some("5 district titles")),
+        "four titles are one short: {body}"
+    );
+    let (status, _) = win(&api, &token, "d8").await;
+    assert_eq!(status, 200, "any five titles qualify");
+    let (status, body) = win(&api, &token, "district-champ").await;
+    assert_eq!(status, 200, "{body}");
+    let champion = grants_of(&body, "career");
+    assert_eq!(champion.len(), 1);
+    assert_eq!(champion[0]["reward"]["coins"], 1000);
+    assert_eq!(
+        champion[0]["reward"]["items"],
+        json!(["board.chennai", "striker.district"])
+    );
+    assert_eq!(
+        champion[0]["badge"], "district_champion",
+        "the championship's badge rides on its grant"
+    );
+    let p = &body["progress"];
+    assert_eq!(p["career"]["won"].as_array().unwrap().len(), 12);
+    assert_eq!(
+        p["career"]["trophies"].as_array().unwrap().len(),
+        6,
+        "five titles and a championship; Street wins are not trophies"
+    );
+    assert_eq!(
+        api.entries(&format!("career:{user}:district-champ")).await,
+        1
+    );
+    assert_eq!(
+        api.entries(&format!("badge:{user}:district_champion"))
+            .await,
+        1,
+        "api.md's key badge:{{id}}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn an_event_already_won_answers_200_with_no_grants() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let (status, first) = api
+        .post(
+            "/career/result",
+            &token,
+            json!({"local_id": "a", "event_id": "street-1"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{first}");
+    assert!(!grants_of(&first, "career").is_empty());
+    let coins = api.coins(&token).await;
+    let (status, repeat) = api
+        .post(
+            "/career/result",
+            &token,
+            json!({"local_id": "b", "event_id": "street-1"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{repeat}");
+    assert_eq!(repeat["grants"], json!([]), "a title counts once");
+    assert_eq!(api.coins(&token).await, coins);
+
+    let (status, body) = api
+        .post(
+            "/career/result",
+            &token,
+            json!({"local_id": "c", "event_id": "no-such-event"}),
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (404, Some("no_such_event"))
+    );
+    let (status, body) = api
+        .post(
+            "/career/result",
+            &token,
+            json!({"local_id": "", "event_id": "street-2"}),
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("bad_local_id"))
+    );
+    api.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_results_for_one_event_pay_it_once() {
+    let api = Api::start().await;
+    let (token, user) = api.guest().await;
+    let answers = join_all((0..6).map(|k| {
+        api.post(
+            "/career/result",
+            &token,
+            json!({"local_id": format!("dup-{k}"), "event_id": "street-1"}),
+        )
+    }))
+    .await;
+    assert!(answers.iter().all(|(s, _)| *s == 200), "{answers:?}");
+    let paid: usize = answers
+        .iter()
+        .map(|(_, b)| grants_of(b, "career").len())
+        .sum();
+    assert_eq!(paid, 1, "six phones report one win; it pays once");
+    assert_eq!(api.entries(&format!("career:{user}:street-1")).await, 1);
+    let reward = carrom_core::career::career()
+        .grant_for("street-1", &Default::default())
+        .unwrap();
+    assert_eq!(api.coins(&token).await, reward.coins);
+    api.stop().await;
+}
+
+// ---- the ledger -------------------------------------------------------------
+
+#[tokio::test]
+async fn grants_that_move_no_money_stay_out_of_the_wallets_history() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let stage = three_star_stage();
+    let (status, _) = api
+        .post(
+            "/journey/verify",
+            &token,
+            json!({"stage_id": stage.id, "shots": shots(&stage.solution)}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let (_, wallet) = api.call("GET", "/wallet", Some(&token), None).await;
+    assert!(
+        wallet["recent"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|line| line["delta_coins"] != 0 || line["delta_room_cards"] != 0),
+        "an XP-only star is not a line of coin history: {wallet}"
+    );
+    api.stop().await;
+}
