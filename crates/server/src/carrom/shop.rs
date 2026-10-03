@@ -94,27 +94,14 @@ pub async fn equip(
             "slot is striker, board or coins",
         )
     })?;
-    // Shop items, and the cosmetics progression grants (level rewards,
-    // career and ranked prizes), which carrom-core's table lists instead.
-    let item_slot = catalog::item(&request.item_id)
-        .map(|item| item.kind.slot())
-        .or_else(|| {
-            carrom_core::progression::table()
-                .item(&request.item_id)
-                .and_then(|item| match item.kind.as_str() {
-                    "striker" => Some(Slot::Striker),
-                    "board" => Some(Slot::Board),
-                    "coin_set" => Some(Slot::Coins),
-                    _ => None,
-                })
-        })
-        .ok_or_else(|| {
-            ApiError::new(
-                StatusCode::NOT_FOUND,
-                "no_such_item",
-                "that item is not in the catalog",
-            )
-        })?;
+    // Shop items and everything progression grants.
+    let item_slot = catalog::wearable_slot(&request.item_id).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "no_such_item",
+            "that item is not in the catalog",
+        )
+    })?;
     if item_slot != slot {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,

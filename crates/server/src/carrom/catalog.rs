@@ -74,9 +74,13 @@ pub struct IapProduct {
     pub grants: Grants,
 }
 
-/// Every item. The free ones are what every account starts with and has
-/// equipped, so there is always something in each slot.
-pub const ITEMS: [Item; 10] = [
+/// Every item the shop sells. The free ones are what every account starts
+/// with and has equipped, so there is always something in each slot.
+///
+/// Nothing progression awards is sold here: level cosmetics are earned-only
+/// (the overhaul's §4), and a player who had bought one would reach its level
+/// and be granted what they already own.
+pub const ITEMS: [Item; 8] = [
     Item {
         id: "striker.classic",
         kind: Kind::Striker,
@@ -108,12 +112,6 @@ pub const ITEMS: [Item; 10] = [
         price_coins: 0,
     },
     Item {
-        id: "board.teak",
-        kind: Kind::Board,
-        name: "Teak",
-        price_coins: 800,
-    },
-    Item {
         id: "board.midnight",
         kind: Kind::Board,
         name: "Midnight",
@@ -124,12 +122,6 @@ pub const ITEMS: [Item; 10] = [
         kind: Kind::CoinSet,
         name: "Classic",
         price_coins: 0,
-    },
-    Item {
-        id: "coins.marble",
-        kind: Kind::CoinSet,
-        name: "Marble",
-        price_coins: 600,
     },
     Item {
         id: "coins.neon",
@@ -185,6 +177,30 @@ pub fn iap_product(product_id: &str) -> Option<IapProduct> {
         .find(|p| p.product_id == product_id)
 }
 
+/// Where a cosmetic is worn: a shop item, an item carrom-core's progression
+/// table lists (level, career and ranked prizes), or a Journey chapter's
+/// board, which journey.json names and no item table lists. `None` for
+/// anything else.
+#[must_use]
+pub fn wearable_slot(id: &str) -> Option<Slot> {
+    if let Some(item) = item(id) {
+        return Some(item.kind.slot());
+    }
+    if let Some(item) = carrom_core::progression::table().item(id) {
+        return match item.kind.as_str() {
+            "striker" => Some(Slot::Striker),
+            "board" => Some(Slot::Board),
+            "coin_set" => Some(Slot::Coins),
+            _ => None,
+        };
+    }
+    carrom_core::challenge::journey()
+        .chapters
+        .iter()
+        .any(|c| c.board == id)
+        .then_some(Slot::Board)
+}
+
 /// The free item for each slot: owned and equipped from the first sign-in.
 #[must_use]
 pub fn starter(slot: Slot) -> &'static Item {
@@ -202,8 +218,8 @@ mod tests {
     fn the_starter_catalog_has_the_promised_shape() {
         let count = |kind| ITEMS.iter().filter(|i| i.kind == kind).count();
         assert_eq!(count(Kind::Striker), 4, "four strikers");
-        assert_eq!(count(Kind::Board), 3, "three boards");
-        assert_eq!(count(Kind::CoinSet), 3, "three coin sets");
+        assert_eq!(count(Kind::Board), 2, "two boards");
+        assert_eq!(count(Kind::CoinSet), 2, "two coin sets");
         let products = iap_products();
         assert_eq!(
             products.iter().filter(|p| p.grants.coins > 0).count(),
@@ -241,5 +257,50 @@ mod tests {
             ITEMS.len(),
             "a duplicate id would make ownership ambiguous"
         );
+    }
+
+    /// Every cosmetic progression can grant: the progression table's items
+    /// (which carrom-core checks every reward against) and the chapter
+    /// boards journey.json names.
+    fn awarded() -> Vec<String> {
+        let mut ids: Vec<String> = carrom_core::progression::table()
+            .items
+            .keys()
+            .cloned()
+            .collect();
+        ids.extend(
+            carrom_core::challenge::journey()
+                .chapters
+                .iter()
+                .map(|c| c.board.clone()),
+        );
+        ids
+    }
+
+    #[test]
+    fn the_shop_sells_nothing_progression_awards() {
+        for id in awarded() {
+            assert!(
+                item(&id).is_none(),
+                "{id} is a progression reward and also for sale: a buyer would later be \
+                 granted what they own, and earned-only cosmetics would be bought"
+            );
+        }
+    }
+
+    #[test]
+    fn every_cosmetic_progression_awards_can_be_worn() {
+        for id in awarded() {
+            assert!(
+                wearable_slot(&id).is_some(),
+                "{id} can be granted, so /shop/equip must know its slot"
+            );
+        }
+        assert_eq!(
+            wearable_slot("board.mumbai"),
+            Some(Slot::Board),
+            "a chapter board is a board"
+        );
+        assert_eq!(wearable_slot("board.nowhere"), None);
     }
 }

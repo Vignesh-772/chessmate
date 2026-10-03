@@ -826,6 +826,47 @@ async fn the_last_checkpoint_of_a_chapter_unlocks_its_board() {
     api.stop().await;
 }
 
+#[tokio::test]
+async fn a_chapter_board_earned_on_the_journey_can_be_worn() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    // Chapter 2's: chapter 1's board is also a career prize, which the
+    // progression table lists, so only the later ones test journey.json.
+    let chapter = &journey().chapters[1];
+    assert!(
+        table().item(&chapter.board).is_none(),
+        "{} is named by journey.json alone",
+        chapter.board
+    );
+    let last = chapter.stages.last().unwrap();
+    let stage = won_stage(&last.id);
+    let (status, body) = api
+        .post(
+            "/journey/verify",
+            &token,
+            json!({"stage_id": last.id, "shots": shots(&stage.solution)}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = api
+        .post("/journey/checkpoint", &token, json!({"stage_id": last.id}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = api
+        .post(
+            "/shop/equip",
+            &token,
+            json!({"slot": "board", "item_id": chapter.board}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "a board the Journey granted is a board the player can use: {body}"
+    );
+    assert_eq!(body["equipped"]["board"], json!(chapter.board));
+    api.stop().await;
+}
+
 // ---- offline game reports ---------------------------------------------------
 
 fn report(local_id: &str, won: bool, pieces: i64) -> Value {

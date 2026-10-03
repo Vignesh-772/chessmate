@@ -53,7 +53,7 @@ from `/auth/exchange`, whose `aud` is `carrom`. A chess token gets
 | `POST /auth/exchange`, `/auth/refresh`, `/auth/link` | Same rules as chess: the age gate on first sign-in, and rotating refresh tokens with reuse detection. |
 | `GET /me`, `DELETE /me` | Delete has a 24 h grace period, and signing in again cancels it. |
 | `GET /catalog`, `GET /wallet` | Wallet includes the last 20 ledger lines that moved coins or room cards. |
-| `POST /shop/buy`, `POST /shop/equip` | Buy needs an `idempotency_key`. Errors are `402 insufficient_funds` and `409 already_owned`. Equip also takes the cosmetics progression grants (carrom-core's `progression.json` items). |
+| `POST /shop/buy`, `POST /shop/equip` | Buy needs an `idempotency_key`. Errors are `402 insufficient_funds` and `409 already_owned`. Equip also takes the cosmetics progression grants: carrom-core's `progression.json` items and the Journey's chapter boards. The shop sells nothing progression awards. |
 | `GET /progress` | api.md's `Progress`. Makes the player's progress row on first read. |
 | `POST /daily/claim` | The 7-day loop from `progression.json`, once per UTC day, otherwise `409 already_claimed`. Keeps the old `wallet`, `granted`, `next_claim_at` and adds `grants`, `progress`. A claim made under the old flat bonus counts as a day of the loop. |
 | `POST /chest/free/open` | `409 nothing_banked`. A new player starts with one chest banked; a full bank stops the clock. |
@@ -184,10 +184,10 @@ curl -s "localhost:8080/carrom/v1/ads/ssv?custom_data=$TICKET&transaction_id=loc
 - **Online cushion pots are not counted.** A match's `ShotOutcome` does not
   say whether the striker met a cushion first, and the rule that decides it
   is private to carrom-core's `challenge`. Offline reports count them.
-- **Journey chapter boards past the first cannot be worn.** `board.mumbai`
-  and the rest are granted at a chapter's last checkpoint but are in neither
-  the shop catalog nor `progression.json`'s items, so `/shop/equip` refuses
-  them.
+- **Journey chapter boards past the first have no item entry.** `board.mumbai`
+  and the rest are in neither the shop catalog nor `progression.json`'s
+  items. `/shop/equip` takes them by reading journey.json, but nothing gives
+  the client their display names.
 - **A `game_over` delivered late can miss its grants** if the player
   reconnects in the moment between the match ending and its settlement
   committing. It then carries the result alone.
