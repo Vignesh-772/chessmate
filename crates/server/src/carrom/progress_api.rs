@@ -311,7 +311,6 @@ pub async fn career_result(
     let me = current_user(&state, &headers).await?.id;
     let local_id = local_id(&request.local_id)?;
     let now = Utc::now();
-    let reported =
-        progress::career_result(&state.db, me, local_id, &request.event_id, now).await?;
+    let reported = progress::career_result(&state.db, me, local_id, &request.event_id, now).await?;
     answer(&state, me, now, &replayed_or_fresh(reported), json!({})).await
 }

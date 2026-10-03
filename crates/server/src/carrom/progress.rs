@@ -361,7 +361,11 @@ impl Player {
     }
 
     /// Records a badge once, under the ledger key `badge:{user}:{id}`.
-    async fn record_badge(&mut self, conn: &mut PgConnection, id: &str) -> Result<bool, sqlx::Error> {
+    async fn record_badge(
+        &mut self,
+        conn: &mut PgConnection,
+        id: &str,
+    ) -> Result<bool, sqlx::Error> {
         if self.badges.contains(id) {
             return Ok(false);
         }
@@ -628,7 +632,11 @@ pub struct Progress {
 }
 
 /// A player's progress as of `now`.
-pub async fn snapshot(pool: &PgPool, user: Uuid, now: DateTime<Utc>) -> Result<Progress, StoreError> {
+pub async fn snapshot(
+    pool: &PgPool,
+    user: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Progress, StoreError> {
     let table = progression::table();
     let mut conn = pool.acquire().await?;
     ensure_row(&mut conn, user, now).await?;
@@ -734,9 +742,9 @@ pub async fn snapshot(pool: &PgPool, user: Uuid, now: DateTime<Utc>) -> Result<P
         trophies: wins
             .iter()
             .filter(|(id, _)| {
-                ladder
-                    .event(id)
-                    .is_some_and(|e| matches!(e.kind, EventKind::Tournament | EventKind::Championship))
+                ladder.event(id).is_some_and(|e| {
+                    matches!(e.kind, EventKind::Tournament | EventKind::Championship)
+                })
             })
             .map(|(id, at)| TrophyView {
                 event_id: id.clone(),
@@ -842,7 +850,11 @@ pub async fn claim_daily(
 }
 
 /// Opens one banked free chest.
-pub async fn open_chest(pool: &PgPool, user: Uuid, now: DateTime<Utc>) -> Result<Done, ProgressError> {
+pub async fn open_chest(
+    pool: &PgPool,
+    user: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Done, ProgressError> {
     let table = progression::table();
     let mut tx = pool.begin().await?;
     let mut player = Player::lock(&mut tx, user, now).await?;
@@ -1388,11 +1400,12 @@ pub async fn career_result(
     }
     // Refused before anything is written: the transaction rolls back, the
     // local_id stays free, and the same report succeeds once it is open.
-    let reward = ladder
-        .record_win(event_id, &mut progress)
-        .ok_or_else(|| ProgressError::Locked {
-            needs: needs(ladder, event_id, &progress),
-        })?;
+    let reward =
+        ladder
+            .record_win(event_id, &mut progress)
+            .ok_or_else(|| ProgressError::Locked {
+                needs: needs(ladder, event_id, &progress),
+            })?;
     sqlx::query("insert into career_wins (user_id, event_id, won_at) values ($1, $2, $3)")
         .bind(user)
         .bind(event_id)
@@ -1741,7 +1754,11 @@ mod tests {
             "one exactly on time, and the clock runs on"
         );
         let (banked, _) = accrue(0, at(cooldown), at(100 * cooldown));
-        assert_eq!(banked, chest_max(), "a long absence fills the bank, no more");
+        assert_eq!(
+            banked,
+            chest_max(),
+            "a long absence fills the bank, no more"
+        );
     }
 
     #[test]
@@ -1765,7 +1782,9 @@ mod tests {
     }
 
     fn finished(players: usize, winners: &[usize], sides: Vec<u8>) -> FinishedMatch {
-        let ids: Vec<Uuid> = (0..players).map(|i| Uuid::from_u128(i as u128 + 1)).collect();
+        let ids: Vec<Uuid> = (0..players)
+            .map(|i| Uuid::from_u128(i as u128 + 1))
+            .collect();
         FinishedMatch {
             match_id: Uuid::nil(),
             mode: carrom_core::Mode::Classic,
@@ -1805,7 +1824,11 @@ mod tests {
     fn two_freestyle_losers_learn_nothing_about_each_other() {
         let m = finished(3, &[0], vec![0, 1, 2]);
         let games = rated_games(&m, &[start_rating(); 3]);
-        assert_eq!(games[1].len(), 1, "a loser is rated only against the winner");
+        assert_eq!(
+            games[1].len(),
+            1,
+            "a loser is rated only against the winner"
+        );
         assert_eq!(games[0].len(), 2, "the winner beat both");
     }
 
@@ -1827,12 +1850,18 @@ mod tests {
             (MAX_PIECES, MAX_QUEENS, MAX_SHOTS),
             "api.md's limits"
         );
-        assert_eq!(g.cushion_pots, MAX_PIECES, "no more cushion pots than pieces");
+        assert_eq!(
+            g.cushion_pots, MAX_PIECES,
+            "no more cushion pots than pieces"
+        );
         assert_eq!(g.multi_pots, MAX_PIECES / 2, "a multi-pot takes two pieces");
         assert!(!g.clean_sweep, "a lost game is never a clean sweep");
         let negative =
             OfflineGame::clamped(OfflineKind::Computer, true, -5, -1, -1, -1, false, -9, None);
-        assert_eq!((negative.pieces, negative.queens, negative.shots), (0, 0, 0));
+        assert_eq!(
+            (negative.pieces, negative.queens, negative.shots),
+            (0, 0, 0)
+        );
     }
 
     #[test]
