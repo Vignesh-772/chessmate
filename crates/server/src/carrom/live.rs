@@ -199,6 +199,8 @@ fn with_rewards(msg: ServerMsg, user: Uuid, paid: &Payouts) -> ServerMsg {
             winners,
             reason,
             rewards: None,
+            rating,
+            grants,
         } => {
             let coins = Uuid::parse_str(&match_id)
                 .ok()
@@ -208,6 +210,8 @@ fn with_rewards(msg: ServerMsg, user: Uuid, paid: &Payouts) -> ServerMsg {
                 winners,
                 reason,
                 rewards: coins.map(|coins| Rewards { coins }),
+                rating,
+                grants,
             }
         }
         other => other,

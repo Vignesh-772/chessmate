@@ -956,11 +956,15 @@ impl CarromHub {
     }
 
     fn finish(&mut self, match_id: Uuid, winners: Vec<u8>, reason: EndReason) -> Vec<Out> {
+        // Rewards, rating and grants need the database, so the hub sends
+        // them empty and `live` fills in each player's own copy.
         let msg = ServerMsg::GameOver {
             match_id: match_id.to_string(),
             winners: winners.clone(),
             reason,
             rewards: None,
+            rating: None,
+            grants: Vec::new(),
         };
         // Everybody who sat down hears the result, including anyone who
         // forfeited earlier: they are owed the ending of a game they were in.
