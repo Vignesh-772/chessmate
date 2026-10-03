@@ -1610,3 +1610,44 @@ async fn grants_that_move_no_money_stay_out_of_the_wallets_history() {
     );
     api.stop().await;
 }
+
+#[tokio::test]
+async fn one_strike_that_pots_two_coins_earns_sharpshooter() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let badge = table()
+        .badges
+        .iter()
+        .find(|b| b.event == "multi_pot")
+        .expect("progression.json has a multi_pot badge");
+    let mut game = report("one-multi", true, 6);
+    game["multi_pots"] = json!(1);
+    let (status, body) = api.post("/games/report", &token, game).await;
+    assert_eq!(status, 200, "{body}");
+    let badges: Vec<&str> = grants_of(&body, "badge")
+        .iter()
+        .filter_map(|g| g["badge"].as_str())
+        .collect();
+    assert!(
+        badges.contains(&badge.id.as_str()),
+        "\"{}\" counts coins on one strike, so a single multi-pot earns {}, as the phone shows it: {body}",
+        badge.text,
+        badge.id
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_game_without_a_multi_pot_earns_no_sharpshooter() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let (status, body) = api
+        .post("/games/report", &token, report("no-multi", true, 6))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        grants_of(&body, "badge").is_empty(),
+        "no strike kept two coins, so no multi_pot badge: {body}"
+    );
+    api.stop().await;
+}

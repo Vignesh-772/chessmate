@@ -126,6 +126,10 @@ pub struct Counters {
 
 type CounterOf = fn(&Counters) -> i64;
 
+/// The fewest own coins a multi-pot keeps on one strike (the hub's
+/// `SeatStats::multi_pots`, an offline report's `multi_pots`).
+const MULTI_POT_COINS: i64 = 2;
+
 /// The badge events that are counters, and the counter each one reads. A
 /// badge whose event is not here is earned where that event is seen (the
 /// career, the Journey, ranked divisions, levels).
@@ -136,7 +140,13 @@ const COUNTED_EVENTS: [(&str, CounterOf); 7] = [
     // later is still earned by whoever already did it.
     ("online.streak", |c| c.best_streak),
     ("queens", |c| c.queens),
-    ("multi_pot", |c| c.multi_pots),
+    // A multi_pot badge's target counts coins on one strike ("pocket two of
+    // your coins with one strike"), not multi-pot strikes, as the phone's
+    // badge progress reads it. The counter says only that a strike kept at
+    // least two.
+    ("multi_pot", |c| {
+        if c.multi_pots > 0 { MULTI_POT_COINS } else { 0 }
+    }),
     ("cushion_pots", |c| c.cushion_pots),
     ("clean_sweep", |c| c.clean_sweeps),
 ];
