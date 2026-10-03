@@ -123,6 +123,11 @@ impl Api {
         body["access_token"].as_str().unwrap().to_owned()
     }
 
+    /// Sends a request as built, for tests that read headers.
+    async fn raw(&self, request: Request<Body>) -> axum::response::Response {
+        self.app.clone().oneshot(request).await.unwrap()
+    }
+
     /// The account behind a token. Reads `/me`, which also runs the refill.
     async fn user_id(&self, token: &str) -> Uuid {
         let (_, me) = self.call("GET", "/me", Some(token), None).await;
@@ -865,11 +870,8 @@ async fn the_admin_dashboard_needs_its_token_and_its_grants_pay_once() {
 
     let (status, _) = api.admin("GET", "/admin/overview", "wrong", None).await;
     assert_eq!(status, 401, "a wrong token is refused");
-    let (status, page) = api.call("GET", "/admin", None, None).await;
-    assert_eq!(
-        status, 200,
-        "the page itself loads and asks for the token: {page}"
-    );
+    // The page itself is on Firebase Hosting now; see
+    // an_old_admin_bookmark_is_sent_to_the_hosted_dashboard.
 
     let (status, overview) = api
         .admin("GET", "/admin/overview", "s3cret-admin", None)
@@ -1276,6 +1278,124 @@ async fn play_games_without_a_client_secret_is_an_unconfigured_provider() {
         (status, body["error"].as_str()),
         (501, Some("provider_not_configured")),
         "link answers as it does for Google with no client ids: {body}"
+    );
+    api.stop().await;
+}
+
+// ---- the hosted admin dashboard ------------------------------------------------
+
+#[tokio::test]
+async fn the_admin_api_answers_cors_for_the_dashboards_origins_and_no_others() {
+    let api = Api::start_with_admin("carrom-admin-token-for-tests").await;
+    let preflight = |origin: &str| {
+        Request::builder()
+            .method("OPTIONS")
+            .uri("/carrom/v1/admin/overview")
+            .header(header::ORIGIN, origin)
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+            .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "x-admin-token")
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let allowed = api
+        .raw(preflight("https://carrom-guys-admin.web.app"))
+        .await;
+    assert!(allowed.status().is_success(), "{:?}", allowed.status());
+    assert_eq!(
+        allowed
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("https://carrom-guys-admin.web.app"),
+        "the hosted dashboard may call the admin API, by name and never by wildcard"
+    );
+    let headers = allowed
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_HEADERS)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    assert!(
+        headers.contains("x-admin-token"),
+        "the dashboard sends its token in x-admin-token: {headers}"
+    );
+    let methods = allowed
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_METHODS)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        methods.contains("GET") && methods.contains("POST"),
+        "{methods}"
+    );
+
+    let other = api.raw(preflight("https://evil.example")).await;
+    assert_eq!(
+        other.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+        None,
+        "any other origin gets no CORS grant, so a browser refuses it"
+    );
+
+    let call = Request::builder()
+        .uri("/carrom/v1/admin/overview")
+        .header(header::ORIGIN, "https://carrom-guys-admin.firebaseapp.com")
+        .header("x-admin-token", "carrom-admin-token-for-tests")
+        .body(Body::empty())
+        .unwrap();
+    let answered = api.raw(call).await;
+    assert_eq!(answered.status(), 200);
+    assert_eq!(
+        answered
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("https://carrom-guys-admin.firebaseapp.com"),
+        "the real call carries the grant too, for both hosting origins"
+    );
+
+    let player = Request::builder()
+        .method("OPTIONS")
+        .uri("/carrom/v1/wallet")
+        .header(header::ORIGIN, "https://carrom-guys-admin.web.app")
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        api.raw(player)
+            .await
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+        None,
+        "CORS covers the admin API only, not the player API"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn an_old_admin_bookmark_is_sent_to_the_hosted_dashboard() {
+    let api = Api::start().await;
+    let response = api
+        .raw(
+            Request::builder()
+                .uri("/carrom/v1/admin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(
+        response.status(),
+        302,
+        "the page moved; the old address forwards"
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("https://carrom-guys-admin.web.app/"),
+        "to the first configured origin"
     );
     api.stop().await;
 }

@@ -60,6 +60,9 @@ services:
       CARROM_GOOGLE_CLIENT_IDS: ${CARROM_GOOGLE_CLIENT_IDS:-}
       # Enables /carrom/v1/admin. Unset means no admin endpoints at all.
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      # Origins the hosted admin dashboard may call /carrom/v1/admin/* from.
+      # Empty means the dashboard's own two Firebase Hosting origins.
+      CARROM_ADMIN_ORIGINS: ${CARROM_ADMIN_ORIGINS:-}
       # "firebase" serves the config from the carrom-guys project's Remote
       # Config server template. Empty means the database, as before.
       CARROM_CONFIG_SOURCE: ${CARROM_CONFIG_SOURCE:-}

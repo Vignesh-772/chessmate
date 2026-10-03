@@ -38,6 +38,7 @@ and `ws://localhost:8080/carrom/v1/ws`. From an Android emulator use
 | `CARROM_PLAY_GAMES_CLIENT_ID`, `CARROM_PLAY_GAMES_CLIENT_SECRET` | unset, which disables Play Games sign-in | The carrom-guys project's web OAuth client, the one the app passes to `requestServerSideAccess`. |
 | `CARROM_PLAY_GAMES_TOKEN_URL`, `CARROM_PLAY_GAMES_PLAYER_URL` | Google's | Only to point Play Games sign-in at a local stand-in. |
 | `ADMIN_TOKEN` | unset, which makes config read-only | Shared with chess. Enables `PUT /carrom/v1/app-config` and the admin API. |
+| `CARROM_ADMIN_ORIGINS` | `https://carrom-guys-admin.web.app,https://carrom-guys-admin.firebaseapp.com` | Comma-separated origins the hosted admin dashboard may call `/carrom/v1/admin/*` from. A `*` is refused. The first is where `GET /carrom/v1/admin` redirects. |
 | `CARROM_CONFIG_SOURCE` | unset, which is the database | `firebase` serves the config from the carrom-guys project's Remote Config server template (below). |
 | `CARROM_FIREBASE_SERVICE_ACCOUNT_FILE`, `CARROM_FIREBASE_SERVICE_ACCOUNT` | unset | The service account Remote Config is read as: a path, or inline JSON. A missing, unreadable or empty file falls back to the inline one, and with neither the server logs an error and reads the database. |
 | `STORE_MODE` | `fake` | `fake` accepts only purchase tokens starting `test-`. `play` asks Google Play. |
@@ -134,6 +135,8 @@ from `/auth/exchange`, whose `aud` is `carrom`. A chess token gets
 | `POST /store/play/verify` | Grants once per `(store, order_id)`, then consumes. A replay returns the first grant, and another account's order gets `409 order_owned_by_other`. |
 | `POST /ads/ticket` | Gives the `custom_data` for AdMob SSV. Answers `429 ad_cap_reached` at `ad_daily_cap`, which counts credits plus outstanding tickets. |
 | `GET /ads/ssv` | AdMob's callback. Credited once per transaction and once per ticket. A bad signature gets 403, anything verified gets 200. |
+| `GET /admin/*` and `POST /admin/*` | The admin API, behind `x-admin-token`. CORS answers only `CARROM_ADMIN_ORIGINS` (GET, POST, OPTIONS; headers `x-admin-token`, `content-type`). The dashboard page is static, on Firebase Hosting (`admin/` in the carrom-guys repository). |
+| `GET /admin` | `302` to the first admin origin, so old bookmarks of the embedded page still land on the dashboard. |
 | `GET /ws?token=…&platform=…&build=…` | The realtime socket. See below. |
 
 Every request may carry `platform`/`build`, as query parameters or as

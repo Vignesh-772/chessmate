@@ -1,14 +1,22 @@
-//! The admin dashboard (owner's item 10): `GET /carrom/admin` serves one page;
-//! everything it shows comes from `/carrom/v1/admin/*`, behind `ADMIN_TOKEN`
-//! (header `x-admin-token`). Every change is written to `admin_actions`.
+//! The admin API (owner's item 10): `/carrom/v1/admin/*`, behind
+//! `ADMIN_TOKEN` (header `x-admin-token`). Every change is written to
+//! `admin_actions`.
+//!
+//! The dashboard page is not served from here. It is a static page on
+//! Firebase Hosting (`admin/` in the carrom-guys repository, contract of
+//! 3 October 2026, §5), so the API answers CORS for its origins, and
+//! `GET /carrom/v1/admin`, where the page used to be, sends old bookmarks
+//! there.
 
-use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{Html, IntoResponse};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
 use super::CarromState;
@@ -18,16 +26,85 @@ use super::store::{self, EconomyError, Posted};
 use crate::api::{ApiError, ApiJson};
 use crate::store::StoreError;
 
-const PAGE: &str = include_str!("admin.html");
+/// Where the dashboard is hosted. The first is where `GET /carrom/v1/admin`
+/// sends old bookmarks.
+pub const DEFAULT_ORIGINS: [&str; 2] = [
+    "https://carrom-guys-admin.web.app",
+    "https://carrom-guys-admin.firebaseapp.com",
+];
 
-pub async fn page() -> impl IntoResponse {
-    (
-        [
-            (header::CACHE_CONTROL, "no-store"),
-            (header::X_FRAME_OPTIONS, "DENY"),
-        ],
-        Html(PAGE),
-    )
+/// The dashboard's origins from `CARROM_ADMIN_ORIGINS`: comma-separated, and
+/// unset or blank means [`DEFAULT_ORIGINS`].
+///
+/// A wildcard is dropped, never honoured. This is the one API that moves
+/// money by hand, and `*` would let any page on the web call it from an
+/// operator's browser the moment the token sat in that page's reach.
+#[must_use]
+pub fn origins(raw: Option<&str>) -> Vec<String> {
+    let listed: Vec<String> = raw
+        .unwrap_or_default()
+        .split(',')
+        .map(|o| o.trim().trim_end_matches('/').to_owned())
+        .filter(|o| !o.is_empty())
+        .collect();
+    if listed.is_empty() {
+        return DEFAULT_ORIGINS.iter().map(|&o| o.to_owned()).collect();
+    }
+    listed
+        .into_iter()
+        .filter(|o| {
+            let usable = o != "*" && HeaderValue::from_str(o).is_ok();
+            if !usable {
+                tracing::error!(origin = %o, "CARROM_ADMIN_ORIGINS: refusing an origin");
+            }
+            usable
+        })
+        .collect()
+}
+
+/// Every `/admin/*` route, answering CORS for `origins` only.
+pub fn routes(origins: &[String]) -> Router<CarromState> {
+    let allowed: Vec<HeaderValue> = origins
+        .iter()
+        .filter_map(|o| HeaderValue::from_str(o).ok())
+        .collect();
+    let cors = CorsLayer::new()
+        .allow_origin(allowed)
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_headers([
+            HeaderName::from_static("x-admin-token"),
+            header::CONTENT_TYPE,
+        ]);
+    Router::new()
+        .route("/admin/overview", get(overview))
+        .route("/admin/users", get(users))
+        .route("/admin/users/{id}", get(user))
+        .route("/admin/users/{id}/grant", post(grant))
+        .route("/admin/rooms", get(rooms))
+        .route("/admin/rooms/{id}/close", post(close_room))
+        .route("/admin/matches", get(matches))
+        .route("/admin/reports", get(reports))
+        .route("/admin/reports/{id}/close", post(close_report))
+        .route("/admin/actions", get(actions))
+        .layer(cors)
+}
+
+/// `GET /carrom/v1/admin`: the page moved to Firebase Hosting; old bookmarks
+/// follow it there.
+pub async fn redirect(State(state): State<CarromState>) -> Response {
+    match state.admin_origins.first() {
+        Some(origin) => (
+            StatusCode::FOUND,
+            [(header::LOCATION, format!("{origin}/"))],
+        )
+            .into_response(),
+        None => ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_enabled",
+            "no admin dashboard origin is configured",
+        )
+        .into_response(),
+    }
 }
 
 fn db(e: sqlx::Error) -> ApiError {
@@ -377,4 +454,43 @@ pub async fn actions(
     Ok(Json(json!({
         "actions": rows.into_iter().map(|(id, a, t, d, at)| json!({"id": id, "action": a, "target": t, "detail": d, "created_at": at})).collect::<Vec<_>>()
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unset_or_blank_origins_mean_the_hosted_dashboard() {
+        let defaults: Vec<String> = DEFAULT_ORIGINS.iter().map(|&o| o.to_owned()).collect();
+        assert_eq!(
+            origins(None),
+            defaults,
+            "the contract's two Firebase Hosting origins"
+        );
+        assert_eq!(
+            origins(Some("")),
+            defaults,
+            "compose passes an empty string when unset"
+        );
+        assert_eq!(origins(Some(" , ")), defaults);
+    }
+
+    #[test]
+    fn listed_origins_are_trimmed_and_a_wildcard_is_never_honoured() {
+        assert_eq!(
+            origins(Some(
+                " http://localhost:5000/ , * ,https://carrom-guys-admin.web.app"
+            )),
+            vec![
+                "http://localhost:5000".to_owned(),
+                "https://carrom-guys-admin.web.app".to_owned()
+            ],
+            "the admin API moves money by hand: `*` would let any page call it"
+        );
+        assert!(
+            origins(Some("*")).is_empty(),
+            "a list of only a wildcard allows nothing rather than everything"
+        );
+    }
 }

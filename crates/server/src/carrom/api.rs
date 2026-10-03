@@ -48,20 +48,8 @@ pub fn router(state: CarromState) -> Router {
         .route("/games/report", post(super::progress_api::report_game))
         .route("/career/result", post(super::progress_api::career_result))
         .route("/support/reports", post(super::support::report))
-        .route("/admin", get(super::admin::page))
-        .route("/admin/overview", get(super::admin::overview))
-        .route("/admin/users", get(super::admin::users))
-        .route("/admin/users/{id}", get(super::admin::user))
-        .route("/admin/users/{id}/grant", post(super::admin::grant))
-        .route("/admin/rooms", get(super::admin::rooms))
-        .route("/admin/rooms/{id}/close", post(super::admin::close_room))
-        .route("/admin/matches", get(super::admin::matches))
-        .route("/admin/reports", get(super::admin::reports))
-        .route(
-            "/admin/reports/{id}/close",
-            post(super::admin::close_report),
-        )
-        .route("/admin/actions", get(super::admin::actions))
+        .route("/admin", get(super::admin::redirect))
+        .merge(super::admin::routes(&state.admin_origins))
         .route("/store/play/verify", post(super::purchases::play_verify))
         .route("/ads/ticket", post(super::ad_rewards::ticket))
         .route("/ads/ssv", get(super::ad_rewards::ssv))

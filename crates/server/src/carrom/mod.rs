@@ -54,6 +54,9 @@ pub struct CarromState {
     /// Play Games sign-in. None until `main` finds its client id and secret,
     /// and then `play_games` answers as an unconfigured provider.
     pub play_games: Option<Arc<play_games::PlayGames>>,
+    /// The hosted admin dashboard's origins, for `/admin/*` CORS and the
+    /// `/admin` redirect. `main` reads `CARROM_ADMIN_ORIGINS`.
+    pub admin_origins: Vec<String>,
 }
 
 impl CarromState {
@@ -75,6 +78,7 @@ impl CarromState {
             store_verifier: Arc::new(iap::FakeStore),
             ads: Arc::new(ads::SsvVerifier::new(ads::SsvMode::Verify)),
             play_games: None,
+            admin_origins: admin::origins(None),
         }
     }
 

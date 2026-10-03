@@ -264,6 +264,8 @@ async fn carrom_state(admin_token: Option<String>) -> server::carrom::CarromStat
         device: DeviceVerifier,
     });
     state.admin_token = admin_token;
+    state.admin_origins =
+        server::carrom::admin::origins(std::env::var("CARROM_ADMIN_ORIGINS").ok().as_deref());
     // Play Games codes are checked with Google per sign-in, so there are no
     // keys to fetch or refresh here, just the web client's id and secret.
     state.play_games = server::carrom::play_games::PlayGames::from_env().map(Arc::new);
