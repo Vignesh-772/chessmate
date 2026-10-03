@@ -16,7 +16,7 @@ use super::config::flag;
 use super::hub::{Profile, RoomSnapshot};
 use super::live::run;
 use super::store::{self, Join, Leave, Room};
-use crate::api::ApiError;
+use crate::api::{ApiError, ApiJson};
 
 /// How long an idle room stays joinable. Starting a game extends it.
 pub const ROOM_TTL: Duration = Duration::hours(2);
@@ -96,7 +96,7 @@ async fn leave_others(state: &CarromState, user: Uuid, keep: Option<Uuid>) -> Re
 pub async fn create(
     State(state): State<CarromState>,
     headers: HeaderMap,
-    Json(request): Json<CreateRoom>,
+    ApiJson(request): ApiJson<CreateRoom>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let host = caller(&state, &headers)?;
     require_flag(&state, flag::ROOMS).await?;
@@ -132,7 +132,7 @@ pub async fn create(
 pub async fn join(
     State(state): State<CarromState>,
     headers: HeaderMap,
-    Json(request): Json<JoinRoom>,
+    ApiJson(request): ApiJson<JoinRoom>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let me = caller(&state, &headers)?;
     require_flag(&state, flag::ROOMS).await?;

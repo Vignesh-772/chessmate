@@ -81,6 +81,44 @@ impl Api {
         self.call("POST", path, Some(token), Some(body)).await
     }
 
+    /// POSTs `body` exactly as written, which need not be JSON at all: the
+    /// status, the answer's content type and the answer as JSON (null when
+    /// it is not JSON).
+    async fn post_raw(
+        &self,
+        path: &str,
+        token: &str,
+        content_type: Option<&str>,
+        body: &'static str,
+    ) -> (u16, String, Value) {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri(format!("/carrom/v1{path}"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        if let Some(content_type) = content_type {
+            builder = builder.header(header::CONTENT_TYPE, content_type);
+        }
+        let response = self
+            .app
+            .clone()
+            .oneshot(builder.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let answered_as = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            answered_as,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
     async fn progress(&self, token: &str) -> Value {
         let (status, body) = self.call("GET", "/progress", Some(token), None).await;
         assert_eq!(status, 200, "{body}");
@@ -953,6 +991,75 @@ async fn a_malformed_report_is_refused() {
         .post("/games/report", &token, report(&long, true, 1))
         .await;
     assert_eq!(status, 400);
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_malformed_body_is_answered_with_error_and_message() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let json = Some("application/json");
+    let report = "/games/report";
+    let cases: [(&str, Option<&str>, &'static str, u16); 12] = [
+        (
+            report,
+            json,
+            r#"{"local_id":"a","kind":"computer","won":true,"pieces":1e30}"#,
+            422,
+        ),
+        (
+            report,
+            json,
+            r#"{"local_id":"a","kind":"computer","won":true,"pieces":3.5}"#,
+            422,
+        ),
+        (
+            report,
+            json,
+            r#"{"local_id":"a","kind":"computer","won":true,"pieces":"19"}"#,
+            422,
+        ),
+        (
+            report,
+            json,
+            r#"{"local_id":"a","kind":null,"won":true}"#,
+            422,
+        ),
+        (report, json, r#"{"local_id":"a","kind":"computer"}"#, 422),
+        (report, json, "this is not json", 400),
+        (
+            report,
+            None,
+            r#"{"local_id":"a","kind":"computer","won":true}"#,
+            415,
+        ),
+        (
+            "/journey/verify",
+            json,
+            r#"{"stage_id":"1-1","shots":[{"place":0,"dir_y":1000,"power":500}]}"#,
+            422,
+        ),
+        ("/missions/claim", json, "{}", 422),
+        ("/career/result", json, r#"{"local_id":"a"}"#, 422),
+        ("/shop/buy", json, "[", 400),
+        ("/rooms", json, r#"{"seats":"two","mode":"classic"}"#, 422),
+    ];
+    for (path, content_type, body, expected) in cases {
+        let (status, answered_as, answer) = api.post_raw(path, &token, content_type, body).await;
+        assert_eq!(status, expected, "{path} {body}: {answer}");
+        assert!(
+            answered_as.starts_with("application/json"),
+            "{path} {body}: api.md's errors are always JSON, got {answered_as:?}"
+        );
+        assert_eq!(
+            answer["error"], "bad_request",
+            "{path} {body}: every error is {{error, message}}: {answer}"
+        );
+        assert!(
+            answer["message"].as_str().is_some_and(|m| !m.is_empty()),
+            "{path} {body}: the message says what was wrong: {answer}"
+        );
+    }
     api.stop().await;
 }
 

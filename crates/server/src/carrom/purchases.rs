@@ -15,7 +15,7 @@ use super::config::flag;
 use super::iap::StoreVerifyError;
 use super::live::notify_wallet;
 use super::store;
-use crate::api::ApiError;
+use crate::api::{ApiError, ApiJson};
 
 #[derive(Debug, Deserialize)]
 pub struct VerifyRequest {
@@ -28,7 +28,7 @@ pub struct VerifyRequest {
 pub async fn play_verify(
     State(state): State<CarromState>,
     headers: HeaderMap,
-    Json(request): Json<VerifyRequest>,
+    ApiJson(request): ApiJson<VerifyRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let me = current_user(&state, &headers).await?.id;
     require_flag(&state, flag::IAP).await?;

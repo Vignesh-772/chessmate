@@ -17,7 +17,7 @@ use super::api::current_user;
 use super::live::notify_wallet;
 use super::progress::{self, Done, OfflineGame, OfflineKind, ProgressError, Reported};
 use super::store;
-use crate::api::ApiError;
+use crate::api::{ApiError, ApiJson};
 
 impl From<ProgressError> for ApiError {
     fn from(error: ProgressError) -> Self {
@@ -132,7 +132,7 @@ pub struct MissionClaim {
 pub async fn claim_mission(
     State(state): State<CarromState>,
     headers: HeaderMap,
-    Json(request): Json<MissionClaim>,
+    ApiJson(request): ApiJson<MissionClaim>,
 ) -> Result<Json<Value>, ApiError> {
     let me = current_user(&state, &headers).await?.id;
     let now = Utc::now();
@@ -152,7 +152,7 @@ pub struct StageClaim {
 pub async fn verify_stage(
     State(state): State<CarromState>,
     headers: HeaderMap,
-    Json(request): Json<StageClaim>,
+    ApiJson(request): ApiJson<StageClaim>,
 ) -> Result<Json<Value>, ApiError> {
     let me = current_user(&state, &headers).await?.id;
     let stage = challenge::journey()
@@ -217,7 +217,7 @@ pub struct CheckpointClaim {
 pub async fn claim_checkpoint(
     State(state): State<CarromState>,
     headers: HeaderMap,
-    Json(request): Json<CheckpointClaim>,
+    ApiJson(request): ApiJson<CheckpointClaim>,
 ) -> Result<Json<Value>, ApiError> {
     let me = current_user(&state, &headers).await?.id;
     let now = Utc::now();
@@ -266,7 +266,7 @@ fn replayed_or_fresh(reported: Reported) -> Done {
 pub async fn report_game(
     State(state): State<CarromState>,
     headers: HeaderMap,
-    Json(request): Json<GameReport>,
+    ApiJson(request): ApiJson<GameReport>,
 ) -> Result<Json<Value>, ApiError> {
     let me = current_user(&state, &headers).await?.id;
     let local_id = local_id(&request.local_id)?;
@@ -306,7 +306,7 @@ pub struct CareerResult {
 pub async fn career_result(
     State(state): State<CarromState>,
     headers: HeaderMap,
-    Json(request): Json<CareerResult>,
+    ApiJson(request): ApiJson<CareerResult>,
 ) -> Result<Json<Value>, ApiError> {
     let me = current_user(&state, &headers).await?.id;
     let local_id = local_id(&request.local_id)?;

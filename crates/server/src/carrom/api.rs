@@ -16,7 +16,7 @@ use super::catalog;
 use super::config::{CarromConfig, Gate};
 use super::store::{self, EconomyError};
 use crate::accounts::{Accounts, Credentials, SignedIn};
-use crate::api::{ApiError, token_rejection};
+use crate::api::{ApiError, ApiJson, token_rejection};
 use crate::auth::jwt::ACCESS_TOKEN_TTL;
 use crate::config::Platform;
 
@@ -220,7 +220,7 @@ async fn app_config(State(state): State<CarromState>, headers: HeaderMap) -> Res
 async fn put_config(
     State(state): State<CarromState>,
     headers: HeaderMap,
-    Json(document): Json<CarromConfig>,
+    ApiJson(document): ApiJson<CarromConfig>,
 ) -> Result<Json<CarromConfig>, ApiError> {
     let Some(expected) = state.admin_token.as_deref() else {
         return Err(ApiError::new(
@@ -305,7 +305,7 @@ async fn session(state: &CarromState, signed_in: SignedIn) -> Result<Json<Sessio
 
 async fn exchange(
     State(state): State<CarromState>,
-    Json(request): Json<ExchangeRequest>,
+    ApiJson(request): ApiJson<ExchangeRequest>,
 ) -> Result<Json<Session>, ApiError> {
     let signed_in = accounts(&state)
         .exchange(Credentials {
@@ -325,7 +325,7 @@ pub struct RefreshRequest {
 
 async fn refresh(
     State(state): State<CarromState>,
-    Json(request): Json<RefreshRequest>,
+    ApiJson(request): ApiJson<RefreshRequest>,
 ) -> Result<Json<Session>, ApiError> {
     let signed_in = accounts(&state).refresh(&request.refresh_token).await?;
     session(&state, signed_in).await
@@ -340,7 +340,7 @@ pub struct LinkRequest {
 async fn link(
     State(state): State<CarromState>,
     headers: HeaderMap,
-    Json(request): Json<LinkRequest>,
+    ApiJson(request): ApiJson<LinkRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let me = caller(&state, &headers)?;
     let user = accounts(&state)

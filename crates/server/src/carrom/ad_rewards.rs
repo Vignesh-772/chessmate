@@ -12,7 +12,7 @@ use super::api::{current_user, require_flag};
 use super::config::flag;
 use super::live::notify_wallet;
 use super::store::{self, AdReward, Redeemed};
-use crate::api::ApiError;
+use crate::api::{ApiError, ApiJson};
 
 /// How long a ticket waits for its ad. Long enough for a slow ad and a slow
 /// callback; short enough that unused tickets stop counting against the cap.
@@ -26,7 +26,7 @@ pub struct TicketRequest {
 pub async fn ticket(
     State(state): State<CarromState>,
     headers: HeaderMap,
-    Json(request): Json<TicketRequest>,
+    ApiJson(request): ApiJson<TicketRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let me = current_user(&state, &headers).await?.id;
     let config = require_flag(&state, flag::REWARDED_ADS).await?;
