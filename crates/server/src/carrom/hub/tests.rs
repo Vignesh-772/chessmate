@@ -628,6 +628,65 @@ fn a_finished_match_is_recorded_once_with_its_winners() {
     );
 }
 
+#[test]
+fn a_finished_match_counts_each_seats_own_strikes_and_coins() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 2, 0);
+    let out = send(&mut hub, 1, shoot(0), 10);
+    let outcome = to(&out, 1)
+        .into_iter()
+        .find_map(|m| match m {
+            ServerMsg::ShotResult { outcome, .. } => Some(outcome),
+            _ => None,
+        })
+        .expect("the break is played");
+    send(&mut hub, 2, ClientMsg::Resign, 20);
+    let finished = hub.take_finished();
+    let kept = if outcome.foul {
+        0
+    } else {
+        outcome
+            .pocketed
+            .iter()
+            .filter(|&&id| (1..=18).contains(&id) && !outcome.returned.contains(&id))
+            .count() as u32
+    };
+    assert_eq!(
+        finished[0].stats,
+        vec![
+            SeatStats {
+                shots: 1,
+                own_pieces: kept,
+                queens: 0,
+                multi_pots: u32::from(kept >= 2),
+                fouls: u32::from(outcome.foul),
+            },
+            SeatStats::default(),
+        ],
+        "XP is paid on the server's own count of each seat's strikes"
+    );
+    assert_eq!(
+        finished[0].sides,
+        vec![0, 1],
+        "in Freestyle every seat plays for itself"
+    );
+}
+
+#[test]
+fn partners_in_classic_share_a_side() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Classic, 4, 0);
+    for n in 1..=4 {
+        send(&mut hub, n, ClientMsg::Resign, 10);
+    }
+    let finished = hub.take_finished();
+    assert_eq!(
+        finished[0].sides,
+        vec![0, 1, 0, 1],
+        "seats 0 and 2 play white together, so they are never rated against each other"
+    );
+}
+
 // ---- relays -------------------------------------------------------------
 
 fn aim(turn: u32) -> ClientMsg {
