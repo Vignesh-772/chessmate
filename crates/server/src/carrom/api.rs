@@ -27,7 +27,10 @@ pub fn router(state: CarromState) -> Router {
         .route("/auth/exchange", post(exchange))
         .route("/auth/refresh", post(refresh))
         .route("/auth/link", post(link))
-        .route("/me", get(me).delete(delete_me))
+        .route(
+            "/me",
+            get(me).delete(delete_me).patch(super::profile::update),
+        )
         .route("/catalog", get(get_catalog))
         .route("/wallet", get(wallet))
         .route("/shop/buy", post(super::shop::buy))
@@ -371,6 +374,7 @@ async fn me(
         "wallet": store::wallet(&state.db, id).await?,
         "inventory": store::inventory(&state.db, id).await?,
         "equipped": store::equipped(&state.db, id).await?,
+        "avatar": super::profile::avatar(&state.db, id).await?,
     })))
 }
 

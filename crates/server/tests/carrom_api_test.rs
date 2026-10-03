@@ -494,3 +494,40 @@ async fn a_problem_report_is_stored_checked_and_rate_limited() {
     assert_eq!(status, 429, "more than the day's limit is refused: {body}");
     api.stop().await;
 }
+
+#[tokio::test]
+async fn a_player_can_rename_themself_and_pick_an_avatar() {
+    let api = Api::start().await;
+    let token = api.guest().await;
+    let (status, body) = api
+        .call(
+            "PATCH",
+            "/me",
+            Some(&token),
+            Some(json!({"display_name": "Kasimedu Kid", "avatar": "avatar_07"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (_, me) = api.call("GET", "/me", Some(&token), None).await;
+    assert_eq!(me["user"]["name"], "Kasimedu Kid", "{me}");
+    assert_eq!(me["avatar"], "avatar_07", "{me}");
+    let (status, _) = api
+        .call(
+            "PATCH",
+            "/me",
+            Some(&token),
+            Some(json!({"display_name": "x"})),
+        )
+        .await;
+    assert_eq!(status, 400, "a one-letter name is refused");
+    let (status, _) = api
+        .call(
+            "PATCH",
+            "/me",
+            Some(&token),
+            Some(json!({"avatar": "mentor"})),
+        )
+        .await;
+    assert_eq!(status, 400, "only the shipped avatars can be picked");
+    api.stop().await;
+}
