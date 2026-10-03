@@ -152,7 +152,8 @@ pub async fn recent_ledger(
 ) -> Result<Vec<LedgerLine>, StoreError> {
     let rows: Vec<(i64, i64, String, DateTime<Utc>)> = sqlx::query_as(
         "select delta_coins, delta_room_cards, reason, created_at from ledger \
-         where user_id = $1 order by id desc limit $2",
+         where user_id = $1 and (delta_coins <> 0 or delta_room_cards <> 0) \
+         order by id desc limit $2",
     )
     .bind(user)
     .bind(limit)
