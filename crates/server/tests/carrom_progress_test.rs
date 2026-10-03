@@ -1465,7 +1465,9 @@ async fn a_win_handed_over_by_a_quit_earns_nothing_however_often_it_is_repeated(
     }
     assert_eq!(
         api.coins(&winner_token).await,
-        server::carrom::progress::WELCOME_COINS,
+        server::carrom::config::CarromConfig::default()
+            .economy
+            .welcome_coins,
         "the welcome coins and nothing more: no division reward"
     );
     api.stop().await;
@@ -1675,7 +1677,9 @@ async fn every_account_is_welcomed_once_even_when_its_first_calls_race() {
     );
     assert_eq!(
         api.coins(&token).await,
-        server::carrom::progress::WELCOME_COINS,
+        server::carrom::config::CarromConfig::default()
+            .economy
+            .welcome_coins,
         "the welcome coins are paid once"
     );
     let (_, again) = api.call("GET", "/progress", Some(&token), None).await;

@@ -411,7 +411,7 @@ async fn me(
     let id = user.id;
     Ok(Json(json!({
         "user": UserView::from(user),
-        "wallet": store::wallet(&state.db, id).await?,
+        "wallet": state.wallet(id).await?,
         "inventory": store::inventory(&state.db, id).await?,
         "equipped": store::equipped(&state.db, id).await?,
         "avatar": super::profile::avatar(&state.db, id).await?,
@@ -431,10 +431,13 @@ async fn delete_me(
 
 // ---- economy reads ------------------------------------------------------------
 
-async fn get_catalog() -> Json<serde_json::Value> {
+/// The price served is the one `/shop/buy` charges: the configured price,
+/// clamped the same way.
+async fn get_catalog(State(state): State<CarromState>) -> Json<serde_json::Value> {
+    let price = state.config.current().await.room_cards.sane().price_coins;
     Json(json!({
         "items": catalog::ITEMS,
-        "room_card_price_coins": catalog::ROOM_CARD_PRICE_COINS,
+        "room_card_price_coins": price,
         "iap_products": catalog::iap_products(),
     }))
 }
@@ -444,11 +447,10 @@ async fn wallet(
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let me = current_user(&state, &headers).await?.id;
-    let wallet = store::wallet(&state.db, me).await?;
-    Ok(Json(json!({
-        "coins": wallet.coins,
-        "room_cards": wallet.room_cards,
-        "next_card_at": wallet.next_card_at,
-        "recent": store::recent_ledger(&state.db, me, 20).await?,
-    })))
+    let wallet = state.wallet(me).await?;
+    // The wallet's own fields, as `/me` shows them: `next_card_at` is absent,
+    // not null, while no refill runs.
+    let mut body = json!(wallet);
+    body["recent"] = json!(store::recent_ledger(&state.db, me, 20).await?);
+    Ok(Json(body))
 }

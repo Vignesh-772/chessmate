@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use carrom_core::Mode;
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
@@ -17,9 +17,6 @@ use super::hub::{Profile, RoomSnapshot};
 use super::live::run;
 use super::store::{self, Join, Leave, Room};
 use crate::api::{ApiError, ApiJson};
-
-/// How long an idle room stays joinable. Starting a game extends it.
-pub const ROOM_TTL: Duration = Duration::hours(2);
 
 #[derive(Debug, Deserialize)]
 pub struct CreateRoom {
@@ -99,7 +96,7 @@ pub async fn create(
     ApiJson(request): ApiJson<CreateRoom>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let host = caller(&state, &headers)?;
-    require_flag(&state, flag::ROOMS).await?;
+    let config = require_flag(&state, flag::ROOMS).await?;
     if request.seats != 2 && request.seats != 4 {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -114,8 +111,9 @@ pub async fn create(
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_else(|| "freestyle".to_owned());
-    let room =
-        store::create_room(&state.db, host, request.seats, &mode, Utc::now() + ROOM_TTL).await?;
+    // How long it stays joinable is the config's `rooms.idle_minutes`.
+    let expires_at = Utc::now() + config.room_ttl();
+    let room = store::create_room(&state.db, host, request.seats, &mode, expires_at).await?;
     sync(&state, &room).await;
     Ok(Json(
         json!({ "room_id": room.id, "code": room.code, "expires_at": room.expires_at }),

@@ -91,7 +91,7 @@ pub async fn play_verify(
         notify_wallet(&state, me).await;
     }
     Ok(Json(json!({
-        "wallet": store::wallet(&state.db, me).await?,
+        "wallet": state.wallet(me).await?,
         "inventory": store::inventory(&state.db, me).await?,
         "granted": purchase.granted,
     })))

@@ -821,14 +821,18 @@ pub async fn snapshot(
 
 /// The 7-day loop: one claim per UTC day, the next day's reward each time,
 /// never reset by a missed day.
-/// What every new account is welcomed with (the owner's rule of 3 October 2026).
-pub const WELCOME_COINS: i64 = 500;
-pub const WELCOME_ROOM_CARDS: i64 = 10;
-
-/// Welcomes the account once (ledger key `welcome:{user}:joined`); an account
-/// made before the welcome existed gets it the next time it asks for its
-/// progress. Returns the grant to celebrate, if this call paid it.
-pub async fn welcome(pool: &PgPool, user: Uuid, now: DateTime<Utc>) -> Result<Done, ProgressError> {
+/// Welcomes the account once (ledger key `welcome:{user}:joined`) with
+/// `coins` and `room_cards`: the config's `economy.welcome_coins` and
+/// `room_cards.welcome` (the owner's rule of 3 October 2026: 500 and 10). An
+/// account made before the welcome existed gets it the next time it asks for
+/// its progress. Returns the grant to celebrate, if this call paid it.
+pub async fn welcome(
+    pool: &PgPool,
+    user: Uuid,
+    coins: i64,
+    room_cards: i64,
+    now: DateTime<Utc>,
+) -> Result<Done, ProgressError> {
     let mut tx = pool.begin().await?;
     let mut player = Player::lock(&mut tx, user, now).await?;
     // One welcome per device (device binding): a second account on a phone
@@ -848,8 +852,8 @@ pub async fn welcome(pool: &PgPool, user: Uuid, now: DateTime<Utc>) -> Result<Do
         return Ok(done);
     }
     let reward = Reward {
-        coins: WELCOME_COINS,
-        room_cards: WELCOME_ROOM_CARDS,
+        coins,
+        room_cards,
         ..Reward::default()
     };
     player

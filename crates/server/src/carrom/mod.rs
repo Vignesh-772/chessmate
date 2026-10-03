@@ -71,4 +71,19 @@ impl CarromState {
             ads: Arc::new(ads::SsvVerifier::new(ads::SsvMode::Verify)),
         }
     }
+
+    /// A player's balance, after any refill due under the room-card rules
+    /// being served right now. Every wallet reader goes through here, so a
+    /// console change to the refill reaches `/me`, `/wallet` and the socket
+    /// alike.
+    ///
+    /// # Errors
+    /// If the database cannot be reached.
+    pub async fn wallet(
+        &self,
+        user: uuid::Uuid,
+    ) -> Result<store::Wallet, crate::store::StoreError> {
+        let rules = self.config.current().await.room_cards;
+        store::wallet(&self.db, user, &rules).await
+    }
 }

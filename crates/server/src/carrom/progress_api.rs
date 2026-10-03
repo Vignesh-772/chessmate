@@ -75,7 +75,7 @@ async fn answer(
     let mut body = json!({
         "grants": done.grants,
         "progress": progress::snapshot(&state.db, user, now).await?,
-        "wallet": store::wallet(&state.db, user).await?,
+        "wallet": state.wallet(user).await?,
     });
     if let (Some(body), Value::Object(extra)) = (body.as_object_mut(), extra) {
         body.extend(extra);
@@ -89,7 +89,15 @@ pub async fn get_progress(
 ) -> Result<Json<Value>, ApiError> {
     let me = current_user(&state, &headers).await?.id;
     let now = Utc::now();
-    let welcomed = progress::welcome(&state.db, me, now).await?;
+    let config = state.config.current().await;
+    let welcomed = progress::welcome(
+        &state.db,
+        me,
+        config.economy.welcome_coins(),
+        config.room_cards.sane().welcome,
+        now,
+    )
+    .await?;
     if welcomed.money_moved {
         notify_wallet(&state, me).await;
     }

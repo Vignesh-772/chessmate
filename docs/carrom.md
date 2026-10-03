@@ -40,6 +40,48 @@ and `ws://localhost:8080/carrom/v1/ws`. From an Android emulator use
 | `PLAY_PACKAGE_NAME`, `PLAY_SERVICE_ACCOUNT_JSON` | unset | Needed for `STORE_MODE=play`. An unusable value falls back to `fake`, never to "accept everything". |
 | `ADS_SSV_MODE` | verify | `insecure-dev` skips AdMob's signature check. Use it for local runs only. |
 
+## The config document
+
+`GET /carrom/v1/app-config` serves one document, and the server acts on the
+same document: changing a number there changes the game without a release.
+Every section is `#[serde(default)]`, so a document that leaves a field out
+keeps that field's default. Each number is served as written and clamped where
+it is used, as `turn_seconds` always was (`carrom/config.rs`).
+
+| Field | Default | Clamped to | Meaning |
+|---|---|---|---|
+| `turn_seconds` | 20 | 5–120 | The turn clock. |
+| `economy.welcome_coins` | 500 | 0–1,000,000 | Coins a new account starts with. |
+| `room_cards.refill_when_below` | 1 | 0–1,000 | The refill clock runs only while a player holds fewer cards than this. |
+| `room_cards.refill_to` | 10 | 0–1,000 | The free refill never lifts a wallet above this. |
+| `room_cards.refill_step` | 10 | 0–1,000 | Cards per tick, never past `refill_to`. 0 switches the refill off. |
+| `room_cards.refill_minutes` | 30 | 0–10,080 | From the clock starting to each tick. 0 credits at once. |
+| `room_cards.price_coins` | 100 | 0–1,000,000 | Shop price of one card. `/catalog`'s `room_card_price_coins` serves it. |
+| `room_cards.max_per_purchase` | 50 | 1–1,000 | Cards one `/shop/buy` may buy. |
+| `room_cards.welcome` | 10 | 0–1,000 | Cards a new account starts with. |
+| `matchmaking.bot_offer_after_seconds` | 30 | 5–600 | Alone in a queue this long, a player is sent `offer_bot_game`. |
+| `match.disconnect_grace_seconds` | 60 | 10–600 | A dropped player's time to come back before forfeiting. |
+| `match.timeouts_to_forfeit` | 3 | 1–10 | Turns in a row run out before a player forfeits. |
+| `rooms.idle_minutes` | 120 | 10–1,440 | How long a new room stays joinable. |
+
+The other `economy` amounts and `flags` are as before. What is not here on
+purpose: the progression tables and the daily calendar are carrom-core's, the
+multi-pot and per-report caps are a contract with the client's projection, and
+the socket's idle timeout and flood limits are a contract with the client's
+ping rate.
+
+**The room-card refill** (owner's rule, 3 October 2026): a player who spends
+their last card starts a clock, and 30 minutes later the wallet is topped up to
+10 in one step. A player holding one card or more gets nothing. Cards that were
+bought, rewarded or welcomed are never taken away, and a wallet at or above
+`refill_to` never gets free cards. `refill_when_below = 4, refill_to = 4,
+refill_step = 1` is the rule before it: a card every 30 minutes below 4. The
+refill is lazy: any wallet read (`/me`, `/wallet`, the socket's
+`wallet_update`, a room card being charged) credits what is due, under the
+wallet's row lock, with the ledger key `refill:{user}:{clock start in µs}`.
+`next_card_at` says when the next credit lands and is absent while no refill
+runs.
+
 ## Endpoints
 
 All of these are under `/carrom/v1`. The bearer token is the `access_token`
@@ -52,7 +94,7 @@ from `/auth/exchange`, whose `aud` is `carrom`. A chess token gets
 | `GET /app-config`, `PUT /app-config` | Has an ETag, so an unchanged document costs a 304. PUT needs the `x-admin-token` header. |
 | `POST /auth/exchange`, `/auth/refresh`, `/auth/link` | Same rules as chess: the age gate on first sign-in, and rotating refresh tokens with reuse detection. |
 | `GET /me`, `DELETE /me` | Delete has a 24 h grace period, and signing in again cancels it. |
-| `GET /catalog`, `GET /wallet` | Wallet includes the last 20 ledger lines that moved coins or room cards. |
+| `GET /catalog`, `GET /wallet` | Wallet includes the last 20 ledger lines that moved coins or room cards. The room-card price is the config's `room_cards.price_coins`. |
 | `POST /shop/buy`, `POST /shop/equip` | Buy needs an `idempotency_key`. Errors are `402 insufficient_funds` and `409 already_owned`. Equip also takes the cosmetics progression grants: carrom-core's `progression.json` items and the Journey's chapter boards. The shop sells nothing progression awards. |
 | `GET /progress` | api.md's `Progress`. Makes the player's progress row on first read. |
 | `POST /daily/claim` | The 7-day loop from `progression.json`, once per UTC day, otherwise `409 already_claimed`. Keeps the old `wallet`, `granted`, `next_claim_at` and adds `grants`, `progress`. A claim made under the old flat bonus counts as a day of the loop. |
@@ -83,15 +125,17 @@ Every request may carry `platform`/`build`, as query parameters or as
 - `turn` carries `remaining_ms`. That is 20 s (`turn_seconds`) plus the
   previous shot's simulated duration, so animating a shot does not eat into the
   next player's clock. A turn that runs out is `turn_skipped`, and three
-  consecutive timeouts forfeit the player.
-- A disconnect gets 60 s of grace, announced as `player_disconnected`, before
+  consecutive timeouts (`match.timeouts_to_forfeit`) forfeit the player.
+- A disconnect gets 60 s of grace (`match.disconnect_grace_seconds`),
+  announced as `player_disconnected`, before
   the player forfeits. A reconnect inside the grace gets `state_resume` before
   anything else.
 - In a 4-player game the others play on while two sides remain. A player who
   forfeits is announced as `player_disconnected` with `grace_seconds: 0`, and
   their turns are skipped with `turn_skipped`.
 - Quick match queues are per mode and player count. A player alone in a queue
-  for 30 s is sent `offer_bot_game` once. The bot game itself is client-side.
+  for 30 s (`matchmaking.bot_offer_after_seconds`) is sent `offer_bot_game`
+  once. The bot game itself is client-side.
 - `aim` is relayed as `opponent_aim`, at most 10 a second, and only from the
   player on turn. `emote` is relayed as is.
 - Each account has one socket. A second socket closes the first with 4005. A

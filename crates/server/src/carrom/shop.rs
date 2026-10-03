@@ -30,7 +30,8 @@ pub async fn buy(
     ApiJson(request): ApiJson<BuyRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let me = current_user(&state, &headers).await?.id;
-    require_flag(&state, flag::SHOP).await?;
+    let config = require_flag(&state, flag::SHOP).await?;
+    let cards = config.room_cards.sane();
     let client_key = request.idempotency_key.trim();
     if client_key.is_empty() || client_key.len() > 128 {
         return Err(ApiError::new(
@@ -54,8 +55,8 @@ pub async fn buy(
             })?;
             store::buy_item(&state.db, me, item, &key).await?;
         }
-        (None, Some(count)) if (1..=catalog::MAX_ROOM_CARDS_PER_PURCHASE).contains(&count) => {
-            store::buy_room_cards(&state.db, me, count, &key).await?;
+        (None, Some(count)) if (1..=cards.max_per_purchase).contains(&count) => {
+            store::buy_room_cards(&state.db, me, count, cards.price_coins, &key).await?;
         }
         _ => {
             return Err(ApiError::new(
@@ -63,14 +64,14 @@ pub async fn buy(
                 "bad_purchase",
                 format!(
                     "buy one item_id, or 1 to {} room_cards",
-                    catalog::MAX_ROOM_CARDS_PER_PURCHASE
+                    cards.max_per_purchase
                 ),
             ));
         }
     }
     notify_wallet(&state, me).await;
     Ok(Json(json!({
-        "wallet": store::wallet(&state.db, me).await?,
+        "wallet": state.wallet(me).await?,
         "inventory": store::inventory(&state.db, me).await?,
     })))
 }

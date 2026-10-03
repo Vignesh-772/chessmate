@@ -54,8 +54,8 @@ pub struct LivePlayer {
     pub out: bool,
 }
 
-/// The clock rules. Defaults are the documented ones; tests shrink nothing,
-/// they just move `now`.
+/// The clock rules. Defaults are the documented ones and equal the config's
+/// defaults; tests shrink nothing, they just move `now`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timing {
     pub turn_ms: u64,
@@ -299,10 +299,13 @@ impl CarromHub {
         }
     }
 
-    /// Follows the served `turn_seconds`. Applies from the next turn on; a
-    /// turn already running keeps the clock it was promised.
-    pub fn set_turn_ms(&mut self, turn_ms: u64) {
-        self.timing.turn_ms = turn_ms;
+    /// Follows the served config: `turn_seconds`, the disconnect grace, the
+    /// bot offer and timeouts to forfeit. The caller clamps them
+    /// (`CarromConfig::timing`). A turn already running keeps the clock it was
+    /// promised; a grace or a wait already running is measured against the new
+    /// value at the next tick.
+    pub fn set_timing(&mut self, timing: Timing) {
+        self.timing = timing;
     }
 
     #[must_use]

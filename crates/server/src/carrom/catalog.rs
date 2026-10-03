@@ -2,7 +2,8 @@
 //!
 //! Compiled in for now. Prices are served from here and charged from here, so
 //! the client never tells the server what something costs. Moving this into
-//! the config document is a change to this module alone.
+//! the config document is a change to this module alone. Room cards already
+//! moved: their price and purchase limit are the config's `room_cards`.
 
 use serde::{Deserialize, Serialize};
 
@@ -130,13 +131,6 @@ pub const ITEMS: [Item; 8] = [
         price_coins: 900,
     },
 ];
-
-/// One room card, in coins, when bought from the shop.
-pub const ROOM_CARD_PRICE_COINS: i64 = 100;
-
-/// The most room cards one shop request may buy. A typo of 10 000 should be
-/// refused, not answered with a very large bill.
-pub const MAX_ROOM_CARDS_PER_PURCHASE: i64 = 50;
 
 #[must_use]
 pub fn iap_products() -> Vec<IapProduct> {

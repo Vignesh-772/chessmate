@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio::sync::RwLock;
 
+use super::hub::Timing;
 use crate::config::{BuildFloor, Platform, UpdateMode};
 
 /// Every carrom feature that can be switched off. The Unity client has the
@@ -66,6 +67,9 @@ pub struct Economy {
     pub ad_coins: i64,
     pub ad_room_cards: i64,
     pub ad_daily_cap: i64,
+    /// Coins a brand-new account starts with (the owner's rule of 3 October
+    /// 2026). Paid once per account and once per device.
+    pub welcome_coins: i64,
 }
 
 impl Default for Economy {
@@ -78,7 +82,142 @@ impl Default for Economy {
             ad_coins: 50,
             ad_room_cards: 1,
             ad_daily_cap: 10,
+            welcome_coins: 500,
         }
+    }
+}
+
+impl Economy {
+    /// The welcome, never negative: a stray minus in the console would open
+    /// every new account in debt, which the wallet's CHECK refuses, failing
+    /// the welcome outright.
+    #[must_use]
+    pub fn welcome_coins(&self) -> i64 {
+        self.welcome_coins.clamp(0, MAX_GRANT_COINS)
+    }
+}
+
+/// The most coins one configured grant may be. Far above any real amount; it
+/// exists so a typo with extra zeros cannot mint a fortune.
+const MAX_GRANT_COINS: i64 = 1_000_000;
+
+/// The most free room cards any configured number may give or reach. Same
+/// reason as [`MAX_GRANT_COINS`].
+pub const MAX_FREE_CARDS: i64 = 1_000;
+
+/// A week: the longest refill period that is still a refill rather than a
+/// typo. It also keeps `refill_minutes` far inside what chrono can add to a
+/// date, which panics rather than saturating.
+pub const MAX_REFILL_MINUTES: i64 = 7 * 24 * 60;
+
+/// Room cards: what a private-room match costs its host, what one costs in
+/// the shop, and the free refill (the contract of 3 October 2026, §2).
+///
+/// The owner's rule for the refill is "only when a player has none left, and
+/// up to 10 at most". Served raw, as written; [`RoomCards::sane`] is what the
+/// server acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoomCards {
+    /// The refill clock runs only while a player holds fewer than this.
+    /// 1 means only at zero.
+    pub refill_when_below: i64,
+    /// The free refill never lifts a wallet above this.
+    pub refill_to: i64,
+    /// Cards credited per tick, never past `refill_to`.
+    pub refill_step: i64,
+    /// Time from the clock starting to each tick. 0 credits at once.
+    pub refill_minutes: i64,
+    /// The shop price of one card, which `/catalog` serves too.
+    pub price_coins: i64,
+    /// The most cards one shop request may buy. A typo of 10 000 should be
+    /// refused, not answered with a very large bill.
+    pub max_per_purchase: i64,
+    /// Cards a brand-new account starts with.
+    pub welcome: i64,
+}
+
+impl Default for RoomCards {
+    fn default() -> Self {
+        Self {
+            refill_when_below: 1,
+            refill_to: 10,
+            refill_step: 10,
+            refill_minutes: 30,
+            price_coins: 100,
+            max_per_purchase: 50,
+            welcome: 10,
+        }
+    }
+}
+
+impl RoomCards {
+    /// Every value pulled into a range the economy survives. A negative
+    /// number becomes 0 (a negative price would pay the buyer, a negative
+    /// step would take cards away), and nothing free exceeds
+    /// [`MAX_FREE_CARDS`].
+    #[must_use]
+    pub fn sane(self) -> Self {
+        Self {
+            refill_when_below: self.refill_when_below.clamp(0, MAX_FREE_CARDS),
+            refill_to: self.refill_to.clamp(0, MAX_FREE_CARDS),
+            refill_step: self.refill_step.clamp(0, MAX_FREE_CARDS),
+            refill_minutes: self.refill_minutes.clamp(0, MAX_REFILL_MINUTES),
+            price_coins: self.price_coins.clamp(0, MAX_GRANT_COINS),
+            // At least one, or the shop would refuse every card purchase and
+            // it would read as a client bug.
+            max_per_purchase: self.max_per_purchase.clamp(1, MAX_FREE_CARDS),
+            welcome: self.welcome.clamp(0, MAX_FREE_CARDS),
+        }
+    }
+}
+
+/// Quick match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Matchmaking {
+    /// How long a player waits alone in a queue before `offer_bot_game`.
+    pub bot_offer_after_seconds: u32,
+}
+
+impl Default for Matchmaking {
+    fn default() -> Self {
+        Self {
+            bot_offer_after_seconds: 30,
+        }
+    }
+}
+
+/// The rules of a running online match that are policy rather than carrom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MatchRules {
+    /// How long a dropped player has to come back before they forfeit.
+    pub disconnect_grace_seconds: u32,
+    /// Turns in a row run out before a player forfeits.
+    pub timeouts_to_forfeit: u32,
+}
+
+impl Default for MatchRules {
+    fn default() -> Self {
+        Self {
+            disconnect_grace_seconds: 60,
+            timeouts_to_forfeit: 3,
+        }
+    }
+}
+
+/// Private rooms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rooms {
+    /// How long a new room stays joinable.
+    pub idle_minutes: u32,
+}
+
+impl Default for Rooms {
+    fn default() -> Self {
+        Self { idle_minutes: 120 }
     }
 }
 
@@ -99,6 +238,11 @@ pub struct CarromConfig {
     /// Opaque to the server; the client owns its meaning.
     pub online_aim_guide: String,
     pub economy: Economy,
+    pub room_cards: RoomCards,
+    pub matchmaking: Matchmaking,
+    #[serde(rename = "match")]
+    pub match_rules: MatchRules,
+    pub rooms: Rooms,
 }
 
 impl Default for CarromConfig {
@@ -131,6 +275,10 @@ impl Default for CarromConfig {
             turn_seconds: 20,
             online_aim_guide: "short".to_owned(),
             economy: Economy::default(),
+            room_cards: RoomCards::default(),
+            matchmaking: Matchmaking::default(),
+            match_rules: MatchRules::default(),
+            rooms: Rooms::default(),
         }
     }
 }
@@ -175,6 +323,30 @@ impl CarromConfig {
     #[must_use]
     pub fn turn_ms(&self) -> u64 {
         u64::from(self.turn_seconds.clamp(5, 120)) * 1000
+    }
+
+    /// The hub's clocks, each clamped to something playable. A grace of 0
+    /// would forfeit anyone whose phone changed networks mid-turn, and a
+    /// forfeit after 0 timeouts would end every game at its first turn.
+    #[must_use]
+    pub fn timing(&self) -> Timing {
+        let grace = self.match_rules.disconnect_grace_seconds.clamp(10, 600);
+        let bot_offer = self.matchmaking.bot_offer_after_seconds.clamp(5, 600);
+        let timeouts = self.match_rules.timeouts_to_forfeit.clamp(1, 10);
+        Timing {
+            turn_ms: self.turn_ms(),
+            grace_ms: u64::from(grace) * 1000,
+            bot_offer_ms: u64::from(bot_offer) * 1000,
+            max_timeouts: u8::try_from(timeouts).unwrap_or(3),
+            ..Timing::default()
+        }
+    }
+
+    /// How long a new room stays joinable, clamped so a typo neither closes
+    /// rooms before anyone can join nor leaves dead ones open for weeks.
+    #[must_use]
+    pub fn room_ttl(&self) -> chrono::Duration {
+        chrono::Duration::minutes(i64::from(self.rooms.idle_minutes.clamp(10, 24 * 60)))
     }
 }
 
@@ -270,6 +442,136 @@ mod tests {
             json["flags"]["iap"], false,
             "buying coins with money ships off until the store opens"
         );
+    }
+
+    #[test]
+    fn the_moved_constants_default_to_the_values_they_had_when_compiled_in() {
+        // Each of these was a constant before it was configuration. Moving it
+        // must not change the game for anyone until somebody edits it.
+        let json = serde_json::to_value(CarromConfig::default()).unwrap();
+        assert_eq!(
+            json["economy"]["welcome_coins"], 500,
+            "progress::WELCOME_COINS"
+        );
+        assert_eq!(
+            json["room_cards"]["welcome"], 10,
+            "progress::WELCOME_ROOM_CARDS"
+        );
+        assert_eq!(
+            json["room_cards"]["price_coins"], 100,
+            "catalog::ROOM_CARD_PRICE_COINS"
+        );
+        assert_eq!(
+            json["room_cards"]["max_per_purchase"], 50,
+            "catalog::MAX_ROOM_CARDS_PER_PURCHASE"
+        );
+        assert_eq!(json["matchmaking"]["bot_offer_after_seconds"], 30);
+        assert_eq!(json["match"]["disconnect_grace_seconds"], 60);
+        assert_eq!(json["match"]["timeouts_to_forfeit"], 3);
+        assert_eq!(json["rooms"]["idle_minutes"], 120, "rooms::ROOM_TTL");
+        assert_eq!(
+            CarromConfig::default().timing(),
+            Timing::default(),
+            "the hub's compiled-in clocks and the config's defaults are the same clocks"
+        );
+        assert_eq!(
+            CarromConfig::default().room_ttl(),
+            chrono::Duration::hours(2)
+        );
+    }
+
+    #[test]
+    fn the_room_card_section_has_the_contracts_names_and_the_owners_refill() {
+        // The Unity client reads these names (contract of 3 October 2026, §2).
+        let json = serde_json::to_value(CarromConfig::default()).unwrap();
+        assert_eq!(
+            json["room_cards"],
+            serde_json::json!({
+                "refill_when_below": 1,
+                "refill_to": 10,
+                "refill_step": 10,
+                "refill_minutes": 30,
+                "price_coins": 100,
+                "max_per_purchase": 50,
+                "welcome": 10
+            }),
+            "the owner's rule: a refill only at zero, up to 10, in one step after 30 minutes"
+        );
+    }
+
+    #[test]
+    fn a_silly_room_card_section_is_clamped_to_one_the_economy_survives() {
+        let silly = RoomCards {
+            refill_when_below: -1,
+            refill_to: 1_000_000,
+            refill_step: -3,
+            refill_minutes: -30,
+            price_coins: -100,
+            max_per_purchase: 0,
+            welcome: -10,
+        }
+        .sane();
+        assert_eq!(
+            silly,
+            RoomCards {
+                refill_when_below: 0,
+                refill_to: MAX_FREE_CARDS,
+                refill_step: 0,
+                refill_minutes: 0,
+                price_coins: 0,
+                max_per_purchase: 1,
+                welcome: 0,
+            },
+            "negative is 0 (a negative price would pay the buyer), and free cards have a ceiling"
+        );
+        let generous = Economy {
+            welcome_coins: -5,
+            ..Economy::default()
+        };
+        assert_eq!(
+            generous.welcome_coins(),
+            0,
+            "a negative welcome would put new accounts in debt"
+        );
+    }
+
+    #[test]
+    fn silly_match_clocks_are_clamped_to_playable_ones() {
+        let silly = CarromConfig {
+            matchmaking: Matchmaking {
+                bot_offer_after_seconds: 0,
+            },
+            match_rules: MatchRules {
+                disconnect_grace_seconds: 0,
+                timeouts_to_forfeit: 0,
+            },
+            rooms: Rooms { idle_minutes: 0 },
+            ..CarromConfig::default()
+        };
+        let timing = silly.timing();
+        assert_eq!(
+            timing.grace_ms, 10_000,
+            "no grace would forfeit a phone that changed networks"
+        );
+        assert_eq!(
+            timing.max_timeouts, 1,
+            "0 timeouts to forfeit would end every game at its first turn"
+        );
+        assert_eq!(timing.bot_offer_ms, 5_000);
+        assert_eq!(
+            silly.room_ttl(),
+            chrono::Duration::minutes(10),
+            "a room must stay open long enough to share its code"
+        );
+        let huge = CarromConfig {
+            match_rules: MatchRules {
+                disconnect_grace_seconds: u32::MAX,
+                timeouts_to_forfeit: u32::MAX,
+            },
+            ..CarromConfig::default()
+        };
+        assert_eq!(huge.timing().grace_ms, 600_000);
+        assert_eq!(huge.timing().max_timeouts, 10);
     }
 
     #[test]

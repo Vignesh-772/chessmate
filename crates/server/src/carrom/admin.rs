@@ -146,7 +146,7 @@ pub async fn user(
 ) -> Result<Json<Value>, ApiError> {
     require_admin(&state, &headers)?;
     let progress = super::progress::snapshot(&state.db, id, Utc::now()).await?;
-    let wallet = store::wallet(&state.db, id).await?;
+    let wallet = state.wallet(id).await?;
     let ledger = store::recent_ledger(&state.db, id, 30).await?;
     let reports: Vec<(i64, String, String, String, DateTime<Utc>)> = sqlx::query_as(
         "select id, category, message, status, created_at from support_reports where user_id = $1 order by created_at desc limit 20",
@@ -236,9 +236,7 @@ pub async fn grant(
             ));
         }
     }
-    Ok(Json(
-        json!({ "wallet": store::wallet(&state.db, id).await? }),
-    ))
+    Ok(Json(json!({ "wallet": state.wallet(id).await? })))
 }
 
 type RoomRowView = (Uuid, String, Uuid, i16, String, Vec<Uuid>, DateTime<Utc>);

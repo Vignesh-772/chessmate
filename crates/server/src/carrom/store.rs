@@ -12,14 +12,15 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::catalog::{self, Grants, Item, Slot};
-use super::config::Economy;
+use super::config::{Economy, RoomCards};
 use crate::store::StoreError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Wallet {
     pub coins: i64,
     pub room_cards: i64,
-    /// When the next free room card arrives; absent while the refill is not running.
+    /// When the next free credit of room cards arrives; absent while the
+    /// refill is not running.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_card_at: Option<DateTime<Utc>>,
 }
@@ -199,45 +200,62 @@ pub async fn device_siblings(pool: &PgPool, user: Uuid) -> Result<Vec<Uuid>, Sto
 
 // ---- room-card refill ------------------------------------------------------
 
-/// Minutes between free room cards (the owner's rule: 4 cards in 2 hours).
-pub const REFILL_MINUTES: i64 = 30;
-/// The refill runs only while a player holds fewer than this many cards.
-pub const REFILL_CAP: i64 = 4;
-
 /// What the refill owes a player holding `cards` whose clock started at
 /// `clock`: the cards to credit, and the clock afterwards (`None` = stopped).
-/// Pure, so the arithmetic is tested without a database.
+///
+/// The clock runs only while the player holds fewer than `refill_when_below`
+/// and fewer than `refill_to` (below the first there is nothing owed, at the
+/// second nothing left to give). Every `refill_minutes` from its start credits
+/// `refill_step`, never past `refill_to`. Cards above that were bought,
+/// rewarded or welcomed and are never taken back. Pure, so the arithmetic is
+/// tested without a database.
 #[must_use]
 pub fn refill_due(
+    rules: &RoomCards,
     cards: i64,
     clock: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> (i64, Option<DateTime<Utc>>) {
-    if cards >= REFILL_CAP {
+    let rules = rules.sane();
+    let running = |held: i64| {
+        held < rules.refill_when_below && held < rules.refill_to && rules.refill_step > 0
+    };
+    if !running(cards) {
         return (0, None);
     }
-    let Some(start) = clock else {
-        return (0, Some(now));
+    let start = clock.unwrap_or(now);
+    // 0 minutes: every tick is due the moment the clock starts, so the whole
+    // top-up lands at once rather than dividing by zero.
+    let due = if rules.refill_minutes == 0 {
+        i64::MAX
+    } else {
+        ((now - start).num_seconds() / (rules.refill_minutes * 60)).max(0)
     };
-    let step = Duration::minutes(REFILL_MINUTES);
-    let ticks = ((now - start).num_seconds() / step.num_seconds()).max(0);
-    let credit = ticks.min(REFILL_CAP - cards);
-    if cards + credit >= REFILL_CAP {
-        return (credit, None);
+    // Each tick credits at least one card while the clock runs, so this stops
+    // within MAX_FREE_CARDS rounds however long the player was away.
+    let (mut held, mut ticks) = (cards, 0);
+    while ticks < due && running(held) {
+        held += rules.refill_step.min(rules.refill_to - held);
+        ticks += 1;
     }
-    (
-        credit,
-        Some(start + step * i32::try_from(credit).unwrap_or(0)),
-    )
+    let credit = held - cards;
+    if running(held) {
+        (
+            credit,
+            Some(start + Duration::minutes(rules.refill_minutes * ticks)),
+        )
+    } else {
+        (credit, None)
+    }
 }
 
 /// Credits any refill that is due and keeps the clock; returns when the next
-/// free card arrives. Lazy: it runs whenever a wallet is read, under the
-/// wallet's row lock, and the ledger key (the tick the clock started at)
-/// makes a repeat pay nothing.
+/// free credit arrives. Lazy: it runs whenever a wallet is read, under the
+/// wallet's row lock, so two reads cannot both pay one tick.
 pub async fn refill(
     pool: &PgPool,
     user: Uuid,
+    rules: &RoomCards,
     now: DateTime<Utc>,
 ) -> Result<Option<DateTime<Utc>>, StoreError> {
     let mut tx = pool.begin().await?;
@@ -250,9 +268,17 @@ pub async fn refill(
     let Some((cards, clock)) = row else {
         return Ok(None);
     };
-    let (credit, next) = refill_due(cards, clock, now);
-    if let (true, Some(start)) = (credit > 0, clock) {
-        let key = format!("refill:{user}:{}", start.timestamp());
+    let (credit, next) = refill_due(rules, cards, clock, now);
+    if credit > 0 {
+        // Named after the moment the clock started, which the same
+        // transaction moves on, so each tick has a key of its own. In
+        // microseconds rather than seconds: with refill_minutes at 0 a player
+        // can be topped up, spend the lot and be topped up again inside one
+        // second, and a repeated key would quietly pay nothing. A key written
+        // in seconds before this can never equal one in microseconds, so no
+        // earlier credit is replayed or doubled.
+        let start = clock.unwrap_or(now);
+        let key = format!("refill:{user}:{}", start.timestamp_micros());
         post(
             &mut tx,
             &Entry {
@@ -278,11 +304,12 @@ pub async fn refill(
             .await?;
     }
     tx.commit().await?;
-    Ok(next.map(|c| c + Duration::minutes(REFILL_MINUTES)))
+    Ok(next.map(|c| c + Duration::minutes(rules.sane().refill_minutes)))
 }
 
-pub async fn wallet(pool: &PgPool, user: Uuid) -> Result<Wallet, StoreError> {
-    let next_card_at = refill(pool, user, Utc::now()).await?;
+/// The balance, after crediting any refill that is due under `rules`.
+pub async fn wallet(pool: &PgPool, user: Uuid, rules: &RoomCards) -> Result<Wallet, StoreError> {
+    let next_card_at = refill(pool, user, rules, Utc::now()).await?;
     let row: Option<(i64, i64)> =
         sqlx::query_as("select coins, room_cards from wallets where user_id = $1")
             .bind(user)
@@ -404,10 +431,13 @@ pub async fn buy_item(
     Ok(Posted::Applied)
 }
 
+/// Buys `count` room cards at `price_coins` each: the configured price,
+/// clamped by the caller, so the client never says what a card costs.
 pub async fn buy_room_cards(
     pool: &PgPool,
     user: Uuid,
     count: i64,
+    price_coins: i64,
     key: &str,
 ) -> Result<Posted, EconomyError> {
     let mut conn = pool.acquire().await?;
@@ -415,7 +445,7 @@ pub async fn buy_room_cards(
         &mut conn,
         &Entry {
             user,
-            coins: -count * catalog::ROOM_CARD_PRICE_COINS,
+            coins: -count * price_coins,
             room_cards: count,
             reason: "shop",
             reference: Some("room_card"),
@@ -1079,50 +1109,195 @@ mod refill_tests {
         DateTime::from_timestamp(1_790_000_000, 0).unwrap() + Duration::minutes(minutes)
     }
 
+    /// The owner's rule (3 October 2026): a refill only at zero, to 10.
+    fn owners() -> RoomCards {
+        RoomCards::default()
+    }
+
+    /// The rule before it: a card every 30 minutes while below 4.
+    fn old() -> RoomCards {
+        RoomCards {
+            refill_when_below: 4,
+            refill_to: 4,
+            refill_step: 1,
+            ..RoomCards::default()
+        }
+    }
+
     #[test]
-    fn a_card_comes_back_every_thirty_minutes_below_four() {
+    fn no_refill_runs_while_a_player_holds_one_card_or_more() {
+        for cards in [1, 2, 9] {
+            assert_eq!(
+                refill_due(&owners(), cards, None, at(0)),
+                (0, None),
+                "{cards} cards: the clock must not start"
+            );
+            assert_eq!(
+                refill_due(&owners(), cards, Some(at(0)), at(600)),
+                (0, None),
+                "{cards} cards: a clock left over from before is stopped and pays nothing"
+            );
+        }
+    }
+
+    #[test]
+    fn spending_the_last_card_starts_a_clock_that_tops_up_to_ten_after_thirty_minutes() {
         assert_eq!(
-            refill_due(1, Some(at(0)), at(29)),
+            refill_due(&owners(), 0, None, at(5)),
+            (0, Some(at(5))),
+            "at zero the clock starts when the wallet is first seen empty"
+        );
+        assert_eq!(
+            refill_due(&owners(), 0, Some(at(5)), at(34)),
+            (0, Some(at(5))),
+            "nothing before 30 minutes"
+        );
+        assert_eq!(
+            refill_due(&owners(), 0, Some(at(5)), at(35)),
+            (10, None),
+            "at 30 minutes the whole top-up lands in one step and the clock stops"
+        );
+        assert_eq!(
+            refill_due(&owners(), 0, Some(at(5)), at(5_000)),
+            (10, None),
+            "a long absence still tops up to 10, never further"
+        );
+    }
+
+    #[test]
+    fn bought_rewarded_or_welcome_cards_above_the_cap_are_kept_and_never_refilled() {
+        assert_eq!(
+            refill_due(&owners(), 25, Some(at(0)), at(600)),
+            (0, None),
+            "25 cards stay 25: nothing is taken away and nothing is added"
+        );
+        let generous = RoomCards {
+            refill_when_below: 50,
+            ..owners()
+        };
+        assert_eq!(
+            refill_due(&generous, 12, None, at(0)),
+            (0, None),
+            "a wallet at or above refill_to gets no free cards, even below refill_when_below"
+        );
+    }
+
+    #[test]
+    fn the_old_four_card_rule_is_reproducible_by_configuration() {
+        assert_eq!(
+            refill_due(&old(), 1, Some(at(0)), at(29)),
             (0, Some(at(0))),
             "not before 30 minutes"
         );
         assert_eq!(
-            refill_due(1, Some(at(0)), at(30)),
+            refill_due(&old(), 1, Some(at(0)), at(30)),
             (1, Some(at(30))),
-            "one card at 30 minutes, clock moves on"
+            "one card at 30 minutes, and the clock moves on"
         );
         assert_eq!(
-            refill_due(1, Some(at(0)), at(65)),
+            refill_due(&old(), 1, Some(at(0)), at(65)),
             (2, Some(at(60))),
             "two at 65 minutes; the extra 5 carry over"
         );
-    }
-
-    #[test]
-    fn the_refill_stops_at_four_and_never_takes_cards_away() {
         assert_eq!(
-            refill_due(2, Some(at(0)), at(600)),
+            refill_due(&old(), 2, Some(at(0)), at(600)),
             (2, None),
             "a long wait fills up to 4, no further"
         );
         assert_eq!(
-            refill_due(4, Some(at(0)), at(600)),
-            (0, None),
-            "at 4 the clock stops"
-        );
-        assert_eq!(
-            refill_due(10, None, at(600)),
-            (0, None),
-            "welcome cards above 4 are kept and do not refill"
+            refill_due(&old(), 3, None, at(5)),
+            (0, Some(at(5))),
+            "below 4 the clock starts"
         );
     }
 
     #[test]
-    fn spending_below_four_starts_the_clock() {
+    fn a_step_smaller_than_the_gap_credits_one_step_per_tick() {
+        let threes = RoomCards {
+            refill_step: 3,
+            ..owners()
+        };
         assert_eq!(
-            refill_due(3, None, at(5)),
-            (0, Some(at(5))),
-            "the clock starts when the balance is first seen below 4"
+            refill_due(&threes, 0, Some(at(0)), at(30)),
+            (3, None),
+            "one tick of 3 lifts the wallet off zero, which ends the refill"
+        );
+        let below_eight = RoomCards {
+            refill_when_below: 8,
+            ..threes
+        };
+        assert_eq!(
+            refill_due(&below_eight, 0, Some(at(0)), at(95)),
+            (9, None),
+            "three ticks of 3 reach 9, past 8, so the clock stops there"
+        );
+        assert_eq!(
+            refill_due(&below_eight, 0, Some(at(0)), at(65)),
+            (6, Some(at(60))),
+            "two ticks of 3; still below 8, so the clock runs on from the second tick"
+        );
+    }
+
+    #[test]
+    fn zero_minutes_credits_at_once() {
+        let instant = RoomCards {
+            refill_minutes: 0,
+            ..owners()
+        };
+        assert_eq!(
+            refill_due(&instant, 0, None, at(0)),
+            (10, None),
+            "no clock to wait on and no division by zero"
+        );
+        let old_instant = RoomCards {
+            refill_minutes: 0,
+            ..old()
+        };
+        assert_eq!(
+            refill_due(&old_instant, 1, None, at(0)),
+            (3, None),
+            "every tick lands at once, still never past refill_to"
+        );
+    }
+
+    #[test]
+    fn silly_values_are_clamped_rather_than_breaking_the_wallet() {
+        let negative = RoomCards {
+            refill_when_below: -5,
+            refill_to: -5,
+            refill_step: -5,
+            refill_minutes: -5,
+            ..owners()
+        };
+        assert_eq!(
+            refill_due(&negative, 0, Some(at(0)), at(600)),
+            (0, None),
+            "negative numbers mean no refill, never cards taken away"
+        );
+        let huge = RoomCards {
+            refill_when_below: i64::MAX,
+            refill_to: i64::MAX,
+            refill_step: 1,
+            refill_minutes: i64::MAX,
+            ..owners()
+        };
+        let (credit, clock) = refill_due(&huge, 0, Some(at(0)), at(600));
+        assert_eq!(
+            (credit, clock.is_some()),
+            (0, true),
+            "an absurd period is clamped to a week, not an overflow"
+        );
+        let flood = RoomCards {
+            refill_when_below: i64::MAX,
+            refill_to: i64::MAX,
+            refill_step: 1,
+            refill_minutes: 0,
+            ..owners()
+        };
+        assert_eq!(
+            refill_due(&flood, 0, None, at(0)),
+            (crate::carrom::config::MAX_FREE_CARDS, None),
+            "an absurd cap is clamped, so a typo cannot hand out unlimited cards"
         );
     }
 }

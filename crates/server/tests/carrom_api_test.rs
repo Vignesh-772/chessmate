@@ -122,6 +122,25 @@ impl Api {
         body["access_token"].as_str().unwrap().to_owned()
     }
 
+    /// The account behind a token. Reads `/me`, which also runs the refill.
+    async fn user_id(&self, token: &str) -> Uuid {
+        let (_, me) = self.call("GET", "/me", Some(token), None).await;
+        me["user"]["id"].as_str().unwrap().parse().unwrap()
+    }
+
+    /// Moves a player's refill clock into the past, as if they had been away
+    /// for `minutes` since it started.
+    async fn age_refill_clock(&self, user: Uuid, minutes: i64) {
+        sqlx::query(
+            "update wallets set cards_refill_at = now() - make_interval(mins => $2::int) where user_id = $1",
+        )
+        .bind(user)
+        .bind(i32::try_from(minutes).unwrap())
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
     async fn stop(self) {
         self.pool.close().await;
         let drop: &'static str = Box::leak(
@@ -153,7 +172,7 @@ async fn a_new_carrom_account_answers_the_age_gate_and_starts_with_its_kit() {
     assert_eq!(me["wallet"]["room_cards"], 0);
     assert!(
         me["wallet"]["next_card_at"].is_string(),
-        "below 4 cards the free refill clock runs and says when the next card comes: {me}"
+        "at zero cards the free refill clock runs and says when the top-up comes: {me}"
     );
     assert_eq!(
         me["equipped"],
@@ -245,6 +264,136 @@ async fn buying_needs_the_coins_and_a_replayed_key_charges_once() {
     assert_eq!(
         (status, body["error"].as_str()),
         (409, Some("already_owned"))
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_player_out_of_room_cards_is_topped_up_to_ten_after_thirty_minutes_and_only_once() {
+    let api = Api::start().await;
+    let token = api.guest().await;
+    let id = api.user_id(&token).await;
+    let (_, wallet) = api.call("GET", "/wallet", Some(&token), None).await;
+    assert_eq!(wallet["room_cards"], 0, "{wallet}");
+    assert!(
+        wallet["next_card_at"].is_string(),
+        "at zero the clock runs and says when the top-up comes: {wallet}"
+    );
+
+    api.age_refill_clock(id, 29).await;
+    let (_, wallet) = api.call("GET", "/wallet", Some(&token), None).await;
+    assert_eq!(
+        wallet["room_cards"], 0,
+        "nothing before 30 minutes: {wallet}"
+    );
+
+    api.age_refill_clock(id, 31).await;
+    let (_, wallet) = api.call("GET", "/wallet", Some(&token), None).await;
+    assert_eq!(
+        wallet["room_cards"], 10,
+        "the owner's rule: the whole top-up to 10 in one step: {wallet}"
+    );
+    assert!(
+        wallet.get("next_card_at").is_none(),
+        "holding cards, no refill runs, so next_card_at is absent: {wallet}"
+    );
+    let (_, wallet) = api.call("GET", "/wallet", Some(&token), None).await;
+    assert_eq!(wallet["room_cards"], 10, "a second read pays nothing more");
+    let (refills,): (i64,) =
+        sqlx::query_as("select count(*) from ledger where user_id = $1 and reason = 'refill'")
+            .bind(id)
+            .fetch_one(&api.pool)
+            .await
+            .unwrap();
+    assert_eq!(refills, 1, "one tick, one ledger entry");
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_player_holding_a_room_card_gets_no_free_refill() {
+    let api = Api::start().await;
+    let token = api.guest().await;
+    let id = api.user_id(&token).await;
+    api.call("POST", "/daily/claim", Some(&token), None).await;
+    let (_, me) = api.call("GET", "/me", Some(&token), None).await;
+    assert_eq!(me["wallet"]["room_cards"], 1, "{me}");
+    assert!(
+        me["wallet"].get("next_card_at").is_none(),
+        "one card is enough to stop the refill: {me}"
+    );
+
+    // A clock left running from before cannot pay out while they hold a card.
+    sqlx::query(
+        "update wallets set cards_refill_at = now() - interval '10 hours' where user_id = $1",
+    )
+    .bind(id)
+    .execute(&api.pool)
+    .await
+    .unwrap();
+    let (_, wallet) = api.call("GET", "/wallet", Some(&token), None).await;
+    assert_eq!(
+        wallet["room_cards"], 1,
+        "no refill while holding 1 or more cards: {wallet}"
+    );
+    let (clock,): (Option<chrono::DateTime<chrono::Utc>>,) =
+        sqlx::query_as("select cards_refill_at from wallets where user_id = $1")
+            .bind(id)
+            .fetch_one(&api.pool)
+            .await
+            .unwrap();
+    assert_eq!(clock, None, "and the stale clock is stopped");
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn the_refill_and_the_card_price_follow_the_served_config() {
+    let api = Api::start_with_admin("carrom-admin-token-for-tests").await;
+    // The rule before the owner's: a card every 30 minutes while below 4,
+    // at 30 coins a card.
+    let old_rule = json!({"room_cards": {
+        "refill_when_below": 4, "refill_to": 4, "refill_step": 1, "price_coins": 30
+    }});
+    let (status, saved) = api
+        .admin(
+            "PUT",
+            "/app-config",
+            "carrom-admin-token-for-tests",
+            Some(old_rule),
+        )
+        .await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(
+        saved["room_cards"]["refill_minutes"], 30,
+        "a partial section keeps the defaults it leaves out: {saved}"
+    );
+
+    let (_, catalog) = api.call("GET", "/catalog", None, None).await;
+    assert_eq!(
+        catalog["room_card_price_coins"], 30,
+        "the catalog serves the configured price: {catalog}"
+    );
+
+    let token = api.guest().await;
+    let id = api.user_id(&token).await;
+    api.call("POST", "/daily/claim", Some(&token), None).await;
+    let buy = json!({"room_cards": 2, "idempotency_key": "two"});
+    let (status, body) = api.call("POST", "/shop/buy", Some(&token), Some(buy)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        json!({"coins": body["wallet"]["coins"], "room_cards": body["wallet"]["room_cards"]}),
+        json!({"coins": 40, "room_cards": 3}),
+        "two cards at the configured 30 coins each"
+    );
+    assert!(
+        body["wallet"]["next_card_at"].is_string(),
+        "below 4 under this rule, the clock runs: {body}"
+    );
+
+    api.age_refill_clock(id, 65).await;
+    let (_, wallet) = api.call("GET", "/wallet", Some(&token), None).await;
+    assert_eq!(
+        wallet["room_cards"], 4,
+        "one card a tick, and never past refill_to: {wallet}"
     );
     api.stop().await;
 }

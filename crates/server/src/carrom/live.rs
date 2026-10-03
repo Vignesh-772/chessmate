@@ -316,7 +316,7 @@ pub async fn notify_wallet(state: &CarromState, user: Uuid) {
     let Some(conn) = state.live.hub.lock().await.conn_of(user) else {
         return;
     };
-    let Ok(wallet) = store::wallet(&state.db, user).await else {
+    let Ok(wallet) = state.wallet(user).await else {
         return;
     };
     let msg = ServerMsg::WalletUpdate {
@@ -337,9 +337,9 @@ pub fn spawn_caretaker(state: CarromState) {
         let mut tick: u64 = 0;
         loop {
             ticker.tick().await;
-            let turn_ms = state.config.current().await.turn_ms();
+            let timing = state.config.current().await.timing();
             run(&state, |hub| {
-                hub.set_turn_ms(turn_ms);
+                hub.set_timing(timing);
                 hub.tick(now_ms())
             })
             .await;
