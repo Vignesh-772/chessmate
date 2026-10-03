@@ -28,6 +28,7 @@ pub mod purchases;
 pub mod rooms;
 pub mod shop;
 pub mod store;
+pub mod support;
 pub mod ws;
 
 #[derive(Clone)]

@@ -43,6 +43,7 @@ pub fn router(state: CarromState) -> Router {
         )
         .route("/games/report", post(super::progress_api::report_game))
         .route("/career/result", post(super::progress_api::career_result))
+        .route("/support/reports", post(super::support::report))
         .route("/store/play/verify", post(super::purchases::play_verify))
         .route("/ads/ticket", post(super::ad_rewards::ticket))
         .route("/ads/ssv", get(super::ad_rewards::ssv))

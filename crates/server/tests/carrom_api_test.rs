@@ -454,3 +454,43 @@ async fn an_unsigned_ad_callback_is_refused_when_verification_is_on() {
     );
     api.stop().await;
 }
+
+#[tokio::test]
+async fn a_problem_report_is_stored_checked_and_rate_limited() {
+    let api = Api::start().await;
+    let token = api.guest().await;
+    let report = json!({"category": "bug", "message": "The striker stuck to the cushion", "app_version": "0.1.0", "log": "x".repeat(40_000)});
+    let (status, body) = api
+        .call(
+            "POST",
+            "/support/reports",
+            Some(&token),
+            Some(report.clone()),
+        )
+        .await;
+    assert_eq!(status, 201, "{body}");
+    assert!(body["id"].is_i64(), "the report gets an id: {body}");
+    let (status, _) = api
+        .call(
+            "POST",
+            "/support/reports",
+            Some(&token),
+            Some(json!({"category": "rant", "message": "x"})),
+        )
+        .await;
+    assert_eq!(status, 400, "an unknown category is refused");
+    for _ in 1..server::carrom::support::DAILY_LIMIT {
+        api.call(
+            "POST",
+            "/support/reports",
+            Some(&token),
+            Some(report.clone()),
+        )
+        .await;
+    }
+    let (status, body) = api
+        .call("POST", "/support/reports", Some(&token), Some(report))
+        .await;
+    assert_eq!(status, 429, "more than the day's limit is refused: {body}");
+    api.stop().await;
+}
