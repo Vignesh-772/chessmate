@@ -243,18 +243,9 @@ impl RemoteConfig {
         Ok(self.tokens.get().await?)
     }
 
-    /// Chess's document, mapped from the template.
-    ///
     /// # Errors
     /// If Google refuses the request or the response is not usable.
-    pub async fn fetch(&self) -> Result<AppConfig, RemoteConfigError> {
-        Ok(self.template().await?.into_config())
-    }
-
-    /// The template as it stands, for an app to map onto its own document.
-    /// Chess's mapping is [`RemoteConfig::fetch`]; carrom's is
-    /// `carrom::remote_config`. One fetch, so the namespace and the auth below
-    /// are decided once for every app.
+    /// The template as it stands.
     ///
     /// There is no conditional GET here, and not for want of trying: the Remote
     /// Config REST API returns no `ETag` header on a read at all. Its ETag is a
@@ -266,10 +257,7 @@ impl RemoteConfig {
     /// because the template is small, about 7 KB, and not because the request
     /// is conditional. Worth being exact about: "it is only a 304" would
     /// justify polling far harder than this actually supports.
-    ///
-    /// # Errors
-    /// If Google refuses the request or the response is not usable.
-    pub async fn template(&self) -> Result<Template, RemoteConfigError> {
+    pub async fn fetch(&self) -> Result<AppConfig, RemoteConfigError> {
         let token = self.access_token().await?;
         // The SERVER template, not the client one.
         //
@@ -299,17 +287,20 @@ impl RemoteConfig {
         }
         let template: Template = response.json().await?;
         tracing::debug!(
-            project = %self.project_id(),
-            version = template.version_number().unwrap_or("unknown"),
+            version = template
+                .version
+                .as_ref()
+                .and_then(|v| v.version_number.as_deref())
+                .unwrap_or("unknown"),
             "remote config template loaded"
         );
-        Ok(template)
+        Ok(template.into_config())
     }
 }
 
 /// The subset of a Remote Config template we read.
 #[derive(Debug, Deserialize, Default)]
-pub struct Template {
+struct Template {
     #[serde(default)]
     parameters: std::collections::BTreeMap<String, Parameter>,
     #[serde(default)]
@@ -338,37 +329,13 @@ struct ParameterValue {
 }
 
 impl Template {
-    /// A parameter's default value, as the string Remote Config stores every
-    /// value as. `None` when the parameter is absent or has no value of its
-    /// own (the console's "use in-app default").
-    #[must_use]
-    pub fn raw(&self, key: &str) -> Option<&str> {
+    fn raw(&self, key: &str) -> Option<&str> {
         self.parameters
             .get(key)?
             .default_value
             .as_ref()?
             .value
             .as_deref()
-    }
-
-    /// Every parameter by name, in name order, with its value if it has one.
-    pub fn parameters(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
-        self.parameters.iter().map(|(name, parameter)| {
-            (
-                name.as_str(),
-                parameter
-                    .default_value
-                    .as_ref()
-                    .and_then(|v| v.value.as_deref()),
-            )
-        })
-    }
-
-    /// The console's publish number, which says in the log which publish is
-    /// live.
-    #[must_use]
-    pub fn version_number(&self) -> Option<&str> {
-        self.version.as_ref()?.version_number.as_deref()
     }
 
     /// Every Remote Config value is a string, including the ones the console
@@ -489,31 +456,14 @@ pub fn from_env(db: PgPool) -> Arc<ConfigService> {
 /// out of the process environment, where anything that dumps `environ` would
 /// pick it up.
 fn service_account_from_env() -> Option<String> {
-    service_account_from("FIREBASE_SERVICE_ACCOUNT_FILE", "FIREBASE_SERVICE_ACCOUNT")
-}
-
-/// A service account from the file `file_var` names, or else inline from
-/// `inline_var`. Each app has its own pair, because each app's Remote Config
-/// lives in its own Firebase project.
-///
-/// A file that is missing, unreadable or empty is logged and passed over, and
-/// with no inline account either the caller serves configuration from the
-/// database. A deployment that mounts the file before it exists must lose the
-/// remote source, not the boot.
-#[must_use]
-pub fn service_account_from(file_var: &str, inline_var: &str) -> Option<String> {
-    if let Ok(path) = std::env::var(file_var)
+    if let Ok(path) = std::env::var("FIREBASE_SERVICE_ACCOUNT_FILE")
         && !path.is_empty()
     {
-        match std::fs::read_to_string(&path) {
-            Ok(json) if !json.trim().is_empty() => return Some(json),
-            Ok(_) => tracing::error!(path, variable = file_var, "service account file is empty"),
-            Err(error) => {
-                tracing::error!(%error, path, variable = file_var, "cannot read service account");
-            }
-        }
+        return std::fs::read_to_string(&path)
+            .map_err(|error| tracing::error!(%error, path, "cannot read service account"))
+            .ok();
     }
-    std::env::var(inline_var)
+    std::env::var("FIREBASE_SERVICE_ACCOUNT")
         .ok()
         .filter(|json| !json.trim().is_empty())
 }

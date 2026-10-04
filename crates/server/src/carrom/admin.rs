@@ -1,6 +1,7 @@
 //! The admin API (owner's item 10): `/carrom/v1/admin/*`, behind
 //! `ADMIN_TOKEN` (header `x-admin-token`). Every change is written to
-//! `admin_actions`.
+//! `admin_actions`, config edits included: the rules the server plays by
+//! are edited here, not in Firebase Remote Config, which is the app's.
 //!
 //! The dashboard page is not served from here. It is a static page on
 //! Firebase Hosting (`admin/` in the carrom-guys repository, contract of
@@ -21,6 +22,7 @@ use uuid::Uuid;
 
 use super::CarromState;
 use super::api::require_admin;
+use super::config::CarromConfig;
 use super::live::{notify_wallet, run};
 use super::store::{self, EconomyError, Posted};
 use crate::api::{ApiError, ApiJson};
@@ -70,13 +72,14 @@ pub fn routes(origins: &[String]) -> Router<CarromState> {
         .collect();
     let cors = CorsLayer::new()
         .allow_origin(allowed)
-        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::OPTIONS])
         .allow_headers([
             HeaderName::from_static("x-admin-token"),
             header::CONTENT_TYPE,
         ]);
     Router::new()
         .route("/admin/overview", get(overview))
+        .route("/admin/config", get(config).put(save_config))
         .route("/admin/users", get(users))
         .route("/admin/users/{id}", get(user))
         .route("/admin/users/{id}/grant", post(grant))
@@ -438,6 +441,65 @@ pub async fn close_report(
     }
     audit(&state, "close_report", &id.to_string(), json!({})).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The document `GET /app-config` serves, read from the database rather
+/// than the cache, for the dashboard's editor.
+pub async fn config(
+    State(state): State<CarromState>,
+    headers: HeaderMap,
+) -> Result<Json<CarromConfig>, ApiError> {
+    require_admin(&state, &headers)?;
+    Ok(Json(crate::store::load_document(&state.db).await?))
+}
+
+/// Replaces the whole document and records which sections changed.
+///
+/// The body must carry the `config_version` it was edited from. Two people
+/// editing at once would otherwise each save over the other's change without
+/// either of them knowing; the second save is refused instead, and reloading
+/// shows what the first one did.
+pub async fn save_config(
+    State(state): State<CarromState>,
+    headers: HeaderMap,
+    ApiJson(document): ApiJson<CarromConfig>,
+) -> Result<Json<CarromConfig>, ApiError> {
+    require_admin(&state, &headers)?;
+    let before: CarromConfig = crate::store::load_document(&state.db).await?;
+    if document.config_version != before.config_version {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "stale_config",
+            format!(
+                "edited from version {} but version {} is live; reload and edit again",
+                document.config_version, before.config_version
+            ),
+        ));
+    }
+    let saved = state.config.save(&document).await?;
+    audit(
+        &state,
+        "config",
+        &saved.config_version.to_string(),
+        json!({ "changed": changed_sections(&before, &saved) }),
+    )
+    .await?;
+    Ok(Json(saved))
+}
+
+/// The top-level keys whose value differs, `config_version` aside, in the
+/// document's own order.
+fn changed_sections(before: &CarromConfig, after: &CarromConfig) -> Vec<String> {
+    let (Ok(Value::Object(before)), Ok(Value::Object(after))) =
+        (serde_json::to_value(before), serde_json::to_value(after))
+    else {
+        return Vec::new();
+    };
+    after
+        .iter()
+        .filter(|(key, value)| *key != "config_version" && before.get(*key) != Some(*value))
+        .map(|(key, _)| key.clone())
+        .collect()
 }
 
 pub async fn actions(

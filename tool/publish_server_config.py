@@ -2,11 +2,6 @@
 """Publishes the config template to Remote Config's SERVER namespace.
 
     tool/publish_server_config.py infra/remoteconfig/remoteconfig.template.json
-    tool/publish_server_config.py --project carrom-guys infra/carrom/remoteconfig.template.json
-
-`--project` names the Firebase project; it defaults to ChessMate's. Each app on
-the platform server has its own project and its own template (ADR 0011), so
-Carrom Guys publishes to `carrom-guys`.
 
 `firebase deploy --only remoteconfig` exists and does not do this. It writes
 the **client** template — the one app SDKs fetch — and there is no flag to aim
@@ -23,21 +18,17 @@ person running it needs Remote Config admin on the project. The server's own
 service account deliberately cannot do this — it is a reader.
 """
 
-import argparse
 import json
 import subprocess
 import sys
 import urllib.error
 import urllib.request
 
-DEFAULT_PROJECT = "chessmate-35e7d"
-
-
-def url(project: str) -> str:
-    return (
-        "https://firebaseremoteconfig.googleapis.com/v1/projects/"
-        f"{project}/namespaces/firebase-server/remoteConfig"
-    )
+PROJECT = "chessmate-35e7d"
+URL = (
+    "https://firebaseremoteconfig.googleapis.com/v1/projects/"
+    f"{PROJECT}/namespaces/firebase-server/remoteConfig"
+)
 
 
 def token() -> str:
@@ -51,22 +42,11 @@ def token() -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("template", help="the template JSON to publish")
-    parser.add_argument(
-        "--project",
-        default=DEFAULT_PROJECT,
-        help=f"Firebase project id (default {DEFAULT_PROJECT}; Carrom Guys is carrom-guys)",
-    )
-    args = parser.parse_args()
-    project = args.project
-
-    with open(args.template) as f:
-        template = json.load(f)
+    template = json.load(open(sys.argv[1]))
     access = token()
 
     request = urllib.request.Request(
-        url(project),
+        URL,
         data=json.dumps(template).encode(),
         method="PUT",
         headers={
@@ -75,7 +55,7 @@ def main() -> int:
             # bills against one. Without this header the call is refused 403
             # with a message about Application Default Credentials that reads
             # like an auth failure and is not one.
-            "x-goog-user-project": project,
+            "x-goog-user-project": PROJECT,
             "Content-Type": "application/json; UTF-8",
             # `*` accepts whatever is there. The ETag is Remote Config's
             # optimistic-concurrency check for writes — it is the one place the
@@ -93,7 +73,7 @@ def main() -> int:
 
     version = body.get("version", {})
     print(f"published {len(body.get('parameters', {}))} parameters "
-          f"to {project}'s server namespace, version {version.get('versionNumber')}")
+          f"to the server namespace, version {version.get('versionNumber')}")
     return 0
 
 

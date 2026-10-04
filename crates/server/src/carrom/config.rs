@@ -15,7 +15,6 @@ use tokio::sync::RwLock;
 
 use super::hub::Timing;
 use crate::config::{BuildFloor, Platform, UpdateMode};
-use crate::config_source::{RemoteConfig, Source};
 
 /// Every carrom feature that can be switched off. The Unity client has the
 /// same list.
@@ -358,69 +357,37 @@ struct Cached {
 }
 
 /// How long a failed read waits before the next attempt. Without it every
-/// request (and the caretaker, every second) re-asked an unreachable source,
-/// and against Remote Config that was a stampede Google answers with 429 —
-/// which kept the config from ever loading.
+/// request (and the caretaker, every second) re-asks an unreachable database,
+/// piling connection attempts onto whatever made it unreachable.
 const RETRY_AFTER: Duration = Duration::from_secs(15);
 
-/// Why `PUT /app-config` did not save.
-#[derive(Debug, thiserror::Error)]
-pub enum SaveError {
-    /// This server reads Firebase Remote Config, so a database write would be
-    /// accepted and then never served, which looks exactly like a bug.
-    #[error("this server's config comes from Firebase Remote Config; publish the change there")]
-    Remote,
-    #[error(transparent)]
-    Store(#[from] crate::store::StoreError),
-}
-
-/// The carrom document, cached in front of its source: the carrom database's
-/// `app_config`, or the server template of the carrom-guys Firebase project
-/// (`CARROM_CONFIG_SOURCE=firebase`, see `remote_config`). Chess's
-/// `config_source` is the same pattern for chess's own project.
+/// The carrom document, cached in front of the carrom database's `app_config`.
+///
+/// Database only, by the owner's call (4 October 2026): Firebase Remote Config
+/// is for the app's own settings, and the rules the server plays by live here,
+/// edited from the admin dashboard (`PUT /admin/config`).
 pub struct CarromConfigService {
     db: PgPool,
-    remote: Option<RemoteConfig>,
     cache: RwLock<Option<Cached>>,
-    /// One read of the source at a time; callers that arrive meanwhile wait
+    /// One read of the database at a time; callers that arrive meanwhile wait
     /// and take its result.
     refreshing: tokio::sync::Mutex<()>,
     ttl: Duration,
 }
 
 impl CarromConfigService {
-    /// Reads the carrom database.
     #[must_use]
     pub fn new(db: PgPool, ttl: Duration) -> Self {
         Self {
             db,
-            remote: None,
             cache: RwLock::new(None),
             refreshing: tokio::sync::Mutex::new(()),
             ttl,
         }
     }
 
-    /// Reads Firebase Remote Config's server template.
-    #[must_use]
-    pub fn firebase(db: PgPool, remote: RemoteConfig, ttl: Duration) -> Self {
-        Self {
-            remote: Some(remote),
-            ..Self::new(db, ttl)
-        }
-    }
-
-    #[must_use]
-    pub fn source(&self) -> Source {
-        if self.remote.is_some() {
-            Source::Firebase
-        } else {
-            Source::Database
-        }
-    }
-
-    /// Never fails: an unreadable source serves the last good document, or the
-    /// defaults. A configuration outage must not switch the game off.
+    /// Never fails: an unreadable database serves the last good document, or
+    /// the defaults. A configuration outage must not switch the game off.
     pub async fn current(&self) -> CarromConfig {
         if let Some(document) = self.fresh().await {
             return document;
@@ -442,30 +409,16 @@ impl CarromConfigService {
             .map(|cached| cached.document.clone())
     }
 
-    /// Fetches regardless of the cache, and keeps what it gets. A failure
-    /// keeps the stale copy (or the defaults) for [`RETRY_AFTER`], so an
-    /// outage costs one attempt per interval, not one per request.
-    pub async fn refresh(&self) -> CarromConfig {
-        let _one_at_a_time = self.refreshing.lock().await;
-        self.fetch_and_keep().await
-    }
-
+    /// Reads regardless of the cache, and keeps what it gets. A failure keeps
+    /// the stale copy (or the defaults) for [`RETRY_AFTER`], so an outage costs
+    /// one attempt per interval, not one per request.
     async fn fetch_and_keep(&self) -> CarromConfig {
-        let fetched = match &self.remote {
-            None => crate::store::load_document::<CarromConfig>(&self.db)
-                .await
-                .map_err(|error| error.to_string()),
-            Some(remote) => remote
-                .template()
-                .await
-                .map(|template| super::remote_config::from_template(&template))
-                .map_err(|error| error.to_string()),
-        };
+        let fetched = crate::store::load_document::<CarromConfig>(&self.db).await;
         let mut cache = self.cache.write().await;
         let (document, keep_for) = match fetched {
             Ok(document) => (document, self.ttl),
             Err(error) => {
-                tracing::warn!(%error, source = ?self.source(), "carrom config unreadable; serving the last good copy");
+                tracing::warn!(%error, "carrom config unreadable; serving the last good copy");
                 let stale = cache
                     .as_ref()
                     .map_or_else(CarromConfig::default, |c| c.document.clone());
@@ -483,12 +436,11 @@ impl CarromConfigService {
     /// write is visible on this server at once.
     ///
     /// # Errors
-    /// [`SaveError::Remote`] while Remote Config is the source, or if the
-    /// database write fails.
-    pub async fn save(&self, document: &CarromConfig) -> Result<CarromConfig, SaveError> {
-        if self.remote.is_some() {
-            return Err(SaveError::Remote);
-        }
+    /// If the database write fails.
+    pub async fn save(
+        &self,
+        document: &CarromConfig,
+    ) -> Result<CarromConfig, crate::store::StoreError> {
         let mut next = document.clone();
         next.config_version = document.config_version + 1;
         crate::store::save_document(&self.db, next.config_version, &next).await?;
@@ -709,23 +661,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_read_is_kept_for_a_while_instead_of_retried_by_every_caller() {
-        // A key that cannot sign: the read fails locally, without reaching Google.
-        let account = serde_json::json!({
-            "project_id": "carrom-guys",
-            "client_email": "config-reader@carrom-guys.iam.gserviceaccount.com",
-            "private_key": "not a key"
-        });
-        let remote = RemoteConfig::new(&account.to_string()).unwrap();
+        // Nothing listens on port 1: every read fails at once, locally.
         let db = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://unused@localhost/unused")
+            .acquire_timeout(Duration::from_millis(200))
+            .connect_lazy("postgres://unused@127.0.0.1:1/unused")
             .unwrap();
-        let service = CarromConfigService::firebase(db, remote, Duration::from_secs(60));
+        let service = CarromConfigService::new(db, Duration::from_secs(60));
 
         assert_eq!(service.current().await, CarromConfig::default());
         assert!(
             service.fresh().await.is_some(),
             "after a failed read the defaults must be served for RETRY_AFTER; re-asking \
-             on every request is the stampede Remote Config answered with 429"
+             on every request piles connection attempts onto a database already in trouble"
         );
     }
 }
