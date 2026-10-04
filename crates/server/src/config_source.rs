@@ -287,7 +287,10 @@ impl RemoteConfig {
             .http
             .get(&url)
             .bearer_auth(token)
-            .header("Accept-Encoding", "gzip")
+            // No `Accept-Encoding: gzip`: reqwest is built without its gzip
+            // feature, so it would hand the compressed bytes to the JSON
+            // decoder and every read would fail with "error decoding response
+            // body". The template is a few KB; plain is fine.
             .send()
             .await?;
 
