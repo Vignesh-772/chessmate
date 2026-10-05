@@ -82,6 +82,11 @@ with `PUT /admin/config`, which refuses a save edited from an older
 audit log. Firebase Remote Config belongs to the app, for settings only the app
 uses; the server never reads it.
 
+**The start countdown** (owner, 6 October 2026): the app plays a 3-2-1 before
+a match's first turn, so the server adds `Timing::start_countdown_ms` (3 s) to
+that turn's clock. The app's `MatchController.CountdownSeconds` is the same
+length; change both together.
+
 **The room-card refill** (owner's rule, 3 October 2026): a player who spends
 their last card starts a clock, and 30 minutes later the wallet is topped up to
 10 in one step. A player holding one card or more gets nothing. Cards that were

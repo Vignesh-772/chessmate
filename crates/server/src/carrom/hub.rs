@@ -67,6 +67,10 @@ pub struct Timing {
     /// time a client spends animating a shot does not come out of the next
     /// player's clock. Capped so a pathological shot cannot stall a game.
     pub animation_cap_ms: u64,
+    /// The 3-2-1 the app plays before a match's first turn (owner, 6 October
+    /// 2026), added to that turn's clock so the countdown is not taken out of
+    /// it. The app's countdown is the same length (`MatchController`).
+    pub start_countdown_ms: u64,
 }
 
 impl Default for Timing {
@@ -78,6 +82,7 @@ impl Default for Timing {
             max_timeouts: 3,
             aims_per_second: 10,
             animation_cap_ms: 10_000,
+            start_countdown_ms: 3_000,
         }
     }
 }
@@ -821,7 +826,7 @@ impl CarromHub {
                     })
                     .collect(),
                 state: state.clone(),
-                deadline_ms: now + self.timing.turn_ms,
+                deadline_ms: now + self.timing.start_countdown_ms + self.timing.turn_ms,
                 started_at_ms: now,
                 played: HashMap::new(),
                 stats: vec![SeatStats::default(); players.len()],

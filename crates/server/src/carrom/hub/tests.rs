@@ -229,8 +229,8 @@ fn every_turn_message_carries_the_time_remaining() {
     }
     assert_eq!(
         has_turn(&out, 2),
-        Some((0, 0, 20_000)),
-        "the first turn is announced with the full 20 s, relative so client clock skew does not matter"
+        Some((0, 0, 23_000)),
+        "the first turn is announced with the full 20 s plus the 3 s start countdown, relative so client clock skew does not matter"
     );
     let resumed = send(&mut hub, 2, ClientMsg::StateRequest, 6_000);
     let remaining = to(&resumed, 2).into_iter().find_map(|m| match m {
@@ -239,8 +239,8 @@ fn every_turn_message_carries_the_time_remaining() {
     });
     assert_eq!(
         remaining,
-        Some(15_000),
-        "five seconds later, fifteen remain"
+        Some(18_000),
+        "five seconds later, eighteen remain"
     );
 }
 
@@ -353,7 +353,7 @@ fn a_shot_the_rules_refuse_is_rejected_with_the_rules_reason_and_the_clock_runs_
         has_turn(&out, 1).is_none(),
         "a refused shot does not restart the clock"
     );
-    let skipped = hub.tick(20_000);
+    let skipped = hub.tick(23_000);
     assert!(
         to(&skipped, 1)
             .iter()
@@ -400,8 +400,11 @@ fn the_next_turn_is_credited_the_shots_animation_time() {
 fn a_turn_that_runs_out_is_skipped_and_broadcast() {
     let mut hub = CarromHub::default();
     matched(&mut hub, Mode::Freestyle, 2, 0);
-    assert!(hub.tick(19_999).is_empty(), "not before the 20 s are up");
-    let out = hub.tick(20_000);
+    assert!(
+        hub.tick(22_999).is_empty(),
+        "not before the 3 s countdown and the 20 s are up"
+    );
+    let out = hub.tick(23_000);
     let mut expected = GameState::new(GameConfig::new(Mode::Freestyle, 2));
     expected.skip_turn();
     for n in 1..=2 {
@@ -426,15 +429,16 @@ fn a_turn_that_runs_out_is_skipped_and_broadcast() {
 fn three_consecutive_timeouts_forfeit() {
     let mut hub = CarromHub::default();
     matched(&mut hub, Mode::Freestyle, 2, 0);
-    // Nobody shoots. Seat 0 times out at 20, 60 and 100 s; seat 1 at 40 and 80.
-    for now in [20_000, 40_000, 60_000, 80_000] {
+    // Nobody shoots. Seat 0 times out at 23, 63 and 103 s (the first turn has the
+    // 3 s countdown on top); seat 1 at 43 and 83.
+    for now in [23_000, 43_000, 63_000, 83_000] {
         let out = hub.tick(now);
         assert!(
             game_over(&out, 1).is_none(),
             "at {now} ms nobody has three in a row yet"
         );
     }
-    let out = hub.tick(100_000);
+    let out = hub.tick(103_000);
     assert_eq!(
         game_over(&out, 2),
         Some((vec![1], EndReason::TimedOut)),
@@ -446,7 +450,7 @@ fn three_consecutive_timeouts_forfeit() {
 fn a_shot_resets_the_consecutive_timeout_count() {
     let mut hub = CarromHub::default();
     let match_id = Uuid::parse_str(&matched(&mut hub, Mode::Freestyle, 2, 0)).unwrap();
-    for now in [20_000, 40_000, 60_000, 80_000] {
+    for now in [23_000, 43_000, 63_000, 83_000] {
         hub.tick(now);
     }
     let timeouts = |hub: &CarromHub| -> Vec<u8> {
@@ -457,7 +461,7 @@ fn a_shot_resets_the_consecutive_timeout_count() {
             .collect()
     };
     assert_eq!(timeouts(&hub), vec![2, 2], "two timeouts each");
-    let played = send(&mut hub, 1, shoot(4), 80_001);
+    let played = send(&mut hub, 1, shoot(4), 83_001);
     assert!(
         to(&played, 1)
             .iter()
@@ -556,7 +560,7 @@ fn a_forfeited_seat_is_skipped_when_its_turn_comes() {
     matched(&mut hub, Mode::Freestyle, 4, 0);
     send(&mut hub, 2, ClientMsg::Resign, 10);
     // Seat 0 lets its turn run out; seat 1 is next in line but has resigned.
-    let out = hub.tick(20_000);
+    let out = hub.tick(23_000);
     assert!(
         to(&out, 3).iter().any(|m| matches!(
             m,
