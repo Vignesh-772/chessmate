@@ -34,6 +34,7 @@ pub mod shop;
 pub mod social;
 pub mod store;
 pub mod support;
+pub mod voice;
 pub mod ws;
 
 #[derive(Clone)]
@@ -56,6 +57,10 @@ pub struct CarromState {
     /// The hosted admin dashboard's origins, for `/admin/*` CORS and the
     /// `/admin` redirect. `main` reads `CARROM_ADMIN_ORIGINS`.
     pub admin_origins: Vec<String>,
+    /// LiveKit for friendly-room voice. None until `main` finds
+    /// `CARROM_LIVEKIT_*`; then `/rooms/{id}/voice` answers
+    /// `voice_not_configured`.
+    pub voice: Option<Arc<voice::Voice>>,
 }
 
 impl CarromState {
@@ -78,6 +83,7 @@ impl CarromState {
             ads: Arc::new(ads::SsvVerifier::new(ads::SsvMode::Verify)),
             play_games: None,
             admin_origins: admin::origins(None),
+            voice: None,
         }
     }
 

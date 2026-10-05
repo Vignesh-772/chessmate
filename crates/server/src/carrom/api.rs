@@ -57,6 +57,7 @@ pub fn router(state: CarromState) -> Router {
         .route("/rooms/join", post(super::rooms::join))
         .route("/rooms/{id}/host", post(super::rooms::set_host))
         .route("/rooms/{id}/invite", post(super::social::invite))
+        .route("/rooms/{id}/voice", post(super::voice::token))
         .route("/friends", get(super::social::list))
         .route("/friends/requests", post(super::social::request))
         .route("/friends/requests/{id}/accept", post(super::social::accept))

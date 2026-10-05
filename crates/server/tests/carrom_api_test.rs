@@ -16,6 +16,21 @@ use uuid::Uuid;
 
 const ADMIN_URL: &str = "postgres://chessmate:chessmate@localhost:5432/chessmate";
 
+const VOICE_SECRET: &str = "a-livekit-secret-long-enough-for-tests";
+
+/// The claims of a LiveKit token minted with [`VOICE_SECRET`].
+fn voice_claims(token: &str) -> serde_json::Value {
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+    validation.validate_aud = false;
+    jsonwebtoken::decode::<serde_json::Value>(
+        token,
+        &jsonwebtoken::DecodingKey::from_secret(VOICE_SECRET.as_bytes()),
+        &validation,
+    )
+    .expect("a token signed with the project's secret")
+    .claims
+}
+
 struct Api {
     app: axum::Router,
     pool: PgPool,
@@ -109,14 +124,31 @@ impl Api {
         )
     }
 
+    /// As `start`, with friendly-room voice on a fake LiveKit project.
+    async fn start_with_voice() -> Self {
+        let api = Self::start().await;
+        let mut state = CarromState::new(api.pool.clone(), b"carrom-api-test", Duration::ZERO);
+        state.voice = Some(std::sync::Arc::new(server::carrom::voice::Voice::new(
+            "wss://voice.example",
+            "carrom-key",
+            VOICE_SECRET,
+        )));
+        let app = axum::Router::new().nest("/carrom/v1", server::carrom::api::router(state));
+        Self { app, ..api }
+    }
+
     async fn guest(&self) -> String {
+        self.guest_aged("adult").await
+    }
+
+    async fn guest_aged(&self, age_bracket: &str) -> String {
         let device = format!("carrom-api-{}", Uuid::new_v4().simple());
         let (status, body) = self
             .call(
                 "POST",
                 "/auth/exchange",
                 None,
-                Some(json!({"provider": "device", "token": device, "age_bracket": "adult"})),
+                Some(json!({"provider": "device", "token": device, "age_bracket": age_bracket})),
             )
             .await;
         assert_eq!(status, 200, "{body}");
@@ -430,6 +462,133 @@ async fn equipping_needs_ownership_and_the_right_slot() {
         )
         .await;
     assert_eq!(status, 400, "a board does not go in the striker slot");
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn only_a_member_of_an_open_room_gets_its_voice_and_only_its_voice() {
+    let api = Api::start_with_voice().await;
+    let (host, friend, stranger) = (api.guest().await, api.guest().await, api.guest().await);
+    let (_, room) = api
+        .call(
+            "POST",
+            "/rooms",
+            Some(&host),
+            Some(json!({"seats": 2, "mode": "freestyle"})),
+        )
+        .await;
+    let room_id = room["room_id"].as_str().unwrap().to_owned();
+    let (status, _) = api
+        .call(
+            "POST",
+            "/rooms/join",
+            Some(&friend),
+            Some(json!({"code": room["code"]})),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let path = format!("/rooms/{room_id}/voice");
+
+    let (status, voice) = api.call("POST", &path, Some(&friend), None).await;
+    assert_eq!(status, 200, "{voice}");
+    assert_eq!(voice["url"], "wss://voice.example");
+    assert_eq!(voice["room"], format!("carrom-room-{room_id}"));
+    let claims = voice_claims(voice["token"].as_str().unwrap());
+    let (_, me) = api.call("GET", "/me", Some(&friend), None).await;
+    assert_eq!(
+        claims["sub"], me["user"]["public_id"],
+        "the identity is the public id the room's members already see: {claims}"
+    );
+    assert_eq!(
+        claims["video"]["room"], voice["room"],
+        "the token opens this room's voice and no other: {claims}"
+    );
+    assert_eq!(
+        (
+            &claims["video"]["canPublishSources"],
+            &claims["video"]["canPublishData"]
+        ),
+        (&json!(["microphone"]), &json!(false)),
+        "a microphone and nothing else: {claims}"
+    );
+
+    let (status, body) = api.call("POST", &path, Some(&stranger), None).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (404, Some("no_such_room")),
+        "someone outside the room must not be able to listen in: {body}"
+    );
+
+    api.call("DELETE", &format!("/rooms/{room_id}"), Some(&friend), None)
+        .await;
+    let (status, _) = api.call("POST", &path, Some(&friend), None).await;
+    assert_eq!(status, 404, "leaving the room ends the right to its voice");
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn voice_is_refused_to_under_13s_and_when_switched_off_or_not_set_up() {
+    let api = Api::start_with_voice().await;
+    let kid = api.guest_aged("under_13").await;
+    let (_, room) = api
+        .call(
+            "POST",
+            "/rooms",
+            Some(&kid),
+            Some(json!({"seats": 2, "mode": "freestyle"})),
+        )
+        .await;
+    let path = format!("/rooms/{}/voice", room["room_id"].as_str().unwrap());
+    let (status, body) = api.call("POST", &path, Some(&kid), None).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (403, Some("voice_not_permitted")),
+        "under-13 accounts get no voice, whatever the app asks: {body}"
+    );
+
+    let adult = api.guest().await;
+    let (_, room) = api
+        .call(
+            "POST",
+            "/rooms",
+            Some(&adult),
+            Some(json!({"seats": 2, "mode": "freestyle"})),
+        )
+        .await;
+    let path = format!("/rooms/{}/voice", room["room_id"].as_str().unwrap());
+    sqlx::query(
+        "insert into app_config (id, version, document) values (1, 2, $1)
+         on conflict (id) do update set document = excluded.document",
+    )
+    .bind(json!({"config_version": 2, "flags": {"voice": false}}))
+    .execute(&api.pool)
+    .await
+    .unwrap();
+    let (status, body) = api.call("POST", &path, Some(&adult), None).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (403, Some("feature_disabled")),
+        "the voice flag is a kill switch for every new token: {body}"
+    );
+    api.stop().await;
+
+    let api = Api::start().await;
+    let adult = api.guest().await;
+    let (_, room) = api
+        .call(
+            "POST",
+            "/rooms",
+            Some(&adult),
+            Some(json!({"seats": 2, "mode": "freestyle"})),
+        )
+        .await;
+    let path = format!("/rooms/{}/voice", room["room_id"].as_str().unwrap());
+    let (status, body) = api.call("POST", &path, Some(&adult), None).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (503, Some("voice_not_configured")),
+        "a server without LiveKit says so instead of minting a useless token: {body}"
+    );
     api.stop().await;
 }
 

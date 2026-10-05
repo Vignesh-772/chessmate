@@ -67,6 +67,11 @@ services:
       # means the provider is not configured.
       CARROM_PLAY_GAMES_CLIENT_ID: ${CARROM_PLAY_GAMES_CLIENT_ID:-}
       CARROM_PLAY_GAMES_CLIENT_SECRET: ${CARROM_PLAY_GAMES_CLIENT_SECRET:-}
+      # Friendly-room voice: ChessMate's LiveKit project today, under carrom's
+      # own names. Any of the three unset means no voice.
+      CARROM_LIVEKIT_URL: ${CARROM_LIVEKIT_URL:-}
+      CARROM_LIVEKIT_API_KEY: ${CARROM_LIVEKIT_API_KEY:-}
+      CARROM_LIVEKIT_API_SECRET: ${CARROM_LIVEKIT_API_SECRET:-}
       RUST_LOG: server=info,tower_http=warn
     expose: ["8080"]
     networks: [default, chessmate]

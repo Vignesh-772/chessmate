@@ -74,13 +74,35 @@ impl LiveKit {
     /// Mints a join token for one player in one game.
     ///
     /// # Errors
+    /// As [`LiveKit::room_token`].
+    pub fn token(
+        &self,
+        game_id: &str,
+        identity: &str,
+        display_name: &str,
+        age: AgeBracket,
+        voice_enabled: bool,
+    ) -> Result<String, VoiceError> {
+        self.room_token(
+            &room_name(game_id),
+            identity,
+            display_name,
+            age,
+            voice_enabled,
+        )
+    }
+
+    /// Mints a join token for one player in the LiveKit room `room`. Each app
+    /// names its own rooms, so two apps sharing one LiveKit project cannot meet.
+    ///
+    /// # Errors
     /// [`VoiceError::NotPermitted`] for an account that may not use voice at
     /// all, and [`VoiceError::Disabled`] when the kill switch is off. Both are
     /// checked here rather than in the client: an old build must not be able to
     /// decide for itself that a thirteen-year-old may talk to strangers.
-    pub fn token(
+    pub fn room_token(
         &self,
-        game_id: &str,
+        room: &str,
         identity: &str,
         display_name: &str,
         age: AgeBracket,
@@ -101,7 +123,7 @@ impl LiveKit {
             nbf: now.timestamp(),
             exp: (now + TOKEN_TTL).timestamp(),
             video: VideoGrant {
-                room: room_name(game_id),
+                room: room.to_owned(),
                 room_join: true,
                 can_publish: true,
                 can_subscribe: true,

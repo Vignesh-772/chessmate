@@ -261,6 +261,7 @@ async fn carrom_state(admin_token: Option<String>) -> server::carrom::CarromStat
     // Play Games codes are checked with Google per sign-in, so there are no
     // keys to fetch or refresh here, just the web client's id and secret.
     state.play_games = server::carrom::play_games::PlayGames::from_env().map(Arc::new);
+    state.voice = server::carrom::voice::Voice::from_env().map(Arc::new);
     state.store_verifier = store_verifier();
     state.ads = ssv_verifier();
 

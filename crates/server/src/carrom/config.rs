@@ -32,8 +32,10 @@ pub mod flag {
     /// Tables with a coin stake. Not built yet, which is why its default is an
     /// explicit `false`: absent would mean on.
     pub const STAKE_TABLES: &str = "stake_tables";
+    /// Voice chat in friendly rooms: the kill switch for every token.
+    pub const VOICE: &str = "voice";
 
-    pub const ALL: [&str; 6] = [ONLINE, ROOMS, SHOP, IAP, REWARDED_ADS, STAKE_TABLES];
+    pub const ALL: [&str; 7] = [ONLINE, ROOMS, SHOP, IAP, REWARDED_ADS, STAKE_TABLES, VOICE];
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

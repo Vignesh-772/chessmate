@@ -39,6 +39,7 @@ and `ws://localhost:8080/carrom/v1/ws`. From an Android emulator use
 | `CARROM_PLAY_GAMES_TOKEN_URL`, `CARROM_PLAY_GAMES_PLAYER_URL` | Google's | Only to point Play Games sign-in at a local stand-in. |
 | `ADMIN_TOKEN` | unset, which makes config read-only | Shared with chess. Enables `PUT /carrom/v1/app-config` and the admin API. |
 | `CARROM_ADMIN_ORIGINS` | `https://carrom-guys-admin.web.app,https://carrom-guys-admin.firebaseapp.com` | Comma-separated origins the hosted admin dashboard may call `/carrom/v1/admin/*` from. A `*` is refused. The first is where `GET /carrom/v1/admin` redirects. |
+| `CARROM_LIVEKIT_URL`, `CARROM_LIVEKIT_API_KEY`, `CARROM_LIVEKIT_API_SECRET` | unset, which disables voice | Friendly-room voice. Today they hold ChessMate's LiveKit project; carrom's rooms are named `carrom-room-{id}`, so the two apps never meet. |
 | `STORE_MODE` | `fake` | `fake` accepts only purchase tokens starting `test-`. `play` asks Google Play. |
 | `PLAY_PACKAGE_NAME`, `PLAY_SERVICE_ACCOUNT_JSON` | unset | Needed for `STORE_MODE=play`. An unusable value falls back to `fake`, never to "accept everything". |
 | `ADS_SSV_MODE` | verify | `insecure-dev` skips AdMob's signature check. Use it for local runs only. |
@@ -116,6 +117,7 @@ from `/auth/exchange`, whose `aud` is `carrom`. A chess token gets
 | `POST /games/report` | Idempotent on `local_id` (`400 bad_local_id`); `400 bad_kind` for anything but `computer` and `pass_and_play`. Takes an optional `fouled`, without which a win is not a clean win. Pass and play is recorded and pays nothing. |
 | `POST /career/result` | Idempotent on `local_id`. `404 no_such_event`, `409 locked {needs}` where `needs` is `"5 district titles"` or the id of the event to win first. An event already won answers 200 with no grants. |
 | `POST /rooms`, `POST /rooms/join`, `DELETE /rooms/{id}` | Creating a room needs 1 room card. The card is charged at the first `room_start`. |
+| `POST /rooms/{id}/voice` | A 10-minute LiveKit token `{url, token, room}` for a member of that open room: identity is the member's `public_id`, microphone only, no data channel. `404 no_such_room` for anyone not in it, `403 voice_not_permitted` for under-13 accounts, `403 feature_disabled` with the `voice` flag off, `503 voice_not_configured` without `CARROM_LIVEKIT_*`. |
 | `POST /store/play/verify` | Grants once per `(store, order_id)`, then consumes. A replay returns the first grant, and another account's order gets `409 order_owned_by_other`. |
 | `POST /ads/ticket` | Gives the `custom_data` for AdMob SSV. Answers `429 ad_cap_reached` at `ad_daily_cap`, which counts credits plus outstanding tickets. |
 | `GET /ads/ssv` | AdMob's callback. Credited once per transaction and once per ticket. A bad signature gets 403, anything verified gets 200. |
