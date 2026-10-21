@@ -224,6 +224,57 @@ impl Default for Rooms {
     }
 }
 
+/// Rewarded ads (the server half of the carrom repository's ADR 0005).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ads {
+    /// The owner's rewarded ad unit ids, as AdMob shows them
+    /// (`ca-app-pub-…/1234567890`) or as the number after the slash, which is
+    /// what a callback's `ad_unit` carries. A callback from any other unit
+    /// is not credited: AdMob signs every publisher's callbacks with the same
+    /// keys, so a valid signature alone does not say the ad was ours. Empty
+    /// credits any unit, with a warning in the log, so rewards keep working
+    /// until the owner lists them.
+    pub rewarded_ad_units: Vec<String>,
+}
+
+/// Whether a callback's ad unit is one of ours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdUnit {
+    Ours,
+    NotOurs,
+    /// No units are listed, so none can be told apart.
+    Unchecked,
+}
+
+impl Ads {
+    #[must_use]
+    pub fn check(&self, ad_unit: Option<&str>) -> AdUnit {
+        // `ca-app-pub-…/N` and `N` name the same unit.
+        let number = |unit: &str| {
+            unit.trim()
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
+        let ours: Vec<String> = self
+            .rewarded_ad_units
+            .iter()
+            .map(|u| number(u))
+            .filter(|u| !u.is_empty())
+            .collect();
+        if ours.is_empty() {
+            return AdUnit::Unchecked;
+        }
+        match ad_unit.map(number) {
+            Some(unit) if ours.contains(&unit) => AdUnit::Ours,
+            _ => AdUnit::NotOurs,
+        }
+    }
+}
+
 /// `#[serde(default)]` on the whole document: a field missing from a stored
 /// document falls back to its compiled-in default rather than failing the
 /// read, so one omission costs that field and not the config.
@@ -246,6 +297,7 @@ pub struct CarromConfig {
     #[serde(rename = "match")]
     pub match_rules: MatchRules,
     pub rooms: Rooms,
+    pub ads: Ads,
 }
 
 impl Default for CarromConfig {
@@ -282,6 +334,7 @@ impl Default for CarromConfig {
             matchmaking: Matchmaking::default(),
             match_rules: MatchRules::default(),
             rooms: Rooms::default(),
+            ads: Ads::default(),
         }
     }
 }
@@ -475,6 +528,55 @@ mod tests {
         assert_eq!(
             json["flags"]["iap"], false,
             "buying coins with money ships off until the store opens"
+        );
+        assert_eq!(
+            json["ads"]["rewarded_ad_units"],
+            serde_json::json!([]),
+            "no units until the owner lists them, which credits any unit"
+        );
+    }
+
+    #[test]
+    fn an_ad_unit_is_ours_only_when_listed_and_an_empty_list_checks_nothing() {
+        let ads = Ads {
+            rewarded_ad_units: vec![
+                "ca-app-pub-3940256099942544/5224354917".to_owned(),
+                " 1033173712 ".to_owned(),
+            ],
+        };
+        assert_eq!(
+            ads.check(Some("5224354917")),
+            AdUnit::Ours,
+            "a callback's ad_unit is the number after the slash of AdMob's id"
+        );
+        assert_eq!(ads.check(Some("1033173712")), AdUnit::Ours);
+        assert_eq!(
+            ads.check(Some("ca-app-pub-1/5224354917")),
+            AdUnit::Ours,
+            "either spelling names the same unit"
+        );
+        assert_eq!(
+            ads.check(Some("9999999999")),
+            AdUnit::NotOurs,
+            "another publisher's unit, signed by Google all the same"
+        );
+        assert_eq!(
+            ads.check(None),
+            AdUnit::NotOurs,
+            "a callback naming no unit"
+        );
+        assert_eq!(
+            Ads::default().check(Some("9999999999")),
+            AdUnit::Unchecked,
+            "an empty list must not stop rewards before the owner fills it in"
+        );
+        assert_eq!(
+            Ads {
+                rewarded_ad_units: vec![" ".to_owned()]
+            }
+            .check(Some("1")),
+            AdUnit::Unchecked,
+            "a blank entry lists nothing"
         );
     }
 

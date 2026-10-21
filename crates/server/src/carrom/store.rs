@@ -966,9 +966,12 @@ impl AdReward {
 
 /// Issues a ticket for one rewarded ad, if today's cap allows another.
 ///
-/// The cap counts rewards already credited today plus tickets still
-/// outstanding. Counting only credits would let a client bank a stack of
-/// tickets first and redeem all of them past the cap.
+/// The cap counts rewards already credited today plus every ticket still
+/// redeemable, whenever it was issued. Counting only credits would let a
+/// client bank a stack of tickets first and redeem all of them past the
+/// cap. A ticket counts until `expires_at`, which is also when it stops being
+/// redeemable ([`redeem_ad`]): one horizon, so no ticket is ever outside the
+/// cap and still worth something, not even one issued before midnight.
 pub async fn issue_ad_ticket(
     pool: &PgPool,
     user: Uuid,
@@ -990,7 +993,7 @@ pub async fn issue_ad_ticket(
         .await?;
     let (used,): (i64,) = sqlx::query_as(
         "select (select count(*) from ad_rewards where user_id = $1 and created_at >= $2) \
-              + (select count(*) from ad_tickets where user_id = $1 and created_at >= $2 \
+              + (select count(*) from ad_tickets where user_id = $1 \
                     and redeemed_at is null and expires_at > now())",
     )
     .bind(user)
@@ -1028,6 +1031,9 @@ pub enum Redeemed {
     /// This transaction, or this ticket, was credited before. Nothing moved.
     Duplicate,
     UnknownTicket,
+    /// The ticket's time ran out before its callback came. It no longer
+    /// counted against the cap, so it cannot pay either.
+    Expired,
 }
 
 /// Credits one verified AdMob callback, exactly once per transaction and once
@@ -1040,17 +1046,21 @@ pub async fn redeem_ad(
     economy: &Economy,
 ) -> Result<Redeemed, StoreError> {
     let mut tx = pool.begin().await?;
-    let found: Option<(Uuid, String, Option<DateTime<Utc>>)> = sqlx::query_as(
-        "select user_id, reward, redeemed_at from ad_tickets where ticket = $1 for update",
+    let found: Option<(Uuid, String, Option<DateTime<Utc>>, bool)> = sqlx::query_as(
+        "select user_id, reward, redeemed_at, expires_at <= now() from ad_tickets \
+         where ticket = $1 for update",
     )
     .bind(ticket)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((user, reward, redeemed_at)) = found else {
+    let Some((user, reward, redeemed_at, expired)) = found else {
         return Ok(Redeemed::UnknownTicket);
     };
     if redeemed_at.is_some() {
         return Ok(Redeemed::Duplicate);
+    }
+    if expired {
+        return Ok(Redeemed::Expired);
     }
     let recorded = sqlx::query(
         "insert into ad_rewards (transaction_id, ticket, user_id, reward, ad_unit) \

@@ -9,13 +9,14 @@ use serde_json::json;
 
 use super::CarromState;
 use super::api::{current_user, require_flag};
-use super::config::flag;
+use super::config::{AdUnit, flag};
 use super::live::notify_wallet;
 use super::store::{self, AdReward, Redeemed};
 use crate::api::{ApiError, ApiJson};
 
-/// How long a ticket waits for its ad. Long enough for a slow ad and a slow
-/// callback; short enough that unused tickets stop counting against the cap.
+/// How long a ticket waits for its ad: it counts against the daily cap and
+/// can be redeemed until then, and neither after. Long enough for a slow ad
+/// and a slow callback; short enough that unused tickets stop counting.
 const TICKET_TTL: Duration = Duration::hours(1);
 
 #[derive(Debug, Deserialize)]
@@ -71,13 +72,35 @@ pub async fn ssv(
         // The AdMob console's "verify URL" check sends no custom data.
         return Ok(Json(json!({ "credited": false, "reason": "no_ticket" })));
     };
-    let economy = state.config.current().await.economy;
+    let config = state.config.current().await;
+    let ad_unit = params.ad_unit.as_deref();
+    match config.ads.check(ad_unit) {
+        AdUnit::Ours => {}
+        AdUnit::Unchecked => tracing::warn!(
+            ?ad_unit,
+            %transaction_id,
+            "ads.rewarded_ad_units is empty, so a callback from any ad unit is credited; \
+             list the owner's rewarded units in the config"
+        ),
+        AdUnit::NotOurs => {
+            // Signed by Google, but for someone else's ad. The ticket stays
+            // unredeemed for a callback from our own unit.
+            tracing::warn!(
+                ?ad_unit,
+                %transaction_id,
+                "refused an AdMob callback from an ad unit that is not ours"
+            );
+            return Ok(Json(
+                json!({ "credited": false, "reason": "unknown_ad_unit" }),
+            ));
+        }
+    }
     let outcome = store::redeem_ad(
         &state.db,
         &transaction_id,
         &ticket,
-        params.ad_unit.as_deref(),
-        &economy,
+        ad_unit,
+        &config.economy,
     )
     .await?;
     Ok(Json(match outcome {
@@ -91,6 +114,10 @@ pub async fn ssv(
         Redeemed::UnknownTicket => {
             tracing::warn!(%transaction_id, "AdMob callback for a ticket we never issued");
             json!({ "credited": false, "reason": "unknown_ticket" })
+        }
+        Redeemed::Expired => {
+            tracing::warn!(%transaction_id, "AdMob callback for a ticket past its time");
+            json!({ "credited": false, "reason": "expired" })
         }
     }))
 }

@@ -67,6 +67,7 @@ it is used, as `turn_seconds` always was (`carrom/config.rs`).
 | `match.disconnect_grace_seconds` | 60 | 10–600 | A dropped player's time to come back before forfeiting. |
 | `match.timeouts_to_forfeit` | 3 | 1–10 | Turns in a row run out before a player forfeits. |
 | `rooms.idle_minutes` | 120 | 10–1,440 | How long a room stays open after it was made or one of its games last started or ended. A room with a game in play never expires. |
+| `ads.rewarded_ad_units` | `[]` | | The owner's rewarded ad unit ids, `ca-app-pub-…/N` or just `N`. An SSV callback from another unit is not credited. Empty credits any unit and logs a warning on every callback. |
 
 The other `economy` amounts and `flags` are as before. What is not here on
 purpose: the progression tables and the daily calendar are carrom-core's, the
@@ -124,7 +125,7 @@ from `/auth/exchange`, whose `aud` is `carrom`. A chess token gets
 | `POST /rooms`, `POST /rooms/join`, `DELETE /rooms/{id}` | Creating a room is free. Each match it starts costs the host one room card (below). |
 | `POST /rooms/{id}/voice` | A 10-minute LiveKit token `{url, token, room}` for a member of that open room: identity is the member's `public_id`, microphone only, no data channel. `404 no_such_room` for anyone not in it, `403 voice_not_permitted` for under-13 accounts, `403 feature_disabled` with the `voice` flag off, `503 voice_not_configured` without `CARROM_LIVEKIT_*`. |
 | `POST /store/play/verify` | Grants once per `(store, order_id)`, then consumes. A replay returns the first grant, and another account's order gets `409 order_owned_by_other`. |
-| `POST /ads/ticket` | Gives the `custom_data` for AdMob SSV. Answers `429 ad_cap_reached` at `ad_daily_cap`, which counts credits plus outstanding tickets. |
+| `POST /ads/ticket` | Gives the `custom_data` for AdMob SSV. Answers `429 ad_cap_reached` at `ad_daily_cap`, which counts today's credits plus every ticket still redeemable. |
 | `GET /ads/ssv` | AdMob's callback. Credited once per transaction and once per ticket. A bad signature gets 403, anything verified gets 200 (below). |
 | `GET`, `POST` and `PUT /admin/*` | The admin API, behind `x-admin-token`, including `GET`/`PUT /admin/config`. CORS answers only `CARROM_ADMIN_ORIGINS` (GET, POST, PUT, OPTIONS; headers `x-admin-token`, `content-type`). The dashboard page is static, on Firebase Hosting (`admin/` in the carrom-guys repository). |
 | `GET /admin` | `302` to the first admin origin, so old bookmarks of the embedded page still land on the dashboard. |
@@ -191,8 +192,21 @@ key id we do not hold (at most one fetch a minute, so forged key ids
 cannot make us hammer gstatic). A failed scheduled fetch is retried after
 a minute, not an hour.
 
+A verified callback is credited only from one of `ads.rewarded_ad_units`:
+Google signs every publisher's callbacks with the same keys, so anyone's
+rewarded unit could otherwise send a Carrom ticket. While the list is
+empty every unit is credited and each callback logs a warning, so
+nothing breaks before the owner fills it in.
+
+A ticket has one horizon, `expires_at` (an hour): until then it counts
+against `ad_daily_cap`, whatever day it was issued, and can be redeemed;
+after it, neither. A ticket that dropped out of the cap could otherwise be
+banked and redeemed past it.
+
 Refusals answer `403 bad_signature`; anything verified answers `200
-{credited, reason}`.
+{credited, reason}`, where `reason` is `no_ticket`, `unknown_ad_unit`,
+`duplicate`, `unknown_ticket` or `expired`. AdMob retries anything else,
+and none of these improve on a retry.
 
 ## The socket
 
