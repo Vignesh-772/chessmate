@@ -208,6 +208,20 @@ make something feel faster — render optimistically and reconcile instead.
   winners get nothing, not even win coins (`progress::is_void`, checked in
   `live::settle`). A socket test that wants a paid win must have the loser
   strike first (`strike_until` in `carrom_ws_test`).
+- **What a carrom match pays is its `MatchKind`, never `room_id`** (owner,
+  21 October 2026). Only quick match pays anything. A friendly room's match,
+  and a tournament's once they exist, is recorded and its `match_results`
+  rows are written empty, so a late `game_over` and a second settlement
+  find nothing to pay. The room's scoreboard lives in the hub and still
+  counts it. A tournament is played in a room too, which is why `room_id`
+  cannot be the test.
+- **A room card is charged under the id of the match it pays for**
+  (`room:{room}:match:{match}`). The hub mints that id and keeps it on the
+  lobby until a match starts with it. Never key a charge on a count kept in
+  the hub: the count restarts at 0 with the server, so the next game
+  replays a key that was already paid and starts free. Anything that can
+  refuse a start belongs in `why_not_start`, which runs before the charge,
+  and `playable` is the one rule for player counts.
 - **`carrom-core` is a path dependency on `../carrom-guys/core-rs`.** Its
   `wire.rs` is mirrored by the Unity client, so change it there, never by
   redefining its types here.
@@ -219,6 +233,18 @@ make something feel faster — render optimistically and reconcile instead.
   spends it before learning the account is new, so the `age_bracket_required`
   answer remembers the player for the retry (`PlayGames::await_age`). Any
   other retry needs a fresh code from the app.
+- **Google's token endpoint answers 400 for our mistakes too.** Only
+  `invalid_grant` is the player's code. `unauthorized_client`,
+  `invalid_request` and the like mean this server is misconfigured, so
+  `play_games.rs` classifies by the `error` field, not the status. Google's
+  body goes to the log and never into a client's `message`.
+- **AdMob signs the percent-decoded query, and signs every publisher's
+  callbacks with the same keys.** `SsvVerifier` follows Tink's
+  `RewardedAdsVerifier` (`java.net.URI#getQuery`). It reads `ad_unit`,
+  `custom_data` and `transaction_id` from the signed content, never from
+  the URL again. It credits only `ads.rewarded_ad_units`; an empty list
+  credits any unit and logs a warning. A ticket's `expires_at` ends both
+  its place in the daily cap and its redemption.
 
 ## Working in this repo
 
