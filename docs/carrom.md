@@ -125,7 +125,7 @@ from `/auth/exchange`, whose `aud` is `carrom`. A chess token gets
 | `POST /rooms/{id}/voice` | A 10-minute LiveKit token `{url, token, room}` for a member of that open room: identity is the member's `public_id`, microphone only, no data channel. `404 no_such_room` for anyone not in it, `403 voice_not_permitted` for under-13 accounts, `403 feature_disabled` with the `voice` flag off, `503 voice_not_configured` without `CARROM_LIVEKIT_*`. |
 | `POST /store/play/verify` | Grants once per `(store, order_id)`, then consumes. A replay returns the first grant, and another account's order gets `409 order_owned_by_other`. |
 | `POST /ads/ticket` | Gives the `custom_data` for AdMob SSV. Answers `429 ad_cap_reached` at `ad_daily_cap`, which counts credits plus outstanding tickets. |
-| `GET /ads/ssv` | AdMob's callback. Credited once per transaction and once per ticket. A bad signature gets 403, anything verified gets 200. |
+| `GET /ads/ssv` | AdMob's callback. Credited once per transaction and once per ticket. A bad signature gets 403, anything verified gets 200 (below). |
 | `GET`, `POST` and `PUT /admin/*` | The admin API, behind `x-admin-token`, including `GET`/`PUT /admin/config`. CORS answers only `CARROM_ADMIN_ORIGINS` (GET, POST, PUT, OPTIONS; headers `x-admin-token`, `content-type`). The dashboard page is static, on Firebase Hosting (`admin/` in the carrom-guys repository). |
 | `GET /admin` | `302` to the first admin origin, so old bookmarks of the embedded page still land on the dashboard. |
 | `GET /ws?token=…&platform=…&build=…` | The realtime socket. See below. |
@@ -173,6 +173,26 @@ lives.
   `error_description` (or a Games API error's `reason`, such as
   `accessNotConfigured`); never the code. `client_rejected` is logged as an
   error: every player is failing until the configuration is fixed.
+
+## AdMob callbacks
+
+`GET /ads/ssv` is verified as Google's reference verifier (Tink's
+`RewardedAdsVerifier`, which the AdMob SSV docs point to) verifies it:
+the query is percent-decoded (`%XX` only, `+` kept), the signed content is
+everything before `&signature=`, and `signature` then `key_id` must end
+it. The parameters acted on (`ad_unit`, `custom_data`, `transaction_id`)
+are read from that signed content, never from the URL again, and a
+callback naming one of them twice is refused: a value that decodes to
+`x&ad_unit=…` would otherwise smuggle in a second ad unit. The tests run
+Tink's own cases with its sample key pair.
+
+Keys come from gstatic hourly, and again at once when a callback names a
+key id we do not hold (at most one fetch a minute, so forged key ids
+cannot make us hammer gstatic). A failed scheduled fetch is retried after
+a minute, not an hour.
+
+Refusals answer `403 bad_signature`; anything verified answers `200
+{credited, reason}`.
 
 ## The socket
 
@@ -308,9 +328,9 @@ curl -s "localhost:8080/carrom/v1/ads/ssv?custom_data=$TICKET&transaction_id=loc
   Publisher API (`purchases.products.get`, then `:consume`) with the shared
   service-account flow, but it is untested without the app's service account
   and a real purchase. Play RTDN (refunds and voided purchases) is not handled.
-- **AdMob verification is tested against keys generated in the test.** The
-  real key file is only fetched at runtime. Check the first real callback in
-  the logs.
+- **AdMob verification is tested against Google's sample keys and keys made
+  in the test, not a real callback.** The live key file parses (checked 21
+  October 2026). Check the first real callback in the logs.
 - **No idle-timeout test.** The 45 s idle close is implemented, but a test
   would take 45 s.
 - **The hub is in memory.** A restart drops running matches and lobbies. Rooms
