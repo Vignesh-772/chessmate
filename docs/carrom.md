@@ -153,12 +153,26 @@ lives.
   the account is new. A sign-in that stops at `400 age_bracket_required`
   remembers the player for 10 minutes, so the retry that answers the age gate
   may send the same code. Every other retry needs a fresh code.
-- Errors are the ones each endpoint already uses for Google. Exchange: `401
-  bad_identity` for a code Google refuses, `400 unknown_provider` when the
-  client id or secret is unset. Link: `401 bad_identity_token`, `501
-  provider_not_configured`, and `409 identity_taken` when the player belongs
-  to another account. Both: `503 provider_unavailable` when Google cannot be
-  reached or refuses our client.
+- Errors are the ones each endpoint already uses for Google, read from
+  Google's `error` field, not its status (Google answers 400 both for the
+  player's code and for requests that are ours):
+
+  | Answer | Endpoint | When | The app |
+  |---|---|---|---|
+  | `401 bad_identity` | exchange | Google said `invalid_grant`: the code was used, expired or made up | asks Play Games for a fresh code |
+  | `401 bad_identity_token` | link | the same | the same |
+  | `400 unknown_provider` | exchange | no `CARROM_PLAY_GAMES_CLIENT_ID` / `_SECRET` here | stays a guest |
+  | `501 provider_not_configured` | link | the same | stays a guest |
+  | `409 identity_taken` | link | the player belongs to another account | offers to switch |
+  | `503 provider_unavailable` | both | Google refused this server (`invalid_client`, `unauthorized_client`, `invalid_request`, `redirect_uri_mismatch`, any 401/403, the Games API switched off), or could not be reached or failed (timeout, 5xx, 429, an answer we cannot read) | says try later |
+
+  The `message` is a fixed sentence and never carries Google's answer.
+  That goes to the log, one line per failure, with `step` (`token` or
+  `player`), `class` (`code_refused`, `client_rejected` or
+  `google_unavailable`), the status, and Google's `error` and
+  `error_description` (or a Games API error's `reason`, such as
+  `accessNotConfigured`); never the code. `client_rejected` is logged as an
+  error: every player is failing until the configuration is fixed.
 
 ## The socket
 
