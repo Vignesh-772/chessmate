@@ -2,7 +2,7 @@
 //! `docs/api.md` in the carrom repository.
 
 use axum::extract::{Query, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -16,6 +16,7 @@ use super::catalog;
 use super::config::{CarromConfig, Gate};
 use super::play_games::{self, PlayGamesError};
 use super::store::{self, EconomyError};
+use super::versions::{Rules, Unsupported};
 use crate::accounts::{Accounts, Credentials, SignedIn};
 use crate::api::{ApiError, ApiJson, token_rejection};
 use crate::auth::jwt::{ACCESS_TOKEN_TTL, AgeBracket};
@@ -167,6 +168,59 @@ async fn version_gate(State(state): State<CarromState>, request: Request, next: 
 
 // ---- helpers --------------------------------------------------------------
 
+/// The rules version the caller's app plays (api.md, "Rules versions"): the
+/// `rules` query parameter or the `x-client-rules` header, absent meaning 1.
+/// Read only where a version decides something: creating and joining rooms.
+///
+/// # Errors
+/// `400 bad_rules` for something that is not a number, and `409
+/// rules_mismatch` for a version this server does not play.
+pub(crate) fn caller_rules(headers: &HeaderMap, uri: &Uri) -> Result<Rules, ApiError> {
+    #[derive(Default, Deserialize)]
+    struct Asked {
+        rules: Option<String>,
+    }
+    let asked = Query::<Asked>::try_from_uri(uri)
+        .map(|q| q.0.rules)
+        .unwrap_or_default()
+        .or_else(|| {
+            headers
+                .get("x-client-rules")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        });
+    let number = match asked {
+        None => None,
+        Some(text) => Some(text.trim().parse::<u32>().map_err(|_| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "bad_rules",
+                "rules is the rules version the app plays, a whole number",
+            )
+        })?),
+    };
+    Rules::named(number).map_err(unsupported_rules)
+}
+
+/// api.md's `409 rules_mismatch`: the version the request needed and the one
+/// the server read. Its message must read right on its own, because builds
+/// from before versions show it as it comes.
+pub(crate) fn rules_mismatch(required: u32, yours: u32, message: &str) -> ApiError {
+    ApiError::new(StatusCode::CONFLICT, "rules_mismatch", message)
+        .with("required", required)
+        .with("yours", yours)
+}
+
+/// `409 rules_mismatch` for a version this server does not play.
+pub(crate) fn unsupported_rules(unsupported: Unsupported) -> ApiError {
+    let message = if unsupported.app_is_behind() {
+        "This version of Carrom Guys is no longer played online. Update the app to play."
+    } else {
+        "Online play is being updated. Try again in a little while."
+    };
+    rules_mismatch(unsupported.required, unsupported.yours, message)
+}
+
 /// The caller's user id, or why we will not serve them. Tokens for another
 /// app are `401 wrong_app` (ADR 0011).
 pub(crate) fn caller(state: &CarromState, headers: &HeaderMap) -> Result<Uuid, ApiError> {
@@ -215,10 +269,19 @@ fn accounts(state: &CarromState) -> Accounts<'_> {
 /// never takes chess out of the load balancer (ADR 0011).
 async fn health(State(state): State<CarromState>) -> Response {
     match sqlx::query("select 1").execute(&state.db).await {
-        Ok(_) => Json(json!({"status": "ok", "postgres": {"state": "up"}})).into_response(),
+        Ok(_) => Json(json!({
+            "status": "ok",
+            "postgres": {"state": "up"},
+            "rules": Rules::numbers(),
+        }))
+        .into_response(),
         Err(e) => (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"status": "degraded", "postgres": {"state": "down", "error": e.to_string()}})),
+            Json(json!({
+                "status": "degraded",
+                "postgres": {"state": "down", "error": e.to_string()},
+                "rules": Rules::numbers(),
+            })),
         )
             .into_response(),
     }
@@ -226,7 +289,22 @@ async fn health(State(state): State<CarromState>) -> Response {
 
 async fn app_config(State(state): State<CarromState>, headers: HeaderMap) -> Response {
     let document = state.config.current().await;
-    let etag = document.etag();
+    // The rules versions this binary plays (api.md, "Config"): added when
+    // served, never stored, and part of the ETag, so an app holding the
+    // document from a server that played other versions fetches it again.
+    let mut body = serde_json::to_value(&document).unwrap_or_else(|_| json!({}));
+    if let Some(fields) = body.as_object_mut() {
+        fields.insert("rules".to_owned(), json!(Rules::numbers()));
+    }
+    let etag = format!(
+        "\"{}-rules-{}\"",
+        document.etag().trim_matches('"'),
+        Rules::numbers()
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(".")
+    );
     if headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
@@ -234,7 +312,7 @@ async fn app_config(State(state): State<CarromState>, headers: HeaderMap) -> Res
     {
         return StatusCode::NOT_MODIFIED.into_response();
     }
-    ([(header::ETAG, etag)], Json(document)).into_response()
+    ([(header::ETAG, etag)], Json(body)).into_response()
 }
 
 /// Checks the `x-admin-token` header against `ADMIN_TOKEN`, in constant time

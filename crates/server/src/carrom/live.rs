@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::CarromState;
 use super::hub::{CarromHub, ChargeResult, ConnId, Effect, FinishedMatch, Out, RoomClosed, Timing};
 use super::progress::{self, Settled};
-use super::store;
+use super::{rooms, store};
 
 /// What a socket's writer is asked to do.
 #[derive(Debug)]
@@ -144,6 +144,10 @@ async fn apply(state: &CarromState, mut out: Vec<Out>, mut finished: Vec<Finishe
                     touch_room(state, room_id).await;
                     continue;
                 }
+                Effect::LeaveRoom { room_id, user } => {
+                    out.extend(leave_room(state, room_id, user).await);
+                    continue;
+                }
             };
             let result = match store::charge_room_card(&state.db, host, room_id, match_id).await {
                 Ok(store::Charge::Charged) => ChargeResult::Charged,
@@ -160,6 +164,31 @@ async fn apply(state: &CarromState, mut out: Vec<Out>, mut finished: Vec<Finishe
             let mut hub = state.live.hub.lock().await;
             out.extend(hub.room_charged(room_id, match_id, result, now_ms()));
             finished.extend(hub.take_finished());
+        }
+    }
+}
+
+/// Takes a member out of a room as `DELETE /rooms/{id}` does, and mirrors the
+/// room back into the hub. A failure is logged: the member stays in the
+/// database's room, and the hub's start check still refuses them.
+async fn leave_room(state: &CarromState, room_id: Uuid, user: Uuid) -> Vec<Out> {
+    match store::leave_room(&state.db, room_id, user).await {
+        Ok(store::Leave::Closed(room)) => {
+            let mut hub = state.live.hub.lock().await;
+            hub.close_room(room.id, RoomClosed::Emptied)
+        }
+        Ok(store::Leave::Left(room)) => {
+            let Some(snapshot) = rooms::snapshot(&room) else {
+                return Vec::new();
+            };
+            let profiles = rooms::profiles(state, &room.members).await;
+            let mut hub = state.live.hub.lock().await;
+            hub.sync_room(snapshot, profiles)
+        }
+        Ok(store::Leave::NotMember) => Vec::new(),
+        Err(error) => {
+            tracing::warn!(%error, %room_id, %user, "could not take a member on another rules version out of a room");
+            Vec::new()
         }
     }
 }

@@ -37,9 +37,10 @@ allow = [
 
 # Our own unpublished crates are not checked against the list above.
 #
-# This exists for exactly one crate: `carrom-core`, Carrom Guys' rules and wire
-# types, which the server links by path from its sibling repository (ADR 0011).
-# It is ours, `publish = false`, and licensed `LicenseRef-Proprietary` — an id
+# This exists for Carrom Guys' cores: `carrom-core`, its rules and wire types,
+# and `carrom-core-v1`, rules version 1 frozen beside it, which the server
+# links by path from its sibling repository (ADR 0011; carrom-guys ADR 0006).
+# They are ours, `publish = false`, and licensed `LicenseRef-Proprietary` — an id
 # that means nothing to an allow-list, and adding it to `allow` would wave
 # through any third-party crate that happened to declare the same string.
 # `ignore` only applies to crates that cannot have come from a registry, so a

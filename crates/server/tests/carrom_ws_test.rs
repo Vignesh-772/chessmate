@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use carrom_core::params::PARAMS;
+use carrom_core::params::{PARAMS, RULES_VERSION};
 use carrom_core::rules::{GameState, ShotOutcome};
 use carrom_core::wire::{ClientMsg, EndReason, ServerMsg, close_code};
 use carrom_core::{Mode, ShotInput, apply_shot, state_hash};
@@ -58,17 +58,34 @@ impl Server {
         *self.state.live.hub.lock().await = server::carrom::hub::CarromHub::default();
     }
 
+    /// A POST from an app on the newest rules, as every test plays unless it
+    /// says otherwise.
     async fn post(
         &self,
         path: &str,
         token: Option<&str>,
         body: serde_json::Value,
     ) -> (u16, serde_json::Value) {
+        self.post_on(path, token, body, Some(RULES_VERSION)).await
+    }
+
+    /// A POST from an app on rules version `rules` (`None`: a build from
+    /// before versions, which sends none).
+    async fn post_on(
+        &self,
+        path: &str,
+        token: Option<&str>,
+        body: serde_json::Value,
+        rules: Option<u32>,
+    ) -> (u16, serde_json::Value) {
         let mut request = reqwest::Client::new()
             .post(format!("http://{}/carrom/v1{path}", self.base))
             .json(&body);
         if let Some(token) = token {
             request = request.bearer_auth(token);
+        }
+        if let Some(rules) = rules {
+            request = request.header("x-client-rules", rules.to_string());
         }
         let response = request.send().await.expect("request");
         let status = response.status().as_u16();
@@ -110,9 +127,17 @@ impl Server {
         body["access_token"].as_str().unwrap().to_owned()
     }
 
+    /// A socket from an app on the newest rules.
     async fn socket(&self, token: &str) -> Socket {
+        self.socket_on(token, Some(RULES_VERSION)).await
+    }
+
+    /// A socket from an app on rules version `rules` (`None`: a build from
+    /// before versions, which names none).
+    async fn socket_on(&self, token: &str, rules: Option<u32>) -> Socket {
+        let rules = rules.map(|r| format!("&rules={r}")).unwrap_or_default();
         let (ws, _) = tokio_tungstenite::connect_async(format!(
-            "ws://{}/carrom/v1/ws?token={token}",
+            "ws://{}/carrom/v1/ws?token={token}{rules}",
             self.base
         ))
         .await
@@ -163,10 +188,15 @@ impl Socket {
     }
 
     async fn close_code(&mut self) -> Option<u16> {
+        self.close_frame().await.map(|(code, _)| code)
+    }
+
+    /// The close frame's code and reason.
+    async fn close_frame(&mut self) -> Option<(u16, String)> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while let Ok(Some(frame)) = tokio::time::timeout_at(deadline, self.0.next()).await {
             if let Ok(Message::Close(frame)) = frame {
-                return frame.map(|f| u16::from(f.code));
+                return frame.map(|f| (u16::from(f.code), f.reason.to_string()));
             }
         }
         None
@@ -430,7 +460,11 @@ async fn a_room_charges_one_card_at_its_first_start_and_deals_both_players() {
     };
     assert_eq!(host_seat, 0);
 
-    sh.send(&ClientMsg::RoomStart { room_id }).await;
+    sh.send(&ClientMsg::RoomStart {
+        room_id,
+        mode: None,
+    })
+    .await;
     let found = sg
         .until("match_found", |m| matches!(m, ServerMsg::MatchFound { .. }))
         .await;
@@ -481,7 +515,11 @@ async fn a_room_game_after_a_server_restart_is_charged_its_own_card() {
         let room_id = room_id.clone();
         async move {
             sh.until("full room_update", full).await;
-            sh.send(&ClientMsg::RoomStart { room_id }).await;
+            sh.send(&ClientMsg::RoomStart {
+                room_id,
+                mode: None,
+            })
+            .await;
             sg.until("match_found", |m| matches!(m, ServerMsg::MatchFound { .. }))
                 .await;
             sg.send(&ClientMsg::Resign).await;
@@ -562,6 +600,7 @@ async fn a_room_in_play_outlives_its_expiry_and_its_last_game_restarts_the_clock
     .await;
     sh.send(&ClientMsg::RoomStart {
         room_id: room_id.to_string(),
+        mode: None,
     })
     .await;
     sg.until("match_found", |m| matches!(m, ServerMsg::MatchFound { .. }))
@@ -907,6 +946,7 @@ async fn a_friendly_room_game_is_unrated_and_pays_and_counts_nothing() {
     .await;
     sh.send(&ClientMsg::RoomStart {
         room_id: room["room_id"].as_str().unwrap().to_owned(),
+        mode: None,
     })
     .await;
     let ServerMsg::MatchFound { state, .. } = sg
@@ -1008,5 +1048,191 @@ async fn a_player_away_when_the_game_ends_gets_their_rating_and_grants_on_return
         grants.iter().any(|g| g.source == "match"),
         "and the grants it settled: {grants:?}"
     );
+    server.stop().await;
+}
+
+// ---- rules versions -----------------------------------------------------
+
+/// Two guests on `rules` (as their socket names it) queued into a two-player
+/// Freestyle quick match: the first-seated player's socket, the other's, and
+/// what `match_found` said.
+async fn quick_match_on(server: &Server, rules: Option<u32>) -> (Socket, Socket, ServerMsg) {
+    let (a, b) = (server.guest("Ada").await, server.guest("Bo").await);
+    let (mut sa, mut sb) = (
+        server.socket_on(&a, rules).await,
+        server.socket_on(&b, rules).await,
+    );
+    let queue = ClientMsg::QueueJoin {
+        mode: Mode::Freestyle,
+        players: 2,
+    };
+    sa.send(&queue).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    sb.send(&queue).await;
+    let found = sa
+        .until("match_found", |m| {
+            matches!(m, ServerMsg::MatchFound { you: 0, .. })
+        })
+        .await;
+    sb.until("match_found", |m| {
+        matches!(m, ServerMsg::MatchFound { you: 1, .. })
+    })
+    .await;
+    (sa, sb, found)
+}
+
+/// The hash of the opening after the break, by carrom-core-v1 itself.
+fn v1_break_hash() -> String {
+    let mut game = carrom_core_v1::GameState::new(carrom_core_v1::GameConfig::new(
+        carrom_core_v1::Mode::Freestyle,
+        2,
+    ));
+    let shot = carrom_core_v1::ShotInput {
+        place: BREAK.place,
+        dir_x: BREAK.dir_x,
+        dir_y: BREAK.dir_y,
+        power: BREAK.power,
+    };
+    carrom_core_v1::apply_shot(&mut game, &shot, |_, _| {}).unwrap();
+    carrom_core_v1::state_hash(&game)
+}
+
+/// The hash of the opening after the break, by carrom-core.
+fn newest_break_hash() -> String {
+    let mut game = GameState::new(carrom_core::GameConfig::new(Mode::Freestyle, 2));
+    apply_shot(&mut game, &BREAK, |_, _| {}).unwrap();
+    state_hash(&game)
+}
+
+#[tokio::test]
+async fn a_socket_that_names_no_version_plays_rules_one_beside_the_newest() {
+    let server = Server::start().await;
+    for (named, core, hash) in [
+        (None, carrom_core_v1::params::RULES_VERSION, v1_break_hash()),
+        (Some(RULES_VERSION), RULES_VERSION, newest_break_hash()),
+    ] {
+        let (mut sa, mut sb, found) = quick_match_on(&server, named).await;
+        let ServerMsg::MatchFound { rules, kind, .. } = found else {
+            unreachable!()
+        };
+        assert_eq!(
+            rules,
+            Some(core),
+            "a socket naming {named:?} is dealt a match on the core whose RULES_VERSION is {core}"
+        );
+        assert_eq!(kind, Some(carrom_core::wire::MatchKind::Quick));
+        sa.send(&ClientMsg::Shoot {
+            turn: 0,
+            shot: BREAK,
+        })
+        .await;
+        let ServerMsg::ShotResult { hash: sent, .. } = sb
+            .until("shot_result", |m| matches!(m, ServerMsg::ShotResult { .. }))
+            .await
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            sent, hash,
+            "the break is played by that version's own core, so a phone on it agrees"
+        );
+        sa.send(&ClientMsg::Resign).await;
+        sb.until("game_over", |m| matches!(m, ServerMsg::GameOver { .. }))
+            .await;
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_version_the_server_does_not_play_is_closed_with_4006_and_both_numbers() {
+    let server = Server::start().await;
+    let token = server.guest("From the future").await;
+    let mut socket = server.socket_on(&token, Some(RULES_VERSION + 1)).await;
+    let (code, reason) = socket.close_frame().await.expect("a close frame");
+    assert_eq!(
+        code,
+        close_code::RULES_UNSUPPORTED,
+        "not 4001: this app is current, the server is behind"
+    );
+    let reason: serde_json::Value = serde_json::from_str(&reason).expect("the reason is JSON");
+    assert_eq!(
+        reason,
+        serde_json::json!({"required": RULES_VERSION, "yours": RULES_VERSION + 1}),
+        "the app reads who must update from the numbers"
+    );
+
+    let (ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{}/carrom/v1/ws?token={token}&platform=android&build=0&rules={}",
+        server.base,
+        RULES_VERSION + 1
+    ))
+    .await
+    .expect("upgraded, then closed");
+    assert_eq!(
+        Socket(ws).close_code().await,
+        Some(close_code::UPDATE_REQUIRED),
+        "a build below the floor is told to update first, whatever its version"
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_three_seat_freestyle_room_deals_three_over_the_socket() {
+    let server = Server::start().await;
+    let host = server.guest("Host").await;
+    server
+        .post("/daily/claim", Some(&host), serde_json::json!({}))
+        .await;
+    let (two, three) = (server.guest("Two").await, server.guest("Three").await);
+    let mut sh = server.socket(&host).await;
+    let (status, room) = server
+        .post(
+            "/rooms",
+            Some(&host),
+            serde_json::json!({"seats": 3, "mode": "freestyle"}),
+        )
+        .await;
+    assert_eq!(status, 200, "a three-seat Freestyle room: {room}");
+    let mut guests = Vec::new();
+    for token in [&two, &three] {
+        guests.push(server.socket(token).await);
+        let (status, joined) = server
+            .post(
+                "/rooms/join",
+                Some(token),
+                serde_json::json!({"code": room["code"]}),
+            )
+            .await;
+        assert_eq!(status, 200, "{joined}");
+    }
+    sh.until("a full room_update", |m| {
+        matches!(m, ServerMsg::RoomUpdate { seats, .. } if seats.len() == 3 && seats.iter().all(|s| s.player.is_some()))
+    })
+    .await;
+    sh.send(&ClientMsg::RoomStart {
+        room_id: room["room_id"].as_str().unwrap().to_owned(),
+        mode: None,
+    })
+    .await;
+    let ServerMsg::MatchFound {
+        you,
+        players,
+        state,
+        rules,
+        kind,
+        ..
+    } = guests[1]
+        .until("match_found", |m| matches!(m, ServerMsg::MatchFound { .. }))
+        .await
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (you, players.len(), state.config.players),
+        (2, 3, 3),
+        "the third member sits third of three"
+    );
+    assert_eq!(rules, Some(RULES_VERSION));
+    assert_eq!(kind, Some(carrom_core::wire::MatchKind::Friendly));
     server.stop().await;
 }

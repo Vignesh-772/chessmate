@@ -228,6 +228,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "carrom-core-v1"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "cc"
 version = "1.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1989,6 +1998,7 @@ dependencies = [
  "axum",
  "base64",
  "carrom-core",
+ "carrom-core-v1",
  "chess-core",
  "chrono",
  "futures-util",
