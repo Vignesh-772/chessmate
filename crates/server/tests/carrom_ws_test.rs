@@ -694,7 +694,7 @@ async fn a_quit_at_once_pays_the_winner_nothing_and_still_costs_the_quitter() {
 }
 
 #[tokio::test]
-async fn a_private_room_game_is_unrated() {
+async fn a_friendly_room_game_is_unrated_and_pays_and_counts_nothing() {
     let server = Server::start().await;
     let (host, guest) = (server.guest("Host").await, server.guest("Guest").await);
     let (status, _) = server
@@ -732,22 +732,65 @@ async fn a_private_room_game_is_unrated() {
     else {
         unreachable!()
     };
+    // Three strikes each side of a resignation: a real game, not a quit, so
+    // only the friendly rule can stop it paying.
     strike_until(&mut [&mut sh, &mut sg], state, 1, 3).await;
     sg.send(&ClientMsg::Resign).await;
-    let (_, rating, grants) = game_over_parts(
-        sh.until("game_over", |m| matches!(m, ServerMsg::GameOver { .. }))
-            .await,
-    );
-    assert_eq!(rating, None, "a private room is unrated");
-    assert!(
-        grants.iter().any(|g| g.source == "match"),
-        "but it still pays XP: {grants:?}"
-    );
-    let (_, p) = server.get("/progress", &host).await;
-    assert_eq!(p["ranked"]["games"], 0, "{p}");
+    for (who, socket) in [("winner", &mut sh), ("loser", &mut sg)] {
+        let (coins, rating, grants) = game_over_parts(
+            socket
+                .until("game_over", |m| matches!(m, ServerMsg::GameOver { .. }))
+                .await,
+        );
+        assert_eq!(coins, None, "the {who}'s game_over carries no win coins");
+        assert_eq!(rating, None, "a friendly is unrated");
+        assert!(
+            grants.is_empty(),
+            "the {who} gets no XP, level-up or badge: {grants:?}"
+        );
+    }
+    let board = sh
+        .until(
+            "the room's scoreboard",
+            |m| matches!(m, ServerMsg::RoomUpdate { scoreboard, .. } if !scoreboard.is_empty()),
+        )
+        .await;
+    let ServerMsg::RoomUpdate { scoreboard, .. } = board else {
+        unreachable!()
+    };
     assert_eq!(
-        p["counters"]["online_wins"], 1,
-        "an online win all the same"
+        scoreboard
+            .iter()
+            .map(|r| (r.wins, r.games))
+            .collect::<Vec<_>>(),
+        vec![(1, 1), (0, 1)],
+        "the room's own scoreboard still counts the game"
+    );
+    for token in [&host, &guest] {
+        let (_, p) = server.get("/progress", token).await;
+        assert_eq!(p["level"]["xp_total"], 0, "{p}");
+        assert_eq!(p["badges"], serde_json::json!([]), "{p}");
+        assert_eq!(p["ranked"]["games"], 0, "{p}");
+        for counter in [
+            "games",
+            "wins",
+            "online_games",
+            "online_wins",
+            "online_streak",
+        ] {
+            assert_eq!(p["counters"][counter], 0, "{counter} counts nothing: {p}");
+        }
+    }
+    let (_, wallet) = server.get("/wallet", &host).await;
+    let reasons: Vec<&str> = wallet["recent"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["reason"].as_str())
+        .collect();
+    assert!(
+        !reasons.iter().any(|r| matches!(*r, "win" | "level_up")),
+        "the host's wallet moved only for the card and the daily claim: {wallet}"
     );
     server.stop().await;
 }

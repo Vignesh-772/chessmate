@@ -17,7 +17,7 @@ use carrom_core::wire::EndReason;
 use futures_util::future::join_all;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use server::carrom::hub::{FinishedMatch, SeatStats};
+use server::carrom::hub::{FinishedMatch, MatchKind, SeatStats};
 use server::carrom::progress::{Settled, is_void, settle_match};
 use server::carrom::{CarromState, db};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
@@ -1361,7 +1361,8 @@ async fn concurrent_results_for_one_event_pay_it_once() {
 // ---- online settlement ------------------------------------------------------
 
 /// A two-seat Freestyle match `a` won against `b`, ended for `reason`, each
-/// seat with its strikes and whether it left early. Ranked unless `room`.
+/// seat with its strikes and whether it left early. A quick match unless
+/// `room`, which makes it a friendly room's.
 fn match_between(
     a: Uuid,
     b: Uuid,
@@ -1375,6 +1376,11 @@ fn match_between(
         players: vec![a, b],
         winners: vec![a],
         reason,
+        kind: if room {
+            MatchKind::Friendly
+        } else {
+            MatchKind::Quick
+        },
         room_id: room.then(Uuid::new_v4),
         shots: seats.iter().map(|s| s.0).sum(),
         final_hash: String::new(),
@@ -1392,9 +1398,9 @@ fn match_between(
 }
 
 /// Settles `m` as the live server does: win coins for the winners unless
-/// the match is void.
+/// the match is void or does not pay.
 async fn settle(api: &Api, m: &FinishedMatch) -> HashMap<Uuid, Settled> {
-    let coins: HashMap<Uuid, i64> = if is_void(m) {
+    let coins: HashMap<Uuid, i64> = if is_void(m) || !m.kind.pays() {
         HashMap::new()
     } else {
         m.winners.iter().map(|&w| (w, 50)).collect()
@@ -1723,5 +1729,158 @@ async fn a_phone_is_welcomed_once_however_many_accounts_it_makes() {
         0,
         "reinstalling farms no welcome coins"
     );
+    api.stop().await;
+}
+
+// ---- friendly rooms (owner, 21 October 2026) ----------------------------------
+
+/// Asserts a player's progress is a new player's: a friendly moved none of it.
+fn assert_untouched(p: &Value, why: &str) {
+    assert_eq!(p["level"]["xp_total"], 0, "{why}: no XP: {p}");
+    assert_eq!(p["level"]["level"], 1, "{why}: no level-up: {p}");
+    assert_eq!(p["badges"], json!([]), "{why}: no badge: {p}");
+    assert_eq!(p["ranked"]["games"], 0, "{why}: unrated: {p}");
+    assert_eq!(p["ranked"]["rating"], 1000, "{why}: unrated: {p}");
+    for (counter, value) in p["counters"].as_object().unwrap() {
+        assert_eq!(value, 0, "{why}: {counter} counts nothing: {p}");
+    }
+    for mission in p["missions"]["list"].as_array().unwrap() {
+        assert_eq!(mission["progress"], 0, "{why}: no mission moves: {mission}");
+    }
+}
+
+#[tokio::test]
+async fn a_friendly_room_game_grants_no_xp_coins_or_counters() {
+    let api = Api::start().await;
+    for reason in [EndReason::Finished, EndReason::Resigned] {
+        let (a_token, a) = api.guest().await;
+        let (b_token, b) = api.guest().await;
+        // A real game: both stayed for five strikes, so neither quit and the
+        // match is not void. Only the friendly rule can stop it paying.
+        let mut m = match_between(
+            a,
+            b,
+            reason,
+            [(5, false), (5, reason != EndReason::Finished)],
+            true,
+        );
+        m.stats[0].own_pieces = 9;
+        m.stats[0].queens = 1;
+        m.stats[0].multi_pots = 2;
+        assert!(!is_void(&m), "{reason:?}: a game both players played");
+        // The first progress read pays the welcome; take it before measuring.
+        api.progress(&a_token).await;
+        api.progress(&b_token).await;
+        let welcome = (api.coins(&a_token).await, api.coins(&b_token).await);
+
+        let settled = settle(&api, &m).await;
+        for user in [a, b] {
+            assert_eq!(
+                settled[&user],
+                Settled::default(),
+                "{reason:?}: a friendly pays no XP, win coins, level-up, badge or rating"
+            );
+        }
+        assert_untouched(&api.progress(&a_token).await, "the friendly's winner");
+        assert_untouched(&api.progress(&b_token).await, "the friendly's loser");
+        assert_eq!(
+            (api.coins(&a_token).await, api.coins(&b_token).await),
+            welcome,
+            "{reason:?}: nobody's coins moved"
+        );
+        for user in [a, b] {
+            for key in [
+                format!("match:{user}:{}", m.match_id),
+                format!("levelup:{user}:2"),
+            ] {
+                assert_eq!(api.entries(&key).await, 0, "{reason:?}: no {key} entry");
+            }
+        }
+    }
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_friendly_room_game_neither_ends_a_streak_nor_spends_the_first_win_bonus() {
+    let api = Api::start().await;
+    let (a_token, a) = api.guest().await;
+    let (_, b) = api.guest().await;
+    let game = |winner, loser, room| {
+        match_between(
+            winner,
+            loser,
+            EndReason::Finished,
+            [(5, false), (5, false)],
+            room,
+        )
+    };
+    // A friendly win first: it must leave the day's first-win bonus unspent.
+    settle(&api, &game(a, b, true)).await;
+    let ranked = settle(&api, &game(a, b, false)).await;
+    let xp = ranked[&a]
+        .grants
+        .iter()
+        .find(|g| g.source == "match")
+        .map(|g| g.reward.xp);
+    assert_eq!(
+        xp,
+        Some(online_xp(true, 5, true)),
+        "the day's first quick-match win still has its bonus after a friendly win"
+    );
+    // A friendly loss after it must leave the streak alone.
+    settle(&api, &game(b, a, true)).await;
+    let p = api.progress(&a_token).await;
+    assert_eq!(
+        p["counters"]["online_streak"], 1,
+        "a friendly loss does not end the online streak: {p}"
+    );
+    assert_eq!(
+        (&p["counters"]["online_games"], &p["counters"]["games"]),
+        (&json!(1), &json!(1)),
+        "only the quick match counts as a game played: {p}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_friendly_room_game_settles_once_and_a_late_game_over_finds_nothing_to_show() {
+    let api = Api::start().await;
+    let (_, a) = api.guest().await;
+    let (_, b) = api.guest().await;
+    let m = match_between(a, b, EndReason::Finished, [(5, false), (5, false)], true);
+    assert_eq!(
+        settle(&api, &m).await.len(),
+        2,
+        "both players are marked settled"
+    );
+    assert!(
+        settle(&api, &m).await.is_empty(),
+        "a second settlement is a no-op"
+    );
+    let late = server::carrom::progress::match_result(&api.pool, m.match_id, a)
+        .await
+        .unwrap();
+    assert_eq!(
+        late,
+        Some(Settled::default()),
+        "a player away at the end gets a game_over with no rewards, rating or grants"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_tournament_room_game_settles_like_a_friendly() {
+    let api = Api::start().await;
+    let (a_token, a) = api.guest().await;
+    let (_, b) = api.guest().await;
+    let mut m = match_between(a, b, EndReason::Finished, [(5, false), (5, false)], true);
+    m.kind = MatchKind::Tournament;
+    let settled = settle(&api, &m).await;
+    assert_eq!(
+        settled[&a],
+        Settled::default(),
+        "a tournament match pays like a friendly: nothing (owner, 21 October 2026)"
+    );
+    assert_untouched(&api.progress(&a_token).await, "a tournament match's winner");
     api.stop().await;
 }

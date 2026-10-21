@@ -187,15 +187,24 @@ lives.
   socket silent for 45 s is closed with 1001. A connection that floods (over
   20 messages a second sustained, burst 40) has the excess dropped, and after
   200 drops it is closed with 1008.
-- A winner's `game_over` carries `rewards.coins`: `win_coins`, capped at
-  `win_coins_daily_cap` a UTC day, and 0 for a void game (below). A
-  `wallet_update` follows it.
+- A quick-match winner's `game_over` carries `rewards.coins`: `win_coins`,
+  capped at `win_coins_daily_cap` a UTC day, and 0 for a void game (below).
+  A `wallet_update` follows it.
 - Each player's `game_over` also carries their `grants` (the `match` grant
   shows its XP and the win coins again, then level-ups, divisions, badges)
-  and, for quick match, `rating {before, after, division}`. Quick match is
-  ranked by chess's Glicko-2 (`rating.rs`) from 1000; private rooms are not.
-  Partners in Classic are not rated against each other, and two losers of a
-  four-way Freestyle game are not rated against each other either.
+  and `rating {before, after, division}`. Quick match is ranked by chess's
+  Glicko-2 (`rating.rs`) from 1000. Partners in Classic are not rated
+  against each other, and two losers of a four-way Freestyle game are not
+  rated against each other either.
+- **Friendly rooms pay and count nothing** (owner, 21 October 2026): no win
+  coins, XP, levels, counters, missions, badges, first-win bonus, streak or
+  rating. Their `game_over` has `rewards: null`, no `rating` and no
+  `grants`, and no `wallet_update` follows. The match is recorded and its
+  `match_results` rows are written (empty), and the room's scoreboard counts
+  it. What a match pays is its `MatchKind` (`quick`, `friendly`,
+  `tournament`), set where it starts and never read off `room_id`; a
+  tournament match will settle like a friendly. Nothing granted by rooms
+  before this was taken back.
 - A player who leaves (resigns, is abandoned or times out) before their 3rd
   strike (`online_min_shots`) has quit. A quit earns and counts nothing and
   ends the streak, but in quick match it is still a rated loss, so leaving
@@ -286,12 +295,9 @@ curl -s "localhost:8080/carrom/v1/ads/ssv?custom_data=$TICKET&transaction_id=loc
   and the rest are in neither the shop catalog nor `progression.json`'s
   items. `/shop/equip` takes them by reading journey.json, but nothing gives
   the client their display names.
-- **A private room pays as much as the two accounts in it play.** A win now
-  needs the loser to have taken 3 strikes, but nothing sets a minimum time
-  between strikes, and one room card covers every game a room starts. Two
-  scripted accounts can still play short real games for XP and level-up
-  coins. Capping what rooms pay, or charging a card per game, is a product
-  decision that api.md would have to record.
+- **With quick match "Coming soon" in the app, the online mission and
+  badges cannot be earned.** Rooms were the only online play, and a friendly
+  now counts for neither `win_online` nor `online_debut` and the rest.
 - **A `game_over` delivered late can miss its grants** if the player
   reconnects in the moment between the match ending and its settlement
   committing. It then carries the result alone.

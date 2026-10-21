@@ -186,6 +186,30 @@ impl SeatStats {
     }
 }
 
+/// What a match is played as, which decides what it pays (owner, 21 October
+/// 2026). Carried explicitly, never read off `room_id`: a tournament is
+/// played in a room too, and settles like a friendly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchKind {
+    /// Quick match: rated, and paid in win coins, XP and progress.
+    Quick,
+    /// A friendly room's match. The room keeps its scoreboard; nothing else
+    /// moves, so two phones in one room cannot farm XP or coins.
+    Friendly,
+    /// A tournament room's match (not built yet). Settles like a friendly.
+    Tournament,
+}
+
+impl MatchKind {
+    /// Whether the match pays and counts: win coins, XP and levels, the
+    /// counters, missions, badges, the first-win bonus, the streak and the
+    /// rating. Only quick match does.
+    #[must_use]
+    pub const fn pays(self) -> bool {
+        matches!(self, Self::Quick)
+    }
+}
+
 /// A match that has ended, for the caller to record and pay out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinishedMatch {
@@ -195,6 +219,7 @@ pub struct FinishedMatch {
     pub players: Vec<Uuid>,
     pub winners: Vec<Uuid>,
     pub reason: EndReason,
+    pub kind: MatchKind,
     pub room_id: Option<Uuid>,
     pub shots: u32,
     pub final_hash: String,
@@ -239,6 +264,7 @@ struct Seat {
 }
 
 struct Match {
+    kind: MatchKind,
     room: Option<(Uuid, String)>,
     seats: Vec<Seat>,
     state: GameState,
@@ -685,7 +711,14 @@ impl CarromHub {
         let players = lobby.snapshot.members.clone();
         let mode = lobby.snapshot.mode;
         let code = lobby.snapshot.code.clone();
-        let (match_id, out) = self.start_match(players, mode, Some((room_id, code)), now);
+        // Every room is a friendly until tournament rooms exist.
+        let (match_id, out) = self.start_match(
+            players,
+            mode,
+            MatchKind::Friendly,
+            Some((room_id, code)),
+            now,
+        );
         if let Some(lobby) = self.lobbies.get_mut(&room_id) {
             lobby.match_id = match_id;
             if match_id.is_some() {
@@ -779,7 +812,8 @@ impl CarromHub {
             .drain(..usize::from(players))
             .map(|q| q.user)
             .collect();
-        self.start_match(seated, mode, None, now).1
+        self.start_match(seated, mode, MatchKind::Quick, None, now)
+            .1
     }
 
     fn leave_queues(&mut self, user: Uuid) {
@@ -794,6 +828,7 @@ impl CarromHub {
         &mut self,
         players: Vec<Uuid>,
         mode: Mode,
+        kind: MatchKind,
         room: Option<(Uuid, String)>,
         now: u64,
     ) -> (Option<Uuid>, Vec<Out>) {
@@ -815,6 +850,7 @@ impl CarromHub {
         self.matches.insert(
             id,
             Match {
+                kind,
                 room,
                 seats: players
                     .iter()
@@ -1145,6 +1181,7 @@ impl CarromHub {
                 .filter_map(|&p| m.seats.get(usize::from(p)).map(|s| s.user))
                 .collect(),
             reason,
+            kind: m.kind,
             room_id: m.room.map(|(id, _)| id),
             shots: m.state.shot_number,
             final_hash: state_hash(&m.state),
