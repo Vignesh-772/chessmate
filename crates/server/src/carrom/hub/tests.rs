@@ -1221,6 +1221,26 @@ fn a_room_in_use_is_kept_open_by_every_game_that_starts_or_ends_in_it() {
     assert!(hub.rooms_in_play().is_empty());
 }
 
+#[test]
+fn a_room_whose_card_is_being_charged_is_spared_by_the_expiry_sweep() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    online(&mut hub, 2, 0);
+    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    let match_id = charge_of(&start(&mut hub, 1, 10));
+    assert_eq!(
+        hub.rooms_in_play(),
+        vec![ROOM],
+        "closed now, the lobby would be gone when the charge comes back, and \
+         the host would pay a card for a game never dealt"
+    );
+    hub.room_charged(ROOM, match_id, ChargeResult::NoCards, 20);
+    assert!(
+        hub.rooms_in_play().is_empty(),
+        "a start that came to nothing leaves the room to expire as before"
+    );
+}
+
 // ---- endings missed while away ---------------------------------------------
 
 #[test]
