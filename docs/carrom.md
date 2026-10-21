@@ -66,7 +66,7 @@ it is used, as `turn_seconds` always was (`carrom/config.rs`).
 | `matchmaking.bot_offer_after_seconds` | 30 | 5–600 | Alone in a queue this long, a player is sent `offer_bot_game`. |
 | `match.disconnect_grace_seconds` | 60 | 10–600 | A dropped player's time to come back before forfeiting. |
 | `match.timeouts_to_forfeit` | 3 | 1–10 | Turns in a row run out before a player forfeits. |
-| `rooms.idle_minutes` | 120 | 10–1,440 | How long a new room stays joinable. |
+| `rooms.idle_minutes` | 120 | 10–1,440 | How long a room stays open after it was made or one of its games last started or ended. A room with a game in play never expires. |
 
 The other `economy` amounts and `flags` are as before. What is not here on
 purpose: the progression tables and the daily calendar are carrom-core's, the
@@ -189,6 +189,14 @@ lives.
   once, and a restarted hub, which mints new ids, can never replay a key
   already paid. The key used to be `room:{room}:game:{n}`, counted in
   memory: after a restart the next game replayed `game:1` and started free.
+- **A room in use stays open.** Each game that starts or ends in a room
+  pushes its expiry to `rooms.idle_minutes` from then (`store::touch_room`),
+  and the expiry sweep (every minute) skips rooms with a game in play. A room
+  that closes tells the members still in its lobby `error{code:
+  "room_closed"}` with the reason in `message`: it expired after so many
+  minutes without a game, a moderator closed it, or everyone left. Before 21
+  October 2026 rooms closed at creation plus `idle_minutes` even mid-game,
+  and every member was told the host had closed it.
 - Quick match queues are per mode and player count. A player alone in a queue
   for 30 s (`matchmaking.bot_offer_after_seconds`) is sent `offer_bot_game`
   once. The bot game itself is client-side.

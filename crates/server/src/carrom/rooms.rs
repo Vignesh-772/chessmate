@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::CarromState;
 use super::api::{caller, require_flag};
 use super::config::flag;
-use super::hub::{Profile, RoomSnapshot};
+use super::hub::{Profile, RoomClosed, RoomSnapshot};
 use super::live::run;
 use super::store::{self, Join, Leave, Room};
 use crate::api::{ApiError, ApiJson};
@@ -64,7 +64,7 @@ async fn profiles(state: &CarromState, members: &[Uuid]) -> Vec<(Uuid, Profile)>
 /// Tells the hub what the database now says about a room.
 async fn mirror(state: &CarromState, outcome: Leave) {
     match outcome {
-        Leave::Closed(room) => run(state, |hub| hub.close_room(room.id)).await,
+        Leave::Closed(room) => run(state, |hub| hub.close_room(room.id, RoomClosed::Emptied)).await,
         Leave::Left(room) => sync(state, &room).await,
         Leave::NotMember => {}
     }

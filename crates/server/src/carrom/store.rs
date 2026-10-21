@@ -782,18 +782,22 @@ pub async fn open_rooms_of(pool: &PgPool, user: Uuid) -> Result<Vec<Uuid>, Store
     Ok(rows.into_iter().map(|(id,)| id).collect())
 }
 
-/// Closes rooms past their expiry. Called from the caretaker.
-pub async fn expire_rooms(pool: &PgPool) -> Result<Vec<Uuid>, StoreError> {
+/// Closes rooms past their expiry, except those in `in_play`: a game running
+/// in a room keeps it open however long the game takes. Called from the
+/// caretaker.
+pub async fn expire_rooms(pool: &PgPool, in_play: &[Uuid]) -> Result<Vec<Uuid>, StoreError> {
     let rows: Vec<(Uuid,)> = sqlx::query_as(
-        "update rooms set status = 'closed' where status = 'open' and expires_at <= now() returning id",
+        "update rooms set status = 'closed' \
+         where status = 'open' and expires_at <= now() and not (id = any($1)) returning id",
     )
+    .bind(in_play)
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().map(|(id,)| id).collect())
 }
 
 /// Pushes an active room's expiry forward, so a lobby in use does not vanish
-/// under its players.
+/// under its players. Never earlier than it was.
 pub async fn touch_room(
     pool: &PgPool,
     id: Uuid,

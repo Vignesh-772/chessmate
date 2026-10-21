@@ -98,6 +98,33 @@ pub enum Effect {
         host: Uuid,
         match_id: Uuid,
     },
+    /// Push the room's expiry a full `rooms.idle_minutes` past now: one of
+    /// its games started or ended, so it is in use. Nothing comes back.
+    TouchRoom { room_id: Uuid },
+}
+
+/// Why a room's lobby went away, which is what its members are told. The
+/// code is `room_closed` whatever the reason, so every app leaves the lobby.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomClosed {
+    /// The last member left.
+    Emptied,
+    /// Closed from the admin dashboard.
+    ByAdmin,
+    /// No game started or ended in it for `idle_minutes`.
+    Expired { idle_minutes: i64 },
+}
+
+impl RoomClosed {
+    fn message(self) -> String {
+        match self {
+            Self::Emptied => "everyone left this room".to_owned(),
+            Self::ByAdmin => "a moderator closed this room".to_owned(),
+            Self::Expired { idle_minutes } => {
+                format!("this room expired after {idle_minutes} minutes without a game")
+            }
+        }
+    }
 }
 
 // `Send` carries a whole `GameState` and the others are tiny. Boxing it would
@@ -382,6 +409,17 @@ impl CarromHub {
         self.online.get(&user).map(|p| p.conn)
     }
 
+    /// Every room with a game running now, which the expiry sweep must
+    /// leave open however old they are.
+    #[must_use]
+    pub fn rooms_in_play(&self) -> Vec<Uuid> {
+        self.lobbies
+            .iter()
+            .filter(|(_, l)| l.match_id.is_some())
+            .map(|(&id, _)| id)
+            .collect()
+    }
+
     /// Whether this room has a game running right now.
     #[must_use]
     pub fn room_in_play(&self, room_id: Uuid) -> bool {
@@ -644,9 +682,9 @@ impl CarromHub {
         self.room_update(room_id)
     }
 
-    /// The room is gone. Members still in the lobby are told; a game already
-    /// running from it plays on.
-    pub fn close_room(&mut self, room_id: Uuid) -> Vec<Out> {
+    /// The room is gone. Members still in the lobby are told why; a game
+    /// already running from it plays on.
+    pub fn close_room(&mut self, room_id: Uuid, why: RoomClosed) -> Vec<Out> {
         let Some(lobby) = self.lobbies.remove(&room_id) else {
             return Vec::new();
         };
@@ -654,7 +692,7 @@ impl CarromHub {
         for user in lobby.snapshot.members {
             if self.in_lobby.get(&user) == Some(&room_id) {
                 self.in_lobby.remove(&user);
-                out.extend(self.to_opt(user, error("room_closed", "the host closed this room")));
+                out.extend(self.to_opt(user, error("room_closed", &why.message())));
             }
         }
         out
@@ -772,11 +810,12 @@ impl CarromHub {
             Some((room_id, code)),
             now,
         ) {
-            Ok(out) => {
+            Ok(mut out) => {
                 if let Some(lobby) = self.lobbies.get_mut(&room_id) {
                     lobby.match_id = Some(match_id);
                     lobby.pending_match = None;
                 }
+                out.push(Out::Effect(Effect::TouchRoom { room_id }));
                 out
             }
             // why_not_start asks everything start_match does, so this is a
@@ -1248,6 +1287,8 @@ impl CarromHub {
         });
         if let Some(room_id) = room_scored {
             out.extend(self.room_update(room_id));
+            // A room whose game just ended is in use: its idle time starts now.
+            out.push(Out::Effect(Effect::TouchRoom { room_id }));
         }
         out
     }
