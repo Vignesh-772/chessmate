@@ -1566,6 +1566,73 @@ fn a_member_whose_app_is_on_another_version_is_taken_out_of_the_room() {
 }
 
 #[test]
+fn a_member_mid_game_elsewhere_is_taken_out_of_a_room_on_another_version_at_once() {
+    let mut hub = CarromHub::default();
+    // Player 1 waits in a rules-1 room with player 3, and plays a rules-1
+    // quick match against player 2 meanwhile.
+    online_on(&mut hub, 1, Rules::V1, 0);
+    online_on(&mut hub, 3, Rules::V1, 0);
+    hub.sync_room(
+        RoomSnapshot {
+            rules: Rules::V1,
+            ..room(&[1, 3], 2)
+        },
+        Vec::new(),
+    );
+    online_on(&mut hub, 2, Rules::V1, 0);
+    send(&mut hub, 1, queue(Mode::Freestyle, 2), 0);
+    send(&mut hub, 2, queue(Mode::Freestyle, 2), 0);
+    assert!(hub.is_playing(user(1)));
+
+    // The app updates and reconnects on the newer version.
+    let out = hub.connect(user(1), 11, profile(1), Rules::V2, 1_000);
+    assert!(
+        out.contains(&Out::Effect(Effect::LeaveRoom {
+            room_id: ROOM,
+            user: user(1)
+        })),
+        "the room can never deal them in, so they leave it now, not at its next change: {out:?}"
+    );
+    let told: Vec<String> = to(&out, 1)
+        .into_iter()
+        .filter_map(|m| match m {
+            ServerMsg::Error { code, message } if code == "rules_mismatch" => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told.len(),
+        2,
+        "told once about the game and once about the room: {told:?}"
+    );
+    let lobby = to(&out, 3).into_iter().find_map(|m| match m {
+        ServerMsg::RoomUpdate { seats, .. } => Some(seats),
+        _ => None,
+    });
+    assert!(
+        lobby.is_some_and(
+            |seats| seats[0].player.as_ref().map(|p| p.public_id.as_str()) == Some("P00003")
+        ),
+        "the member left in the room sees the seat freed and hosts it"
+    );
+
+    // Back on the room's own version mid-game, nothing is left.
+    let mut hub = CarromHub::default();
+    for n in 1..=2 {
+        online(&mut hub, n, 0);
+    }
+    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    start_charged(&mut hub, ChargeResult::Charged, 10);
+    let back = online(&mut hub, 1, 20);
+    assert!(
+        !back
+            .iter()
+            .any(|o| matches!(o, Out::Effect(Effect::LeaveRoom { .. }))),
+        "a player in the room's own game on its version stays: {back:?}"
+    );
+}
+
+#[test]
 fn a_room_start_with_a_member_on_another_version_is_refused_before_the_card() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);

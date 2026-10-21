@@ -561,6 +561,17 @@ impl CarromHub {
                 out.push(self.to(user, match_on_other_rules()));
                 out.extend(self.mark_away(match_id, user, now));
             }
+            // A lobby they also sit in, for a game other than this one (a
+            // quick match while waiting in a room), is left now if the room is
+            // on another version: nothing else asks again until the room next
+            // changes. The room's own game is left alone, and its end asks.
+            if let Some(&room_id) = self.in_lobby.get(&user) {
+                let evicted = self.evict_other_rules(room_id, user);
+                if !evicted.is_empty() {
+                    out.extend(evicted);
+                    out.extend(self.room_update(room_id));
+                }
+            }
         } else if let Some(&room_id) = self.in_lobby.get(&user) {
             out.extend(self.evict_other_rules(room_id, user));
             out.extend(self.room_update(room_id));
