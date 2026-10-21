@@ -306,7 +306,8 @@ fn store_verifier() -> Arc<dyn server::carrom::iap::StoreVerifier> {
 }
 
 /// `ADS_SSV_MODE=insecure-dev` accepts unsigned AdMob callbacks, for local runs
-/// only. Otherwise the keys are fetched now and hourly after.
+/// only. Otherwise the keys are fetched now and hourly after (a minute after a
+/// failure), and whenever a callback names a key id we do not hold.
 fn ssv_verifier() -> Arc<server::carrom::ads::SsvVerifier> {
     use server::carrom::ads::{SsvMode, SsvVerifier, refresh_forever};
     if std::env::var("ADS_SSV_MODE").as_deref() == Ok("insecure-dev") {

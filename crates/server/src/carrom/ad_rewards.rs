@@ -1,7 +1,7 @@
 //! `POST /ads/ticket` and AdMob's `GET /ads/ssv` callback.
 
 use axum::Json;
-use axum::extract::{Query, RawQuery, State};
+use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{Duration, Utc};
 use serde::Deserialize;
@@ -44,32 +44,29 @@ pub async fn ticket(
     Ok(Json(json!({ "ticket": ticket, "expires_at": expires_at })))
 }
 
-#[derive(Debug, Default, Deserialize)]
-pub struct SsvParams {
-    pub custom_data: Option<String>,
-    pub transaction_id: Option<String>,
-    pub ad_unit: Option<String>,
-}
-
 /// AdMob's server-to-server callback.
 ///
 /// Anything that verified is answered 200, credited or not. AdMob retries
 /// non-2xx answers, and a duplicate or an unknown ticket will not improve
-/// on retry. Only a bad signature is refused outright.
+/// on retry. Only a callback that fails verification is refused outright.
+/// What it says is read from the content its signature covers, never from
+/// the URL a second time.
 pub async fn ssv(
     State(state): State<CarromState>,
     RawQuery(raw): RawQuery,
-    Query(params): Query<SsvParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let raw = raw.unwrap_or_default();
-    if let Err(error) = state.ads.verify(&raw) {
-        tracing::warn!(%error, "refused an AdMob callback");
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "bad_signature",
-            error.to_string(),
-        ));
-    }
+    let params = match state.ads.verify_fetching(&raw).await {
+        Ok(params) => params,
+        Err(error) => {
+            tracing::warn!(%error, "refused an AdMob callback");
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "bad_signature",
+                error.to_string(),
+            ));
+        }
+    };
     let (Some(ticket), Some(transaction_id)) = (params.custom_data, params.transaction_id) else {
         // The AdMob console's "verify URL" check sends no custom data.
         return Ok(Json(json!({ "credited": false, "reason": "no_ticket" })));
