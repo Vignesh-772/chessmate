@@ -23,7 +23,7 @@ use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::hub::{FinishedMatch, SeatStats};
+use super::hub::{FinishedMatch, MatchKind, SeatStats};
 use crate::rating::{self, Outcome, Rating};
 use crate::store::StoreError;
 
@@ -1558,8 +1558,13 @@ pub fn is_void(m: &FinishedMatch) -> bool {
 
 /// Settles a finished online match for every player in it, in one
 /// transaction: XP by `game_xp`, the counters, today's missions, the online
-/// badges, and for quick match the Glicko-2 rating and any division reached.
-/// Private rooms are unrated.
+/// badges, the Glicko-2 rating and any division reached.
+///
+/// Only quick match pays ([`MatchKind::pays`]). A friendly room's match is
+/// only marked settled: no XP, levels, counters, missions, badges, first-win
+/// bonus, streak or rating, and the caller pays it no win coins. Two phones
+/// in one room could otherwise farm all of it, as one phone could in pass and
+/// play. The room's own scoreboard is the hub's and still counts it.
 ///
 /// A quit ([`quit`]) earns and counts nothing, and ends the streak; it still
 /// costs its rating. A void match ([`is_void`]) gives its winners nothing at
@@ -1574,7 +1579,7 @@ pub async fn settle_match(
     now: DateTime<Utc>,
 ) -> Result<HashMap<Uuid, Settled>, StoreError> {
     let table = progression::table();
-    let ranked = m.room_id.is_none();
+    let ranked = m.kind == MatchKind::Quick;
     let mut tx = pool.begin().await?;
 
     // Rows are locked in one order, whoever calls, so two settlements that
@@ -1582,26 +1587,22 @@ pub async fn settle_match(
     let mut order: Vec<usize> = (0..m.players.len()).collect();
     order.sort_by_key(|&i| m.players[i]);
     order.dedup_by_key(|i| m.players[*i]);
+    if !m.kind.pays() {
+        // The rows alone mark it settled: a late game_over reads an empty
+        // result from them, and a second call still pays nothing. Nobody's
+        // progress is touched, so nobody's is locked.
+        let fresh = claim_results(&mut tx, m, &order, ranked, now).await?;
+        tx.commit().await?;
+        return Ok(fresh
+            .into_iter()
+            .map(|i| (m.players[i], Settled::default()))
+            .collect());
+    }
     let mut players: HashMap<usize, Player> = HashMap::new();
     for &i in &order {
         players.insert(i, Player::lock(&mut tx, m.players[i], now).await?);
     }
-    let mut fresh = BTreeSet::new();
-    for &i in &order {
-        let taken = sqlx::query(
-            "insert into match_results (match_id, user_id, ranked, grants, created_at) \
-             values ($1, $2, $3, '[]', $4) on conflict do nothing",
-        )
-        .bind(m.match_id)
-        .bind(m.players[i])
-        .bind(ranked)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
-        if taken.rows_affected() == 1 {
-            fresh.insert(i);
-        }
-    }
+    let fresh = claim_results(&mut tx, m, &order, ranked, now).await?;
 
     let mut before = vec![start_rating(); m.players.len()];
     let mut games = vec![0i32; m.players.len()];
@@ -1794,6 +1795,35 @@ pub async fn settle_match(
     Ok(settled)
 }
 
+/// Takes each seat's `match_results` row for this match, in `order`. The
+/// seats whose row was already there settled before and are left out, which
+/// is what makes a second settlement pay nothing.
+async fn claim_results(
+    tx: &mut PgConnection,
+    m: &FinishedMatch,
+    order: &[usize],
+    ranked: bool,
+    now: DateTime<Utc>,
+) -> Result<BTreeSet<usize>, sqlx::Error> {
+    let mut fresh = BTreeSet::new();
+    for &i in order {
+        let taken = sqlx::query(
+            "insert into match_results (match_id, user_id, ranked, grants, created_at) \
+             values ($1, $2, $3, '[]', $4) on conflict do nothing",
+        )
+        .bind(m.match_id)
+        .bind(m.players[i])
+        .bind(ranked)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        if taken.rows_affected() == 1 {
+            fresh.insert(i);
+        }
+    }
+    Ok(fresh)
+}
+
 /// What a player took from a match settled earlier, for a game_over
 /// delivered late.
 pub async fn match_result(
@@ -1882,6 +1912,7 @@ mod tests {
             winners: winners.iter().map(|&i| ids[i]).collect(),
             players: ids,
             reason: EndReason::Finished,
+            kind: MatchKind::Quick,
             room_id: None,
             shots: 10,
             final_hash: String::new(),

@@ -161,9 +161,9 @@ async fn apply(state: &CarromState, mut out: Vec<Out>, mut finished: Vec<Finishe
 /// What each (match, player) took from a match settled in this batch.
 type Settlements = HashMap<(Uuid, Uuid), Settled>;
 
-/// Records finished matches, pays their winners and settles everyone's
-/// progression: XP, counters, missions, badges, and for quick match the
-/// rating.
+/// Records finished matches and, for quick match, pays their winners and
+/// settles everyone's progression: XP, counters, missions, badges and the
+/// rating. A friendly is recorded and marked settled, nothing more.
 ///
 /// A failure is logged, not retried: the players already have their result,
 /// and a missing payout is a smaller problem than a result held back behind a
@@ -194,8 +194,9 @@ async fn settle(state: &CarromState, finished: Vec<FinishedMatch>) -> Settlement
             tracing::error!(%error, match_id = %m.match_id, "could not record a match");
         }
         let mut coins = HashMap::new();
-        // A win handed over by a quit pays nothing, coins included.
-        let winners: &[Uuid] = if progress::is_void(&m) {
+        // A win handed over by a quit pays nothing, coins included, and only
+        // quick match pays at all: a friendly's winners get no win coins.
+        let winners: &[Uuid] = if progress::is_void(&m) || !m.kind.pays() {
             &[]
         } else {
             &m.winners

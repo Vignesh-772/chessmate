@@ -1008,6 +1008,34 @@ fn every_match_in_a_room_uses_a_room_card_and_counts_on_its_scoreboard() {
 }
 
 #[test]
+fn a_room_match_finishes_as_a_friendly_and_a_quick_match_as_quick() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    online(&mut hub, 2, 0);
+    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    start(&mut hub, 1, 10);
+    hub.room_charged(ROOM, ChargeResult::Charged, 20);
+    send(&mut hub, 2, ClientMsg::Resign, 30);
+    let room_match = hub.take_finished();
+    assert_eq!(
+        room_match.iter().map(|m| m.kind).collect::<Vec<_>>(),
+        vec![MatchKind::Friendly],
+        "a room's match pays nothing, and settlement must not have to guess that from room_id"
+    );
+
+    for n in 1..=2 {
+        send(&mut hub, n, queue(Mode::Freestyle, 2), 40);
+    }
+    send(&mut hub, 2, ClientMsg::Resign, 50);
+    let quick = hub.take_finished();
+    assert_eq!(
+        quick.iter().map(|m| m.kind).collect::<Vec<_>>(),
+        vec![MatchKind::Quick],
+        "a quick match is the one kind that pays"
+    );
+}
+
+#[test]
 fn a_closed_room_tells_its_members() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
