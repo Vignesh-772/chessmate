@@ -121,7 +121,7 @@ from `/auth/exchange`, whose `aud` is `carrom`. A chess token gets
 | `POST /journey/checkpoint` | `404 not_a_checkpoint`, `409 not_cleared`, `409 already_claimed`. The last stage's checkpoint adds the chapter's board. |
 | `POST /games/report` | Idempotent on `local_id` (`400 bad_local_id`); `400 bad_kind` for anything but `computer` and `pass_and_play`. Takes an optional `fouled`, without which a win is not a clean win. Pass and play is recorded and pays nothing. |
 | `POST /career/result` | Idempotent on `local_id`. `404 no_such_event`, `409 locked {needs}` where `needs` is `"5 district titles"` or the id of the event to win first. An event already won answers 200 with no grants. |
-| `POST /rooms`, `POST /rooms/join`, `DELETE /rooms/{id}` | Creating a room needs 1 room card. The card is charged at the first `room_start`. |
+| `POST /rooms`, `POST /rooms/join`, `DELETE /rooms/{id}` | Creating a room is free. Each match it starts costs the host one room card (below). |
 | `POST /rooms/{id}/voice` | A 10-minute LiveKit token `{url, token, room}` for a member of that open room: identity is the member's `public_id`, microphone only, no data channel. `404 no_such_room` for anyone not in it, `403 voice_not_permitted` for under-13 accounts, `403 feature_disabled` with the `voice` flag off, `503 voice_not_configured` without `CARROM_LIVEKIT_*`. |
 | `POST /store/play/verify` | Grants once per `(store, order_id)`, then consumes. A replay returns the first grant, and another account's order gets `409 order_owned_by_other`. |
 | `POST /ads/ticket` | Gives the `custom_data` for AdMob SSV. Answers `429 ad_cap_reached` at `ad_daily_cap`, which counts credits plus outstanding tickets. |
@@ -178,6 +178,17 @@ lives.
 - In a 4-player game the others play on while two sides remain. A player who
   forfeits is announced as `player_disconnected` with `grace_seconds: 0`, and
   their turns are skipped with `turn_skipped`.
+- **A room's start** (`room_start`) is checked for everything that could
+  refuse it before the host's card is charged: an empty seat
+  (`room_not_full`), a table carrom-core cannot deal (`bad_players`),
+  someone still in another game or a start already under way
+  (`already_playing`). The host gets the reason as an `error`. Only then is
+  one card charged, under the ledger key `room:{room}:match:{match}`. The
+  match id is minted by the hub and kept until a match starts with it, so a
+  start refused after the charge (a guest left meanwhile) and retried pays
+  once, and a restarted hub, which mints new ids, can never replay a key
+  already paid. The key used to be `room:{room}:game:{n}`, counted in
+  memory: after a restart the next game replayed `game:1` and started free.
 - Quick match queues are per mode and player count. A player alone in a queue
   for 30 s (`matchmaking.bot_offer_after_seconds`) is sent `offer_bot_game`
   once. The bot game itself is client-side.

@@ -90,12 +90,13 @@ impl Default for Timing {
 /// Something only the caller can do, whose result comes back as an event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    /// Take one room card from the host for this room's next game, then call
-    /// [`CarromHub::room_charged`].
+    /// Take one room card from the host for the room's match `match_id`,
+    /// then call [`CarromHub::room_charged`]. The ledger key is the match's
+    /// (`room:{room}:match:{match}`), which no restart can replay.
     ChargeRoomCard {
         room_id: Uuid,
         host: Uuid,
-        game: u32,
+        match_id: Uuid,
     },
 }
 
@@ -279,10 +280,13 @@ struct Match {
 
 struct Lobby {
     snapshot: RoomSnapshot,
-    /// Matches started in this room. Every match costs the host one room
-    /// card (the owner's rule of 3 October 2026), charged under the ledger key
-    /// `room:{id}:game:{n}`, so a retried start never pays twice.
-    games: u32,
+    /// The id the room's next match will have. Every match costs the host one
+    /// room card (the owner's rule of 3 October 2026), charged under this id,
+    /// and it is kept until a match starts with it: a start refused after its
+    /// card was charged, then retried, never pays twice. It is minted, not
+    /// counted, because a count kept here restarts at 0 with the hub, and the
+    /// next game's key would then be one already paid.
+    pending_match: Option<Uuid>,
     /// Each player's (wins, games) across this room's matches: the room scoreboard.
     scores: BTreeMap<Uuid, (u32, u32)>,
     starting: bool,
@@ -311,6 +315,35 @@ fn mode_key(mode: Mode) -> u8 {
         Mode::Freestyle => 0,
         Mode::Classic => 1,
         Mode::DiscPool => 2,
+    }
+}
+
+/// Why a game cannot be dealt: an `error` to send, kept small because it
+/// travels in a `Result`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Refusal {
+    code: &'static str,
+    message: &'static str,
+}
+
+impl Refusal {
+    fn msg(self) -> ServerMsg {
+        error(self.code, self.message)
+    }
+}
+
+/// Whether carrom-core deals a game of `mode` for `players`, and the count as
+/// it takes it. The one place the hub states it, so a room start and the queue
+/// refuse exactly what dealing would.
+fn playable(mode: Mode, players: usize) -> Result<u8, Refusal> {
+    // Mode does not matter yet: carrom-core plays 2 or 4 in every mode.
+    let _ = mode;
+    match u8::try_from(players) {
+        Ok(count @ (2 | 4)) => Ok(count),
+        _ => Err(Refusal {
+            code: "bad_players",
+            message: "carrom is played by 2 or 4",
+        }),
     }
 }
 
@@ -600,7 +633,7 @@ impl CarromHub {
                     room_id,
                     Lobby {
                         snapshot,
-                        games: 0,
+                        pending_match: None,
                         scores: BTreeMap::new(),
                         starting: false,
                         match_id: None,
@@ -642,15 +675,18 @@ impl CarromHub {
         }
         let lobby = self.lobbies.get_mut(&room_id).expect("checked above");
         lobby.starting = true;
+        let match_id = *lobby.pending_match.get_or_insert_with(Uuid::new_v4);
         vec![Out::Effect(Effect::ChargeRoomCard {
             room_id,
             host: user,
-            game: lobby.games + 1,
+            match_id,
         })]
     }
 
-    /// Everything that must hold for a room's game to start, checked again
-    /// after the card is charged because the lobby may have changed meanwhile.
+    /// Everything that could stop a room's game from starting, so that the
+    /// host is told why *before* a card is charged, never after. Checked
+    /// again once the card is charged, because the lobby may have changed
+    /// meanwhile.
     fn why_not_start(&self, room_id: Uuid) -> Option<ServerMsg> {
         let lobby = self.lobbies.get(&room_id)?;
         if lobby.match_id.is_some() || lobby.starting {
@@ -666,6 +702,9 @@ impl CarromHub {
                 "every seat must be filled before the game starts",
             ));
         }
+        if let Err(refusal) = playable(lobby.snapshot.mode, members.len()) {
+            return Some(refusal.msg());
+        }
         if members.iter().any(|m| self.playing.contains_key(m)) {
             return Some(error(
                 "already_playing",
@@ -675,11 +714,23 @@ impl CarromHub {
         None
     }
 
-    /// The database's answer to [`Effect::ChargeRoomCard`].
-    pub fn room_charged(&mut self, room_id: Uuid, result: ChargeResult, now: u64) -> Vec<Out> {
+    /// The database's answer to [`Effect::ChargeRoomCard`] for `match_id`.
+    pub fn room_charged(
+        &mut self,
+        room_id: Uuid,
+        match_id: Uuid,
+        result: ChargeResult,
+        now: u64,
+    ) -> Vec<Out> {
         let Some(lobby) = self.lobbies.get_mut(&room_id) else {
             return Vec::new();
         };
+        // An answer for a start this lobby never asked for: the room was
+        // closed and opened again while the charge was out. Its host did not
+        // press start, so nothing starts.
+        if lobby.pending_match != Some(match_id) {
+            return Vec::new();
+        }
         lobby.starting = false;
         let host = lobby.snapshot.host;
         match result {
@@ -687,7 +738,7 @@ impl CarromHub {
                 if let Some(refusal) = self.why_not_start(room_id) {
                     return self.to_opt(host, refusal).into_iter().collect();
                 }
-                self.start_room_match(room_id, now)
+                self.start_room_match(room_id, match_id, now)
             }
             ChargeResult::NoCards => self
                 .to_opt(
@@ -706,26 +757,33 @@ impl CarromHub {
         }
     }
 
-    fn start_room_match(&mut self, room_id: Uuid, now: u64) -> Vec<Out> {
+    fn start_room_match(&mut self, room_id: Uuid, match_id: Uuid, now: u64) -> Vec<Out> {
         let lobby = &self.lobbies[&room_id];
         let players = lobby.snapshot.members.clone();
         let mode = lobby.snapshot.mode;
         let code = lobby.snapshot.code.clone();
+        let host = lobby.snapshot.host;
         // Every room is a friendly until tournament rooms exist.
-        let (match_id, out) = self.start_match(
+        match self.start_match(
+            match_id,
             players,
             mode,
             MatchKind::Friendly,
             Some((room_id, code)),
             now,
-        );
-        if let Some(lobby) = self.lobbies.get_mut(&room_id) {
-            lobby.match_id = match_id;
-            if match_id.is_some() {
-                lobby.games += 1;
+        ) {
+            Ok(out) => {
+                if let Some(lobby) = self.lobbies.get_mut(&room_id) {
+                    lobby.match_id = Some(match_id);
+                    lobby.pending_match = None;
+                }
+                out
             }
+            // why_not_start asks everything start_match does, so this is a
+            // bug if it happens; the host still hears why, and the card
+            // stays with the pending match for the retry.
+            Err(refusal) => self.to_opt(host, refusal.msg()).into_iter().collect(),
         }
-        out
     }
 
     fn room_update(&self, room_id: Uuid) -> Vec<Out> {
@@ -780,8 +838,8 @@ impl CarromHub {
     // ---- queue ------------------------------------------------------------
 
     fn queue_join(&mut self, user: Uuid, mode: Mode, players: u8, now: u64) -> Vec<Out> {
-        if players != 2 && players != 4 {
-            return vec![self.to(user, error("bad_players", "carrom is played by 2 or 4"))];
+        if let Err(refusal) = playable(mode, usize::from(players)) {
+            return vec![self.to(user, refusal.msg())];
         }
         if self.playing.contains_key(&user) {
             return vec![self.to(
@@ -812,8 +870,8 @@ impl CarromHub {
             .drain(..usize::from(players))
             .map(|q| q.user)
             .collect();
-        self.start_match(seated, mode, MatchKind::Quick, None, now)
-            .1
+        let started = self.start_match(Uuid::new_v4(), seated, mode, MatchKind::Quick, None, now);
+        started.unwrap_or_else(|refusal| vec![self.to(user, refusal.msg())])
     }
 
     fn leave_queues(&mut self, user: Uuid) {
@@ -824,23 +882,20 @@ impl CarromHub {
 
     // ---- matches ----------------------------------------------------------
 
+    /// Deals a match. Every refusal here is one [`playable`] states, which
+    /// the room's start and the queue ask first.
     fn start_match(
         &mut self,
+        id: Uuid,
         players: Vec<Uuid>,
         mode: Mode,
         kind: MatchKind,
         room: Option<(Uuid, String)>,
         now: u64,
-    ) -> (Option<Uuid>, Vec<Out>) {
-        // carrom-core plays 2 or 4 and asserts it. Refuse rather than panic
-        // the hub, which every game on the server shares.
-        let Ok(count) = u8::try_from(players.len()) else {
-            return (None, Vec::new());
-        };
-        if count != 2 && count != 4 {
-            return (None, Vec::new());
-        }
-        let id = Uuid::new_v4();
+    ) -> Result<Vec<Out>, Refusal> {
+        // carrom-core asserts its player count. Refuse rather than panic the
+        // hub, which every game on the server shares.
+        let count = playable(mode, players.len())?;
         for &user in &players {
             self.leave_queues(user);
             self.playing.insert(user, id);
@@ -885,7 +940,7 @@ impl CarromHub {
             ));
         }
         out.extend(self.announce_turn(id, now));
-        (Some(id), out)
+        Ok(out)
     }
 
     fn turn_seconds(&self) -> u32 {

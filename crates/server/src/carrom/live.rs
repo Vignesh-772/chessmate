@@ -137,9 +137,9 @@ async fn apply(state: &CarromState, mut out: Vec<Out>, mut finished: Vec<Finishe
             let Effect::ChargeRoomCard {
                 room_id,
                 host,
-                game,
+                match_id,
             } = effect;
-            let result = match store::charge_room_card(&state.db, host, room_id, game).await {
+            let result = match store::charge_room_card(&state.db, host, room_id, match_id).await {
                 Ok(store::Charge::Charged) => ChargeResult::Charged,
                 Ok(store::Charge::AlreadyCharged) => ChargeResult::AlreadyCharged,
                 Ok(store::Charge::NoCards) => ChargeResult::NoCards,
@@ -152,7 +152,7 @@ async fn apply(state: &CarromState, mut out: Vec<Out>, mut finished: Vec<Finishe
                 notify_wallet(state, host).await;
             }
             let mut hub = state.live.hub.lock().await;
-            out.extend(hub.room_charged(room_id, result, now_ms()));
+            out.extend(hub.room_charged(room_id, match_id, result, now_ms()));
             finished.extend(hub.take_finished());
         }
     }

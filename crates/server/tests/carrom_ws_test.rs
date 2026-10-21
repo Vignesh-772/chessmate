@@ -22,6 +22,7 @@ struct Server {
     base: String,
     pool: PgPool,
     db_name: String,
+    state: CarromState,
 }
 
 impl Server {
@@ -36,7 +37,8 @@ impl Server {
 
         let state = CarromState::new(pool.clone(), b"carrom-ws-test", Duration::ZERO);
         server::carrom::live::spawn_caretaker(state.clone());
-        let app = axum::Router::new().nest("/carrom/v1", server::carrom::api::router(state));
+        let app =
+            axum::Router::new().nest("/carrom/v1", server::carrom::api::router(state.clone()));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
@@ -46,7 +48,14 @@ impl Server {
             base,
             pool,
             db_name,
+            state,
         }
+    }
+
+    /// What a deploy does to the hub: every lobby, match and count it held
+    /// is gone. The database is untouched.
+    async fn restart_hub(&self) {
+        *self.state.live.hub.lock().await = server::carrom::hub::CarromHub::default();
     }
 
     async fn post(
@@ -438,6 +447,86 @@ async fn a_room_charges_one_card_at_its_first_start_and_deals_both_players() {
         matches!(wallet, ServerMsg::WalletUpdate { room_cards: 0, .. }),
         "starting the room spent the host's one card: {wallet:?}"
     );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_room_game_after_a_server_restart_is_charged_its_own_card() {
+    let server = Server::start().await;
+    let (host, guest) = (server.guest("Host").await, server.guest("Guest").await);
+    let host_id: Uuid = server.get("/me", &host).await.1["user"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    sqlx::query(
+        "insert into ledger (user_id, delta_room_cards, reason, idempotency_key) \
+         values ($1, 2, 'admin', 'test:two-cards')",
+    )
+    .bind(host_id)
+    .execute(&server.pool)
+    .await
+    .unwrap();
+    let (_, room) = server
+        .post(
+            "/rooms",
+            Some(&host),
+            serde_json::json!({"seats": 2, "mode": "freestyle"}),
+        )
+        .await;
+    let code = room["code"].clone();
+    let room_id = room["room_id"].as_str().unwrap().to_owned();
+    let full = |m: &ServerMsg| matches!(m, ServerMsg::RoomUpdate { seats, .. } if seats.iter().all(|s| s.player.is_some()));
+    let play_one = |mut sh: Socket, mut sg: Socket| {
+        let room_id = room_id.clone();
+        async move {
+            sh.until("full room_update", full).await;
+            sh.send(&ClientMsg::RoomStart { room_id }).await;
+            sg.until("match_found", |m| matches!(m, ServerMsg::MatchFound { .. }))
+                .await;
+            sg.send(&ClientMsg::Resign).await;
+            sh.until("game_over", |m| matches!(m, ServerMsg::GameOver { .. }))
+                .await;
+        }
+    };
+
+    let (sh, sg) = (server.socket(&host).await, server.socket(&guest).await);
+    let (status, _) = server
+        .post(
+            "/rooms/join",
+            Some(&guest),
+            serde_json::json!({"code": code}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    play_one(sh, sg).await;
+
+    server.restart_hub().await;
+    let (sh, sg) = (server.socket(&host).await, server.socket(&guest).await);
+    // The guest's app joins again by code, which rebuilds the lobby.
+    let (status, _) = server
+        .post(
+            "/rooms/join",
+            Some(&guest),
+            serde_json::json!({"code": code}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    play_one(sh, sg).await;
+
+    let (charges,): (i64,) =
+        sqlx::query_as("select count(*) from ledger where user_id = $1 and reason = 'room_start'")
+            .bind(host_id)
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        charges, 2,
+        "the game after the restart paid its own card; a key counted from zero again \
+         would have been the first game's, and the second game would have started free"
+    );
+    let (_, wallet) = server.get("/wallet", &host).await;
+    assert_eq!(wallet["room_cards"], 0, "two games, two cards: {wallet}");
     server.stop().await;
 }
 
