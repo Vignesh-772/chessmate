@@ -539,21 +539,24 @@ pub async fn award_win(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Charge {
     Charged,
-    /// This game of the room was paid for already (a retried start).
+    /// This match of the room was paid for already (a retried start).
     AlreadyCharged,
     NoCards,
 }
 
-/// Takes one room card from the host for game `game` (1, 2, …) of a room.
-/// Every match costs a card; the key makes a retried start pay once.
+/// Takes one room card from the host for the room's match `match_id`. Every
+/// match costs a card; the key makes a retried start pay once. It is the
+/// match's id, minted by the hub, rather than a count of the room's games:
+/// the hub forgets its counts on a restart, and the next game would have
+/// replayed a key already paid and started free.
 pub async fn charge_room_card(
     pool: &PgPool,
     host: Uuid,
     room: Uuid,
-    game: u32,
+    match_id: Uuid,
 ) -> Result<Charge, StoreError> {
     let mut conn = pool.acquire().await?;
-    let key = format!("room:{room}:game:{game}");
+    let key = format!("room:{room}:match:{match_id}");
     let room_ref = room.to_string();
     match post(
         &mut conn,

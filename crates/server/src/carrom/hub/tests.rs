@@ -863,6 +863,27 @@ fn start(hub: &mut CarromHub, n: u128, now: u64) -> Vec<Out> {
     )
 }
 
+/// The match a room start asked a card for.
+fn charge_of(out: &[Out]) -> Uuid {
+    match out {
+        [Out::Effect(Effect::ChargeRoomCard { match_id, .. })] => *match_id,
+        _ => panic!("a start that passed its checks asks for one card and nothing else: {out:?}"),
+    }
+}
+
+/// Starts the room as user 1 and answers the card charge with `result`.
+fn start_charged(hub: &mut CarromHub, result: ChargeResult, now: u64) -> (Uuid, Vec<Out>) {
+    let match_id = charge_of(&start(hub, 1, now));
+    (match_id, hub.room_charged(ROOM, match_id, result, now + 10))
+}
+
+fn dealt_match(out: &[Out], n: u128) -> Option<String> {
+    to(out, n).into_iter().find_map(|m| match m {
+        ServerMsg::MatchFound { match_id, .. } => Some(match_id),
+        _ => None,
+    })
+}
+
 #[test]
 fn a_room_update_shows_every_seat_and_who_is_present() {
     let mut hub = CarromHub::default();
@@ -922,18 +943,24 @@ fn the_first_room_start_asks_for_a_room_card_before_dealing() {
     online(&mut hub, 2, 0);
     hub.sync_room(room(&[1, 2], 2), Vec::new());
     let out = start(&mut hub, 1, 10);
+    let match_id = charge_of(&out);
     assert_eq!(
         out,
         vec![Out::Effect(Effect::ChargeRoomCard {
             room_id: ROOM,
             host: user(1),
-            game: 1,
+            match_id,
         })],
         "nothing is dealt until the card is paid for"
     );
     assert!(!hub.is_playing(user(1)));
 
-    let dealt = hub.room_charged(ROOM, ChargeResult::Charged, 20);
+    let dealt = hub.room_charged(ROOM, match_id, ChargeResult::Charged, 20);
+    assert_eq!(
+        dealt_match(&dealt, 1),
+        Some(match_id.to_string()),
+        "the match dealt is the one the card was charged for"
+    );
     for n in 1..=2 {
         let code = to(&dealt, n).into_iter().find_map(|m| match m {
             ServerMsg::MatchFound { room_code, .. } => Some(room_code),
@@ -954,8 +981,7 @@ fn a_host_with_no_room_cards_is_told_and_nothing_starts() {
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
     hub.sync_room(room(&[1, 2], 2), Vec::new());
-    start(&mut hub, 1, 10);
-    let out = hub.room_charged(ROOM, ChargeResult::NoCards, 20);
+    let (_, out) = start_charged(&mut hub, ChargeResult::NoCards, 10);
     assert!(
         matches!(to(&out, 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "no_room_cards"),
         "{out:?}"
@@ -976,8 +1002,7 @@ fn every_match_in_a_room_uses_a_room_card_and_counts_on_its_scoreboard() {
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
     hub.sync_room(room(&[1, 2], 2), Vec::new());
-    start(&mut hub, 1, 10);
-    hub.room_charged(ROOM, ChargeResult::Charged, 20);
+    let (first, _) = start_charged(&mut hub, ChargeResult::Charged, 10);
     let after = send(&mut hub, 2, ClientMsg::Resign, 30);
     assert!(
         !hub.room_in_play(ROOM),
@@ -995,15 +1020,94 @@ fn every_match_in_a_room_uses_a_room_card_and_counts_on_its_scoreboard() {
         "the host won (the other resigned); both played one game"
     );
 
-    let again = start(&mut hub, 1, 40);
-    assert_eq!(
-        again,
-        vec![Out::Effect(Effect::ChargeRoomCard {
-            room_id: ROOM,
-            host: user(1),
-            game: 2,
-        })],
+    let again = charge_of(&start(&mut hub, 1, 40));
+    assert_ne!(
+        again, first,
         "the second match asks for its own card (the owner's rule: every match uses one)"
+    );
+}
+
+#[test]
+fn a_room_that_cannot_be_dealt_is_refused_before_its_card_is_charged() {
+    let mut hub = CarromHub::default();
+    for n in 1..=3 {
+        online(&mut hub, n, 0);
+    }
+    // Full, but not a table carrom-core deals: Classic is white against black.
+    let three = RoomSnapshot {
+        mode: Mode::Classic,
+        ..room(&[1, 2, 3], 3)
+    };
+    hub.sync_room(three, Vec::new());
+    let out = start(&mut hub, 1, 10);
+    assert!(
+        !out.iter().any(|o| matches!(o, Out::Effect(_))),
+        "no card may be charged for a game that cannot be dealt: {out:?}"
+    );
+    assert!(
+        matches!(to(&out, 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "bad_players"),
+        "the host is told why it did not start: {out:?}"
+    );
+}
+
+#[test]
+fn a_start_refused_after_its_card_was_charged_is_retried_on_the_same_card() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    online(&mut hub, 2, 0);
+    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    let paid = charge_of(&start(&mut hub, 1, 10));
+    // The guest leaves while the charge is out.
+    hub.sync_room(room(&[1], 2), Vec::new());
+    let out = hub.room_charged(ROOM, paid, ChargeResult::Charged, 20);
+    assert!(
+        matches!(to(&out, 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "room_not_full"),
+        "the host hears why nothing started: {out:?}"
+    );
+    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    let retry = charge_of(&start(&mut hub, 1, 30));
+    assert_eq!(
+        retry, paid,
+        "the retry asks under the paid match's key, so the card is not taken twice"
+    );
+    let dealt = hub.room_charged(ROOM, retry, ChargeResult::AlreadyCharged, 40);
+    assert_eq!(dealt_match(&dealt, 2), Some(paid.to_string()));
+}
+
+#[test]
+fn a_lobby_rebuilt_after_a_restart_charges_its_next_match_under_a_new_key() {
+    let mut before = CarromHub::default();
+    online(&mut before, 1, 0);
+    online(&mut before, 2, 0);
+    before.sync_room(room(&[1, 2], 2), Vec::new());
+    let (paid, _) = start_charged(&mut before, ChargeResult::Charged, 10);
+
+    // A restart: a new hub, rebuilt from the database by the next REST call.
+    let mut after = CarromHub::default();
+    online(&mut after, 1, 0);
+    online(&mut after, 2, 0);
+    after.sync_room(room(&[1, 2], 2), Vec::new());
+    assert_ne!(
+        charge_of(&start(&mut after, 1, 10)),
+        paid,
+        "a key counted from zero again would be one already paid, and the game would start free"
+    );
+}
+
+#[test]
+fn a_charge_for_a_start_the_lobby_never_asked_for_starts_nothing() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    online(&mut hub, 2, 0);
+    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    let paid = charge_of(&start(&mut hub, 1, 10));
+    // Closed and opened again while the charge was out.
+    hub.close_room(ROOM);
+    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    let out = hub.room_charged(ROOM, paid, ChargeResult::Charged, 20);
+    assert!(
+        out.is_empty() && !hub.is_playing(user(1)),
+        "nobody pressed start in this lobby: {out:?}"
     );
 }
 
@@ -1013,8 +1117,7 @@ fn a_room_match_finishes_as_a_friendly_and_a_quick_match_as_quick() {
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
     hub.sync_room(room(&[1, 2], 2), Vec::new());
-    start(&mut hub, 1, 10);
-    hub.room_charged(ROOM, ChargeResult::Charged, 20);
+    start_charged(&mut hub, ChargeResult::Charged, 10);
     send(&mut hub, 2, ClientMsg::Resign, 30);
     let room_match = hub.take_finished();
     assert_eq!(
