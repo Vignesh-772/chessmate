@@ -239,8 +239,9 @@ and none of these improve on a retry.
   memory: after a restart the next game replayed `game:1` and started free.
 - **A room in use stays open.** Each game that starts or ends in a room
   pushes its expiry to `rooms.idle_minutes` from then (`store::touch_room`),
-  and the expiry sweep (every minute) skips rooms with a game in play. A room
-  that closes tells the members still in its lobby `error{code:
+  and the expiry sweep (every minute) skips rooms with a game in play or a
+  start waiting on its room card (closed then, the charge would pay for a
+  game never dealt). A room that closes tells the members still in its lobby `error{code:
   "room_closed"}` with the reason in `message`: it expired after so many
   minutes without a game, a moderator closed it, or everyone left. Before 21
   October 2026 rooms closed at creation plus `idle_minutes` even mid-game,

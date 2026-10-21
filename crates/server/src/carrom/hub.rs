@@ -477,13 +477,15 @@ impl CarromHub {
         self.online.get(&user).map(|p| p.conn)
     }
 
-    /// Every room with a game running now, which the expiry sweep must
-    /// leave open however old they are.
+    /// Every room with a game running now, or one whose start is waiting on
+    /// its room card, which the expiry sweep must leave open however old they
+    /// are: a room closed while its card is charged loses the lobby, and the
+    /// charge comes back to nothing, so the host pays for a game never dealt.
     #[must_use]
     pub fn rooms_in_play(&self) -> Vec<Uuid> {
         self.lobbies
             .iter()
-            .filter(|(_, l)| l.match_id.is_some())
+            .filter(|(_, l)| l.match_id.is_some() || l.starting)
             .map(|(&id, _)| id)
             .collect()
     }
