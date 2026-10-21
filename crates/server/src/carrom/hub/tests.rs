@@ -6,6 +6,7 @@ use carrom_core::{GameConfig, GameState, Mode, state_hash};
 use uuid::Uuid;
 
 use super::*;
+use crate::carrom::versions::Rules;
 
 /// Straight up the middle at full power: legal from the opening and certain
 /// to touch the pack.
@@ -28,9 +29,14 @@ fn profile(n: u128) -> Profile {
     }
 }
 
-/// User `n` connected on connection `n`.
+/// User `n` connected on connection `n`, from an app on the newest rules.
 fn online(hub: &mut CarromHub, n: u128, now: u64) -> Vec<Out> {
-    hub.connect(user(n), n as ConnId, profile(n), now)
+    online_on(hub, n, Rules::NEWEST, now)
+}
+
+/// User `n` connected on connection `n`, from an app on `rules`.
+fn online_on(hub: &mut CarromHub, n: u128, rules: Rules, now: u64) -> Vec<Out> {
+    hub.connect(user(n), n as ConnId, profile(n), rules, now)
 }
 
 fn send(hub: &mut CarromHub, n: u128, msg: ClientMsg, now: u64) -> Vec<Out> {
@@ -196,14 +202,21 @@ fn leaving_the_queue_means_never_being_matched_from_it() {
 }
 
 #[test]
-fn only_two_or_four_players_can_queue() {
-    let mut hub = CarromHub::default();
-    online(&mut hub, 1, 0);
-    let out = send(&mut hub, 1, queue(Mode::Freestyle, 3), 0);
-    assert!(
-        matches!(to(&out, 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "bad_players"),
-        "carrom-core plays 2 or 4 and would panic on 3: {out:?}"
-    );
+fn quick_match_queues_two_or_four_and_three_play_only_in_rooms() {
+    for (rules, mode) in [
+        (Rules::V1, Mode::Freestyle),
+        (Rules::V2, Mode::Freestyle),
+        (Rules::V2, Mode::Classic),
+    ] {
+        let mut hub = CarromHub::default();
+        online_on(&mut hub, 1, rules, 0);
+        let out = send(&mut hub, 1, queue(mode, 3), 0);
+        assert!(
+            matches!(to(&out, 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "bad_players"),
+            "{rules:?} {mode:?}: no three-player queue yet (owner, 21 October 2026), and rules 1 \
+             would panic on 3: {out:?}"
+        );
+    }
 }
 
 #[test]
@@ -495,7 +508,7 @@ fn a_player_back_inside_the_grace_gets_state_resume_first_and_play_goes_on() {
     let mut hub = CarromHub::default();
     matched(&mut hub, Mode::Freestyle, 2, 0);
     hub.disconnect(user(2), 2, 1_000);
-    let back = hub.connect(user(2), 22, profile(2), 50_000);
+    let back = hub.connect(user(2), 22, profile(2), Rules::NEWEST, 50_000);
     let first = to(&back, 2).into_iter().next();
     assert!(
         matches!(first, Some(ServerMsg::StateResume { you: 1, .. })),
@@ -777,7 +790,7 @@ fn an_emote_is_relayed_to_the_others() {
 fn a_second_connection_closes_the_first_with_4005() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
-    let out = hub.connect(user(1), 99, profile(1), 10);
+    let out = hub.connect(user(1), 99, profile(1), Rules::NEWEST, 10);
     assert!(
         out.contains(&Out::Close {
             conn: 1,
@@ -797,7 +810,7 @@ fn a_second_connection_closes_the_first_with_4005() {
 fn a_replaced_connection_closing_does_not_disconnect_the_player() {
     let mut hub = CarromHub::default();
     matched(&mut hub, Mode::Freestyle, 2, 0);
-    hub.connect(user(2), 22, profile(2), 100);
+    hub.connect(user(2), 22, profile(2), Rules::NEWEST, 100);
     // The old socket's teardown arrives after the new one connected.
     let out = hub.disconnect(user(2), 2, 200);
     assert!(
@@ -819,7 +832,7 @@ fn a_replaced_connection_closing_does_not_disconnect_the_player() {
 fn messages_from_a_replaced_connection_are_ignored() {
     let mut hub = CarromHub::default();
     matched(&mut hub, Mode::Freestyle, 2, 0);
-    hub.connect(user(1), 11, profile(1), 100);
+    hub.connect(user(1), 11, profile(1), Rules::NEWEST, 100);
     assert!(
         hub.handle(user(1), 1, shoot(0), 150).is_empty(),
         "the old socket no longer speaks for the player"
@@ -849,6 +862,7 @@ fn room(members: &[u128], seats: u8) -> RoomSnapshot {
         seats,
         mode: Mode::Freestyle,
         members: members.iter().map(|&n| user(n)).collect(),
+        rules: Rules::NEWEST,
     }
 }
 
@@ -858,6 +872,7 @@ fn start(hub: &mut CarromHub, n: u128, now: u64) -> Vec<Out> {
         n,
         ClientMsg::RoomStart {
             room_id: ROOM.to_string(),
+            mode: None,
         },
         now,
     )
@@ -1243,4 +1258,595 @@ fn a_missed_ending_is_forgotten_after_the_grace_period() {
         game_over(&online(&mut hub, 2, 4_000 + grace), 2).is_none(),
         "a result older than the grace period is not replayed to a new session"
     );
+}
+
+// ---- rules versions -----------------------------------------------------
+
+/// The same game played straight on the core a match should be on, to check
+/// the hub against. Never compares the cores with each other: whether rules 1
+/// and 2 play a shot alike is not the hub's business.
+enum Direct {
+    V1(carrom_core_v1::GameState),
+    V2(GameState),
+}
+
+impl Direct {
+    fn new(rules: Rules, mode: Mode, players: u8) -> Self {
+        match rules {
+            Rules::V1 => {
+                let mode: carrom_core_v1::Mode =
+                    serde_json::from_value(serde_json::to_value(mode).unwrap()).unwrap();
+                Self::V1(carrom_core_v1::GameState::new(
+                    carrom_core_v1::GameConfig::new(mode, players),
+                ))
+            }
+            Rules::V2 => Self::V2(GameState::new(GameConfig::new(mode, players))),
+        }
+    }
+
+    fn v1_shot(shot: &ShotInput) -> carrom_core_v1::ShotInput {
+        carrom_core_v1::ShotInput {
+            place: shot.place,
+            dir_x: shot.dir_x,
+            dir_y: shot.dir_y,
+            power: shot.power,
+        }
+    }
+
+    /// Whose strike, and its number.
+    fn turn(&self) -> (u8, u32) {
+        match self {
+            Self::V1(g) => (g.turn, g.shot_number),
+            Self::V2(g) => (g.turn, g.shot_number),
+        }
+    }
+
+    /// A strike this core takes now, varied by `n` so a game moves on: full
+    /// power from a free spot on the baseline, at an angle.
+    fn strike(&self, n: u32) -> ShotInput {
+        let half = match self {
+            Self::V1(_) => carrom_core_v1::params::PARAMS.baseline_half,
+            Self::V2(_) => carrom_core::params::PARAMS.baseline_half,
+        };
+        let dir_x = (i64::from(n * 37 % 21) - 10) * 90;
+        [0i64, 4, -4, 8, -8, 2, -2, 6, -6, 1, -1, 3, -3, 5, -5, 7, -7]
+            .into_iter()
+            .map(|j| ShotInput {
+                place: half * j / 8,
+                dir_x,
+                dir_y: 1000,
+                power: 1000,
+            })
+            .find(|shot| match self {
+                Self::V1(g) => g.validate(&Self::v1_shot(shot)).is_ok(),
+                Self::V2(g) => g.validate(shot).is_ok(),
+            })
+            .expect("some spot on the baseline is free")
+    }
+
+    /// Plays it; the state as JSON and its hash, by this core.
+    fn play(&mut self, shot: &ShotInput) -> (serde_json::Value, String) {
+        match self {
+            Self::V1(g) => {
+                carrom_core_v1::apply_shot(g, &Self::v1_shot(shot), |_, _| {}).unwrap();
+                (
+                    serde_json::to_value(&*g).unwrap(),
+                    carrom_core_v1::state_hash(g),
+                )
+            }
+            Self::V2(g) => {
+                carrom_core::apply_shot(g, shot, |_, _| {}).unwrap();
+                (serde_json::to_value(&*g).unwrap(), state_hash(g))
+            }
+        }
+    }
+}
+
+/// `match_found`'s `rules` and `kind` for user `n`.
+fn found_as(out: &[Out], n: u128) -> Option<(Option<u32>, Option<wire::MatchKind>, GameState)> {
+    to(out, n).into_iter().find_map(|m| match m {
+        ServerMsg::MatchFound {
+            rules, kind, state, ..
+        } => Some((rules, kind, state)),
+        _ => None,
+    })
+}
+
+/// Plays the match `seats` (users, in seat order) are in to its end, each
+/// strike by whoever is on turn, checking every result against `direct`.
+/// Returns the winners and how many strikes it took.
+fn play_out(hub: &mut CarromHub, seats: &[u128], mut direct: Direct) -> (Vec<u8>, u32) {
+    let mut now = 10_000;
+    for n in 0..2_000 {
+        let (shooter, turn) = direct.turn();
+        let shot = direct.strike(n);
+        let out = send(
+            hub,
+            seats[usize::from(shooter)],
+            ClientMsg::Shoot { turn, shot },
+            now,
+        );
+        let (state, hash) = direct.play(&shot);
+        let watcher = seats[(usize::from(shooter) + 1) % seats.len()];
+        let result = to(&out, watcher).into_iter().find_map(|m| match m {
+            ServerMsg::ShotResult { state, hash, .. } => Some((state, hash)),
+            _ => None,
+        });
+        let (sent, sent_hash) =
+            result.unwrap_or_else(|| panic!("strike {n} is played and broadcast: {out:?}"));
+        assert_eq!(
+            sent_hash, hash,
+            "strike {n}: the hash is the match's own core's, which a phone on that version checks"
+        );
+        assert_eq!(
+            serde_json::to_value(&sent).unwrap(),
+            state,
+            "strike {n}: the state sent is the match's own core's"
+        );
+        if let Some((winners, reason)) = game_over(&out, watcher) {
+            assert_eq!(reason, EndReason::Finished, "the board ended it");
+            return (winners, n + 1);
+        }
+        now += 1_000;
+    }
+    panic!("2000 strikes and the game has not ended");
+}
+
+#[test]
+fn apps_on_different_rules_versions_never_share_a_queue() {
+    let mut hub = CarromHub::default();
+    online_on(&mut hub, 1, Rules::V1, 0);
+    online_on(&mut hub, 2, Rules::V2, 0);
+    send(&mut hub, 1, queue(Mode::Freestyle, 2), 0);
+    let out = send(&mut hub, 2, queue(Mode::Freestyle, 2), 10);
+    assert!(
+        out.is_empty() && !hub.is_playing(user(1)),
+        "a rules-1 app and a rules-2 app would replay every shot apart: {out:?}"
+    );
+    online_on(&mut hub, 3, Rules::V1, 0);
+    let out = send(&mut hub, 3, queue(Mode::Freestyle, 2), 20);
+    assert!(
+        dealt_match(&out, 1).is_some() && dealt_match(&out, 3).is_some(),
+        "the two rules-1 apps meet: {out:?}"
+    );
+    assert!(!hub.is_playing(user(2)), "the rules-2 app is still waiting");
+}
+
+#[test]
+fn a_rules_one_app_and_a_newest_app_each_play_a_whole_game_on_their_own_core() {
+    let mut hub = CarromHub::default();
+    for (pair, rules) in [([1, 2], Rules::V1), ([3, 4], Rules::V2)] {
+        let mut out = Vec::new();
+        for n in pair {
+            online_on(&mut hub, n, rules, 0);
+            out = send(&mut hub, n, queue(Mode::Freestyle, 2), 0);
+        }
+        let (told, kind, state) = found_as(&out, pair[0]).expect("dealt");
+        assert_eq!(
+            told,
+            Some(rules.number()),
+            "match_found says the version the match is played on"
+        );
+        assert_eq!(kind, Some(wire::MatchKind::Quick));
+        assert_eq!(
+            serde_json::to_value(&state).unwrap(),
+            match Direct::new(rules, Mode::Freestyle, 2) {
+                Direct::V1(g) => serde_json::to_value(g).unwrap(),
+                Direct::V2(g) => serde_json::to_value(g).unwrap(),
+            },
+            "the opening is the version's own"
+        );
+    }
+    let v1_match = hub.playing[&user(1)];
+    let v2_match = hub.playing[&user(3)];
+    assert_eq!(
+        hub.matches[&v1_match].table.played_by(),
+        carrom_core_v1::params::RULES_VERSION,
+        "the rules-1 apps' game is held by carrom-core-v1"
+    );
+    assert_eq!(
+        hub.matches[&v2_match].table.played_by(),
+        carrom_core::params::RULES_VERSION,
+        "the newest apps' game is held by carrom-core"
+    );
+
+    let (v1_winners, v1_strikes) = play_out(
+        &mut hub,
+        &[1, 2],
+        Direct::new(Rules::V1, Mode::Freestyle, 2),
+    );
+    let (v2_winners, v2_strikes) = play_out(
+        &mut hub,
+        &[3, 4],
+        Direct::new(Rules::V2, Mode::Freestyle, 2),
+    );
+    assert!(!v1_winners.is_empty() && !v2_winners.is_empty());
+    assert!(
+        v1_strikes >= 10 && v2_strikes >= 10,
+        "two whole games, to a cleared board or the target: {v1_strikes} and {v2_strikes} strikes"
+    );
+    let finished = hub.take_finished();
+    assert_eq!(finished.len(), 2, "both are recorded");
+}
+
+#[test]
+fn a_socket_that_names_no_version_is_on_rules_one() {
+    // ws.rs reads an absent `rules` as this, the version every build before
+    // versions plays; its match is then dealt on carrom-core-v1.
+    let rules = Rules::named(None).unwrap();
+    assert_eq!(rules.number(), carrom_core_v1::params::RULES_VERSION);
+    let mut hub = CarromHub::default();
+    let mut out = Vec::new();
+    for n in 1..=2 {
+        online_on(&mut hub, n, rules, 0);
+        out = send(&mut hub, n, queue(Mode::Classic, 2), 0);
+    }
+    assert_eq!(
+        found_as(&out, 2).map(|f| f.0),
+        Some(Some(carrom_core_v1::params::RULES_VERSION))
+    );
+}
+
+#[test]
+fn an_app_updated_mid_game_hears_rules_mismatch_and_its_seat_stays_away() {
+    let mut hub = CarromHub::default();
+    for n in 1..=2 {
+        online_on(&mut hub, n, Rules::V1, 0);
+        send(&mut hub, n, queue(Mode::Freestyle, 2), 0);
+    }
+    // Player 2 updates the app, which reconnects on the newer version.
+    let back = hub.connect(user(2), 22, profile(2), Rules::V2, 1_000);
+    let told = to(&back, 2);
+    assert!(
+        matches!(told.as_slice(), [ServerMsg::Error { code, .. }] if code == "rules_mismatch"),
+        "no state_resume: the new app cannot replay the old game's shots: {told:?}"
+    );
+    assert!(
+        to(&back, 1).contains(&ServerMsg::PlayerDisconnected {
+            player: 1,
+            grace_seconds: 60
+        }),
+        "the opponent sees the seat away, as for any absence"
+    );
+
+    let shot = send(&mut hub, 1, shoot(0), 2_000);
+    assert!(
+        to(&shot, 2).is_empty(),
+        "the new app is sent nothing of a game it cannot play: {shot:?}"
+    );
+    let theirs = hub.handle(user(2), 22, shoot(1), 3_000);
+    assert!(
+        matches!(to(&theirs, 2).as_slice(), [ServerMsg::Error { code, .. }] if code == "rules_mismatch"),
+        "and cannot shoot in it: {theirs:?}"
+    );
+    hub.disconnect(user(2), 22, 30_000);
+    assert!(
+        game_over(&hub.tick(59_999), 1).is_none(),
+        "going again does not restart the grace, nor end it early"
+    );
+    assert_eq!(
+        game_over(&hub.tick(61_000), 1),
+        Some((vec![0], EndReason::Abandoned)),
+        "the grace runs out from when the old app left, then the seat forfeits"
+    );
+}
+
+#[test]
+fn a_member_whose_app_is_on_another_version_is_taken_out_of_the_room() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    let out = online_on(&mut hub, 2, Rules::V1, 10);
+    assert!(
+        matches!(
+            to(&out, 2).as_slice(),
+            [ServerMsg::Error { code, message }] if code == "rules_mismatch" && message.contains("rules 2; your app plays 1")
+        ),
+        "the member is told, with both numbers: {out:?}"
+    );
+    assert!(
+        out.contains(&Out::Effect(Effect::LeaveRoom {
+            room_id: ROOM,
+            user: user(2)
+        })),
+        "and leaves the room in the database, as DELETE /rooms/{{id}} would: {out:?}"
+    );
+    let lobby = to(&out, 1).into_iter().find_map(|m| match m {
+        ServerMsg::RoomUpdate { seats, .. } => Some(seats),
+        _ => None,
+    });
+    assert!(
+        lobby.is_some_and(|seats| seats[1].player.is_none()),
+        "the host sees the seat free again"
+    );
+    assert!(
+        matches!(to(&start(&mut hub, 1, 20), 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "room_not_full"),
+        "and cannot start with a player who could not play"
+    );
+}
+
+#[test]
+fn a_room_start_with_a_member_on_another_version_is_refused_before_the_card() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    online(&mut hub, 2, 0);
+    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    // However they got there, a member whose socket is on another version is
+    // never dealt in: the last check before a card is charged.
+    hub.online.get_mut(&user(2)).unwrap().rules = Rules::V1;
+    let out = start(&mut hub, 1, 10);
+    assert!(
+        !out.iter().any(|o| matches!(o, Out::Effect(_))),
+        "nothing is charged: {out:?}"
+    );
+    assert!(
+        matches!(
+            to(&out, 1).as_slice(),
+            [ServerMsg::Error { code, message }] if code == "rules_mismatch" && message.contains("rules 1; this room plays 2")
+        ),
+        "the host is told who, with both numbers: {out:?}"
+    );
+}
+
+#[test]
+fn a_room_plays_its_own_version_and_says_so() {
+    let mut hub = CarromHub::default();
+    online_on(&mut hub, 1, Rules::V1, 0);
+    online_on(&mut hub, 2, Rules::V1, 0);
+    hub.sync_room(
+        RoomSnapshot {
+            rules: Rules::V1,
+            ..room(&[1, 2], 2)
+        },
+        Vec::new(),
+    );
+    let (_, dealt) = start_charged(&mut hub, ChargeResult::Charged, 10);
+    let (rules, kind, _) = found_as(&dealt, 2).expect("dealt");
+    assert_eq!(rules, Some(carrom_core_v1::params::RULES_VERSION));
+    assert_eq!(
+        kind,
+        Some(wire::MatchKind::Friendly),
+        "a room's game is a friendly"
+    );
+}
+
+// ---- three players --------------------------------------------------------
+
+/// The three-player match dealt from `out` to user 1.
+fn three_dealt(out: &[Out]) -> GameState {
+    let (_, _, state) = found_as(out, 1).unwrap_or_else(|| panic!("dealt: {out:?}"));
+    state
+}
+
+#[test]
+fn a_three_seat_freestyle_room_starts_with_three() {
+    let mut hub = CarromHub::default();
+    for n in 1..=3 {
+        online(&mut hub, n, 0);
+    }
+    hub.sync_room(room(&[1, 2, 3], 3), Vec::new());
+    let (_, dealt) = start_charged(&mut hub, ChargeResult::Charged, 10);
+    let state = three_dealt(&dealt);
+    assert_eq!(state.config.players, 3);
+    assert_eq!(state.config.mode, Mode::Freestyle);
+    for n in 1..=3 {
+        assert!(hub.is_playing(user(n)), "player {n} is dealt in");
+    }
+}
+
+#[test]
+fn three_of_a_four_seat_freestyle_room_start_as_three() {
+    let mut hub = CarromHub::default();
+    for n in 1..=3 {
+        online(&mut hub, n, 0);
+    }
+    hub.sync_room(room(&[1, 2, 3], 4), Vec::new());
+    let (_, dealt) = start_charged(&mut hub, ChargeResult::Charged, 10);
+    let state = three_dealt(&dealt);
+    assert_eq!(
+        (state.config.players, state.config.mode),
+        (3, Mode::Freestyle),
+        "the members present play, the empty fourth side sits out"
+    );
+    let players = to(&dealt, 3).into_iter().find_map(|m| match m {
+        ServerMsg::MatchFound { players, you, .. } => Some((players.len(), you)),
+        _ => None,
+    });
+    assert_eq!(players, Some((3, 2)), "in seat order: bottom, right, top");
+}
+
+#[test]
+fn three_of_a_four_seat_classic_room_play_freestyle_only_when_asked() {
+    let mut hub = CarromHub::default();
+    for n in 1..=3 {
+        online(&mut hub, n, 0);
+    }
+    let classic = RoomSnapshot {
+        mode: Mode::Classic,
+        ..room(&[1, 2, 3], 4)
+    };
+    hub.sync_room(classic, Vec::new());
+    let out = start(&mut hub, 1, 10);
+    assert!(
+        !out.iter().any(|o| matches!(o, Out::Effect(_))),
+        "a Classic room never turns into Freestyle unasked, and costs nothing to refuse: {out:?}"
+    );
+    assert!(
+        matches!(
+            to(&out, 1).as_slice(),
+            [ServerMsg::Error { code, message }] if code == "bad_players" && message.contains("start as Freestyle")
+        ),
+        "{out:?}"
+    );
+
+    let asked = send(
+        &mut hub,
+        1,
+        ClientMsg::RoomStart {
+            room_id: ROOM.to_string(),
+            mode: Some(Mode::Freestyle),
+        },
+        20,
+    );
+    let match_id = charge_of(&asked);
+    let dealt = hub.room_charged(ROOM, match_id, ChargeResult::Charged, 30);
+    let state = three_dealt(&dealt);
+    assert_eq!(
+        (state.config.players, state.config.mode),
+        (3, Mode::Freestyle)
+    );
+
+    // The mode was for that game only.
+    for n in 1..=3 {
+        send(&mut hub, n, ClientMsg::Resign, 40);
+    }
+    hub.sync_room(
+        RoomSnapshot {
+            mode: Mode::Classic,
+            ..room(&[1, 2, 3, 4], 4)
+        },
+        vec![(user(4), profile(4))],
+    );
+    online(&mut hub, 4, 50);
+    let (_, dealt) = start_charged(&mut hub, ChargeResult::Charged, 60);
+    let state = found_as(&dealt, 1).expect("dealt").2;
+    assert_eq!(
+        (state.config.players, state.config.mode),
+        (4, Mode::Classic),
+        "the room keeps its own mode"
+    );
+}
+
+#[test]
+fn a_rules_one_room_cannot_start_three_of_four() {
+    let mut hub = CarromHub::default();
+    for n in 1..=3 {
+        online_on(&mut hub, n, Rules::V1, 0);
+    }
+    hub.sync_room(
+        RoomSnapshot {
+            rules: Rules::V1,
+            ..room(&[1, 2, 3], 4)
+        },
+        Vec::new(),
+    );
+    let out = send(
+        &mut hub,
+        1,
+        ClientMsg::RoomStart {
+            room_id: ROOM.to_string(),
+            mode: Some(Mode::Freestyle),
+        },
+        10,
+    );
+    assert!(
+        matches!(to(&out, 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "room_not_full"),
+        "rules 1 has no three-player game: {out:?}"
+    );
+}
+
+#[test]
+fn in_a_three_player_game_the_others_play_on_after_one_resigns() {
+    let mut hub = CarromHub::default();
+    for n in 1..=3 {
+        online(&mut hub, n, 0);
+    }
+    hub.sync_room(room(&[1, 2, 3], 3), Vec::new());
+    start_charged(&mut hub, ChargeResult::Charged, 10);
+    let out = send(&mut hub, 2, ClientMsg::Resign, 20);
+    assert!(game_over(&out, 1).is_none(), "two are left: play on");
+    let out = send(
+        &mut hub,
+        1,
+        ClientMsg::Shoot {
+            turn: 0,
+            shot: SOFT,
+        },
+        30,
+    );
+    assert_eq!(
+        has_turn(&out, 3).map(|(_, player, _)| player),
+        Some(2),
+        "seat 1 has gone, so a strike that sinks nothing passes play from seat 0 to seat 2"
+    );
+}
+
+/// Clears the board but for the queen's having been covered, so that the next
+/// strike that sinks nothing ends a Freestyle game on the scores.
+fn board_all_but_ended(scores: [i32; 4]) -> impl FnOnce(&mut GameState) {
+    move |state| {
+        for piece in state.pieces.iter_mut().skip(1) {
+            piece.on_board = false;
+        }
+        state.queen = carrom_core::Queen::Covered(0);
+        state.scores = scores;
+    }
+}
+
+/// A soft strike straight up from the middle of the baseline: it sinks nothing.
+const SOFT: ShotInput = ShotInput {
+    place: 0,
+    dir_x: 0,
+    dir_y: 1000,
+    power: 150,
+};
+
+#[test]
+fn a_freestyle_board_cleared_after_the_leader_left_goes_to_the_best_remaining_score() {
+    for players in [3u8, 4] {
+        let mut hub = CarromHub::default();
+        let members: Vec<u128> = (1..=u128::from(players)).collect();
+        for &n in &members {
+            online(&mut hub, n, 0);
+        }
+        hub.sync_room(room(&members, players), Vec::new());
+        start_charged(&mut hub, ChargeResult::Charged, 10);
+        let match_id = hub.playing[&user(1)];
+        // Seat 1 leads, then resigns; seats 0 and 2 tie for best of the rest.
+        let scores = [70, 150, 70, 20];
+        hub.matches
+            .get_mut(&match_id)
+            .unwrap()
+            .table
+            .rewrite(board_all_but_ended(scores));
+        send(&mut hub, 2, ClientMsg::Resign, 20);
+        let out = send(
+            &mut hub,
+            1,
+            ClientMsg::Shoot {
+                turn: 0,
+                shot: SOFT,
+            },
+            30,
+        );
+        assert_eq!(
+            game_over(&out, 1),
+            Some((vec![0, 2], EndReason::Finished)),
+            "{players} players: a seat that left never wins; the best score still in does, \
+             ties sharing (it used to end with nobody winning)"
+        );
+    }
+}
+
+#[test]
+fn a_freestyle_rules_winner_still_in_wins_as_before() {
+    let mut hub = CarromHub::default();
+    matched(&mut hub, Mode::Freestyle, 4, 0);
+    let match_id = hub.playing[&user(1)];
+    hub.matches
+        .get_mut(&match_id)
+        .unwrap()
+        .table
+        .rewrite(board_all_but_ended([150, 70, 70, 20]));
+    send(&mut hub, 4, ClientMsg::Resign, 20);
+    let out = send(
+        &mut hub,
+        1,
+        ClientMsg::Shoot {
+            turn: 0,
+            shot: SOFT,
+        },
+        30,
+    );
+    assert_eq!(game_over(&out, 1), Some((vec![0], EndReason::Finished)));
 }

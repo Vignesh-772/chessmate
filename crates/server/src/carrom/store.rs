@@ -592,6 +592,8 @@ pub struct Room {
     pub members: Vec<Uuid>,
     pub open: bool,
     pub expires_at: DateTime<Utc>,
+    /// The rules version of the app that opened it; only that version joins.
+    pub rules: u32,
 }
 
 type RoomRow = (
@@ -603,18 +605,19 @@ type RoomRow = (
     Vec<Uuid>,
     String,
     DateTime<Utc>,
+    i32,
 );
 
 /// The columns `to_room` reads, as a literal so queries can be built with
 /// `concat!` and stay `'static` (sqlx refuses runtime-built SQL by default).
 macro_rules! room_columns {
     () => {
-        "id, code, host_id, seats, mode, members, status, expires_at"
+        "id, code, host_id, seats, mode, members, status, expires_at, rules"
     };
 }
 
 fn to_room(row: RoomRow) -> Room {
-    let (id, code, host_id, seats, mode, members, status, expires_at) = row;
+    let (id, code, host_id, seats, mode, members, status, expires_at, rules) = row;
     Room {
         id,
         code,
@@ -624,6 +627,7 @@ fn to_room(row: RoomRow) -> Room {
         members,
         open: status == "open",
         expires_at,
+        rules: u32::try_from(rules).unwrap_or(1),
     }
 }
 
@@ -641,19 +645,21 @@ pub async fn create_room(
     host: Uuid,
     seats: u8,
     mode: &str,
+    rules: u32,
     expires_at: DateTime<Utc>,
 ) -> Result<Room, StoreError> {
     // Retried on a collision among open codes. Rare, but the failure mode is
     // somebody joining a stranger's room.
     for _ in 0..8 {
         let code = room_code(&mut rand::rng());
-        let inserted: Result<RoomRow, sqlx::Error> = sqlx::query_as(concat!("insert into rooms (id, code, host_id, seats, mode, members, expires_at) values ($1, $2, $3, $4, $5, array[$3]::uuid[], $6) returning ", room_columns!()))
+        let inserted: Result<RoomRow, sqlx::Error> = sqlx::query_as(concat!("insert into rooms (id, code, host_id, seats, mode, members, expires_at, rules) values ($1, $2, $3, $4, $5, array[$3]::uuid[], $6, $7) returning ", room_columns!()))
         .bind(Uuid::new_v4())
         .bind(&code)
         .bind(host)
         .bind(i16::from(seats))
         .bind(mode)
         .bind(expires_at)
+        .bind(i32::try_from(rules).unwrap_or(i32::MAX))
         .fetch_one(pool)
         .await;
         match inserted {
@@ -686,16 +692,25 @@ pub enum Join {
     AlreadyIn(Room),
     Full,
     NotFound,
+    /// The room plays another rules version than the caller's app; nothing
+    /// was taken, even by a member of it.
+    OtherRules(Room),
 }
 
-/// Takes a seat in an open room by code.
+/// Takes a seat in an open room by code, for an app on rules version `rules`.
 ///
 /// One UPDATE is both the check and the take, under the row lock, so two
 /// players cannot both take the last seat.
-pub async fn join_room(pool: &PgPool, code: &str, user: Uuid) -> Result<Join, StoreError> {
-    let joined: Option<RoomRow> = sqlx::query_as(concat!("update rooms set members = array_append(members, $2) where upper(code) = upper($1) and status = 'open' and expires_at > now() and not ($2 = any(members)) and cardinality(members) < seats returning ", room_columns!()))
+pub async fn join_room(
+    pool: &PgPool,
+    code: &str,
+    user: Uuid,
+    rules: u32,
+) -> Result<Join, StoreError> {
+    let joined: Option<RoomRow> = sqlx::query_as(concat!("update rooms set members = array_append(members, $2) where upper(code) = upper($1) and status = 'open' and expires_at > now() and not ($2 = any(members)) and cardinality(members) < seats and rules = $3 returning ", room_columns!()))
     .bind(code)
     .bind(user)
+    .bind(i32::try_from(rules).unwrap_or(i32::MAX))
     .fetch_optional(pool)
     .await?;
     if let Some(row) = joined {
@@ -711,6 +726,7 @@ pub async fn join_room(pool: &PgPool, code: &str, user: Uuid) -> Result<Join, St
     .await?;
     Ok(match existing.map(to_room) {
         None => Join::NotFound,
+        Some(room) if room.rules != rules => Join::OtherRules(room),
         Some(room) if room.members.contains(&user) => Join::AlreadyIn(room),
         Some(_) => Join::Full,
     })

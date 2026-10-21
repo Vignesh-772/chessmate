@@ -39,7 +39,7 @@ build() {
     ctx=$(mktemp -d)
     mkdir -p "$ctx/chessmate-platform" "$ctx/carrom-guys/unity/Assets/Carrom"
     rsync -a --exclude target "$repo"/{Cargo.toml,Cargo.lock,rust-toolchain.toml,crates,conformance} "$ctx/chessmate-platform/"
-    rsync -a --exclude target "$carrom"/{core-rs,conformance,docs} "$ctx/carrom-guys/"
+    rsync -a --exclude target "$carrom"/{core-rs,core-rs-v1,conformance,docs} "$ctx/carrom-guys/"
     rsync -a "$carrom/unity/Assets/Carrom/Resources" "$ctx/carrom-guys/unity/Assets/Carrom/"
     cp "$here/Dockerfile" "$ctx/Dockerfile"
     tag=$(git -C "$repo" rev-parse --short HEAD)-$(git -C "$carrom" rev-parse --short HEAD)

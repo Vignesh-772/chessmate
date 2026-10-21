@@ -18,6 +18,7 @@ use super::config::Gate;
 use super::hub::Profile;
 pub use super::live::Live;
 use super::live::{Frame, now_ms, run};
+use super::versions::Rules;
 use crate::config::Platform;
 
 /// A socket that has said nothing for this long is closed. The client pings
@@ -37,6 +38,9 @@ pub struct Connect {
     pub token: String,
     pub platform: Option<String>,
     pub build: Option<u32>,
+    /// The rules version the app plays. Absent from every build before
+    /// versions, which play rules 1 (api.md, "Rules versions").
+    pub rules: Option<u32>,
 }
 
 pub async fn handler(
@@ -53,6 +57,19 @@ pub async fn handler(
     {
         return refuse(ws, close_code::UPDATE_REQUIRED, "update required");
     }
+    // After the build floor, so a build that fails both is told to update.
+    // Its own close code, not 4001: the build may be current and this server
+    // the one behind, which the reason's numbers tell apart.
+    let rules = match Rules::named(connect.rules) {
+        Ok(rules) => rules,
+        Err(unsupported) => {
+            return refuse(
+                ws,
+                close_code::RULES_UNSUPPORTED,
+                unsupported.close_reason(),
+            );
+        }
+    };
     let claims = match state.jwt.verify_access(&connect.token) {
         Ok(claims) => claims,
         Err(crate::auth::jwt::TokenError::WrongApp { .. }) => {
@@ -77,7 +94,7 @@ pub async fn handler(
         name: account.display_name,
         striker_skin,
     };
-    ws.on_upgrade(move |socket| serve(socket, state, user, profile))
+    ws.on_upgrade(move |socket| serve(socket, state, user, profile, rules))
 }
 
 async fn restricted(state: &CarromState, user: Uuid) -> bool {
@@ -89,7 +106,8 @@ async fn restricted(state: &CarromState, user: Uuid) -> bool {
     matches!(row, Ok(Some((true,))))
 }
 
-fn refuse(ws: WebSocketUpgrade, code: u16, reason: &'static str) -> Response {
+fn refuse(ws: WebSocketUpgrade, code: u16, reason: impl Into<String>) -> Response {
+    let reason = reason.into();
     ws.on_upgrade(move |mut socket| async move {
         let _ = socket
             .send(Message::Close(Some(CloseFrame {
@@ -122,7 +140,7 @@ impl Bucket {
     }
 }
 
-async fn serve(socket: WebSocket, state: CarromState, user: Uuid, profile: Profile) {
+async fn serve(socket: WebSocket, state: CarromState, user: Uuid, profile: Profile, rules: Rules) {
     let (mut sink, mut stream) = socket.split();
     let conn = state.live.next_conn();
     let (tx, mut rx) = mpsc::unbounded_channel::<Frame>();
@@ -150,7 +168,10 @@ async fn serve(socket: WebSocket, state: CarromState, user: Uuid, profile: Profi
 
     // Registered before the hub hears of it, so the state_resume it answers
     // with has somewhere to go.
-    run(&state, |hub| hub.connect(user, conn, profile, now_ms())).await;
+    run(&state, |hub| {
+        hub.connect(user, conn, profile, rules, now_ms())
+    })
+    .await;
 
     let mut bucket = Bucket {
         tokens: RATE_BURST,

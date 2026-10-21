@@ -6,17 +6,18 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use carrom_core::ShotInput;
-use carrom_core::challenge::{self, ChallengeStatus};
+use carrom_core::challenge;
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::CarromState;
-use super::api::current_user;
+use super::api::{current_user, unsupported_rules};
 use super::live::notify_wallet;
 use super::progress::{self, Done, OfflineGame, OfflineKind, ProgressError, Reported};
 use super::store;
+use super::versions::{Rules, StageRefusal, StageStatus};
 use crate::api::{ApiError, ApiJson};
 
 impl From<ProgressError> for ApiError {
@@ -162,23 +163,33 @@ pub struct StageClaim {
     pub stage_id: String,
     #[serde(default)]
     pub shots: Vec<ShotInput>,
+    /// The rules version the stage was played on, stamped when the win was
+    /// queued; absent from builds before versions, which play rules 1. Never
+    /// the `x-client-rules` header: a claim queued before an update still
+    /// replays on the core it was played on.
+    #[serde(default)]
+    pub rules: Option<u32>,
 }
 
-/// Replays the stage on a fresh layout and pays what the replay earned. The
-/// client's own star count is never read.
+/// Replays the stage on a fresh layout of the version it was played on, with
+/// that version's core, and pays what the replay earned. The client's own
+/// star count is never read.
 pub async fn verify_stage(
     State(state): State<CarromState>,
     headers: HeaderMap,
     ApiJson(request): ApiJson<StageClaim>,
 ) -> Result<Json<Value>, ApiError> {
     let me = current_user(&state, &headers).await?.id;
+    let rules = Rules::named(request.rules).map_err(unsupported_rules)?;
+    // What the stars pay comes from the live tables, which the stage must be
+    // in; whether they were earned is the claim's own version's to say.
     let stage = challenge::journey()
         .stage(&request.stage_id)
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no_such_stage", "no such stage"))?;
+        .ok_or_else(no_such_stage)?;
     // A replay is up to a stage's worth of full physics simulations: off the
     // async workers, so one long claim does not stall every socket.
-    let shots = request.shots;
-    let replayed = tokio::task::spawn_blocking(move || challenge::replay(stage, &shots))
+    let (stage_id, shots) = (request.stage_id, request.shots);
+    let replayed = tokio::task::spawn_blocking(move || rules.replay_stage(&stage_id, &shots))
         .await
         .map_err(|e| {
             tracing::error!(%e, "a stage replay did not finish");
@@ -188,22 +199,27 @@ pub async fn verify_stage(
                 "something went wrong on our side",
             )
         })?;
-    let attempt = match replayed {
-        Ok(attempt) => attempt,
-        Err((index, error)) => {
+    let replay = match replayed {
+        Ok(replay) => replay,
+        // The live tables have it, the claim's version does not.
+        Err(StageRefusal::NoSuchStage) => return Err(no_such_stage()),
+        Err(StageRefusal::BadShot {
+            index,
+            code,
+            message,
+        }) => {
             return Err(ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "bad_shot",
-                format!("strike {index} was refused: {error}"),
+                format!("strike {index} was refused: {message}"),
             )
             .with("index", index)
-            .with("reason", error.code()));
+            .with("reason", code));
         }
     };
-    let stars = match attempt.status {
-        ChallengeStatus::Won { stars } => stars,
-        ChallengeStatus::Failed { reason } => {
-            let reason = serde_json::to_value(reason).unwrap_or(Value::Null);
+    let stars = match replay.status {
+        StageStatus::Won { stars } => stars,
+        StageStatus::Failed { reason } => {
             return Err(ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "not_won",
@@ -212,7 +228,7 @@ pub async fn verify_stage(
             .with("reason", reason));
         }
         // The strikes ran out before the stage was decided.
-        ChallengeStatus::Playing => {
+        StageStatus::Unfinished => {
             return Err(ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "not_won",
@@ -223,7 +239,19 @@ pub async fn verify_stage(
     };
     let now = Utc::now();
     let done = progress::record_stage(&state.db, me, stage, stars, now).await?;
-    answer(&state, me, now, &done, json!({ "stars": stars })).await
+    // `rules` is additive: the version whose core replayed the claim.
+    answer(
+        &state,
+        me,
+        now,
+        &done,
+        json!({ "stars": stars, "rules": replay.played_by }),
+    )
+    .await
+}
+
+fn no_such_stage() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "no_such_stage", "no such stage")
 }
 
 #[derive(Debug, Deserialize)]

@@ -1809,3 +1809,244 @@ async fn an_old_admin_bookmark_is_sent_to_the_hosted_dashboard() {
     );
     api.stop().await;
 }
+
+// ---- rules versions -----------------------------------------------------
+
+/// A request from an app on rules version `rules` (`None`: a build from
+/// before versions, which names none).
+fn on_rules(
+    method: &str,
+    path: &str,
+    token: &str,
+    body: Value,
+    rules: Option<u32>,
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(format!("/carrom/v1{path}"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(rules) = rules {
+        builder = builder.header("x-client-rules", rules.to_string());
+    }
+    builder.body(Body::from(body.to_string())).unwrap()
+}
+
+async fn answer(response: axum::response::Response) -> (u16, Value) {
+    let status = response.status().as_u16();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+const NEWEST: u32 = carrom_core::params::RULES_VERSION;
+const RULES_ONE: u32 = carrom_core_v1::params::RULES_VERSION;
+
+#[tokio::test]
+async fn a_rules_one_app_cannot_join_a_newer_room_and_is_told_both_numbers() {
+    let api = Api::start().await;
+    let (host, old, new) = (api.guest().await, api.guest().await, api.guest().await);
+    let two = json!({"seats": 2, "mode": "classic"});
+    let (status, room) = answer(
+        api.raw(on_rules("POST", "/rooms", &host, two, Some(NEWEST)))
+            .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{room}");
+    let code = json!({"code": room["code"]});
+
+    let (status, body) = answer(
+        api.raw(on_rules("POST", "/rooms/join", &old, code.clone(), None))
+            .await,
+    )
+    .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("rules_mismatch")),
+        "an app that names no version plays rules 1: {body}"
+    );
+    assert_eq!(
+        (body["required"].as_u64(), body["yours"].as_u64()),
+        (Some(u64::from(NEWEST)), Some(u64::from(RULES_ONE))),
+        "the room's version and the caller's, so the app can say who must update"
+    );
+    assert!(
+        body["message"].as_str().unwrap().contains("Update the app"),
+        "the message reads right on its own, for apps that ignore the numbers: {body}"
+    );
+
+    let (status, _) = answer(
+        api.raw(on_rules("POST", "/rooms/join", &new, code, Some(NEWEST)))
+            .await,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the refused app took no seat: the newer one still finds one free"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_room_opened_by_an_app_that_names_no_version_is_rules_one() {
+    let api = Api::start().await;
+    let (host, new) = (api.guest().await, api.guest().await);
+    let (status, room) = api
+        .call(
+            "POST",
+            "/rooms",
+            Some(&host),
+            Some(json!({"seats": 4, "mode": "freestyle"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{room}");
+    let (status, body) = answer(
+        api.raw(on_rules(
+            "POST",
+            "/rooms/join",
+            &new,
+            json!({"code": room["code"]}),
+            Some(NEWEST),
+        ))
+        .await,
+    )
+    .await;
+    assert_eq!(
+        (status, body["required"].as_u64(), body["yours"].as_u64()),
+        (409, Some(u64::from(RULES_ONE)), Some(u64::from(NEWEST))),
+        "a newer app is told the room is on rules 1: {body}"
+    );
+    assert!(
+        body["message"].as_str().unwrap().contains("host"),
+        "here it is the host's app that is behind: {body}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn three_seat_rooms_are_freestyle_only_and_only_from_rules_two() {
+    let api = Api::start().await;
+    let host = api.guest().await;
+    let create = |mode: &str, rules: Option<u32>| {
+        on_rules(
+            "POST",
+            "/rooms",
+            &host,
+            json!({"seats": 3, "mode": mode}),
+            rules,
+        )
+    };
+    let (status, body) = answer(api.raw(create("freestyle", Some(NEWEST))).await).await;
+    assert_eq!(status, 200, "three play Freestyle: {body}");
+    for mode in ["classic", "disc_pool"] {
+        let (status, body) = answer(api.raw(create(mode, Some(NEWEST))).await).await;
+        assert_eq!(
+            (status, body["error"].as_str()),
+            (400, Some("bad_seats")),
+            "{mode} is white against black: three would be two against one: {body}"
+        );
+    }
+    let (status, body) = answer(api.raw(create("freestyle", None)).await).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("bad_seats")),
+        "rules 1 has no three-player game: {body}"
+    );
+    let (status, body) = answer(
+        api.raw(on_rules(
+            "POST",
+            "/rooms",
+            &host,
+            json!({"seats": 5, "mode": "freestyle"}),
+            Some(NEWEST),
+        ))
+        .await,
+    )
+    .await;
+    assert_eq!((status, body["error"].as_str()), (400, Some("bad_seats")));
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_version_the_server_does_not_play_cannot_open_a_room() {
+    let api = Api::start().await;
+    let host = api.guest().await;
+    let two = json!({"seats": 2, "mode": "freestyle"});
+    let (status, body) = answer(
+        api.raw(on_rules(
+            "POST",
+            "/rooms",
+            &host,
+            two.clone(),
+            Some(NEWEST + 1),
+        ))
+        .await,
+    )
+    .await;
+    assert_eq!(
+        (
+            status,
+            body["error"].as_str(),
+            body["required"].as_u64(),
+            body["yours"].as_u64()
+        ),
+        (
+            409,
+            Some("rules_mismatch"),
+            Some(u64::from(NEWEST)),
+            Some(u64::from(NEWEST + 1))
+        ),
+        "an app ahead of the server is told the server's newest: {body}"
+    );
+    let request = on_rules("POST", "/rooms?rules=x", &host, two, None);
+    let (status, body) = answer(api.raw(request).await).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("bad_rules")),
+        "{body}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn health_and_app_config_say_which_rules_versions_are_played() {
+    let api = Api::start().await;
+    let every = json!([RULES_ONE, NEWEST]);
+    let (status, health) = api.call("GET", "/health", None, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(health["rules"], every, "{health}");
+    let response = api
+        .raw(
+            Request::builder()
+                .uri("/carrom/v1/app-config")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    let etag = response.headers()[header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let (_, config) = answer(response).await;
+    assert_eq!(
+        config["rules"], every,
+        "an app holds its Journey claims while its version is not listed: {config}"
+    );
+    assert!(
+        etag.contains(&format!("rules-{RULES_ONE}.{NEWEST}")),
+        "the ETag changes with the versions, or an app would keep a list from before: {etag}"
+    );
+    let unchanged = api
+        .raw(
+            Request::builder()
+                .uri("/carrom/v1/app-config")
+                .header(header::IF_NONE_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(unchanged.status().as_u16(), 304);
+    api.stop().await;
+}

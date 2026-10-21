@@ -221,10 +221,34 @@ make something feel faster — render optimistically and reconcile instead.
   the hub: the count restarts at 0 with the server, so the next game
   replays a key that was already paid and starts free. Anything that can
   refuse a start belongs in `why_not_start`, which runs before the charge,
-  and `playable` is the one rule for player counts.
+  and `playable` is the one rule for player counts. A `room_start` mode is
+  for that game only: it waits on the lobby (`start_mode`) through the
+  charge and is cleared when the game starts.
 - **`carrom-core` is a path dependency on `../carrom-guys/core-rs`.** Its
   `wire.rs` is mirrored by the Unity client, so change it there, never by
   redefining its types here.
+- **Carrom plays every rules version still in players' hands, each on its
+  own core** (carrom-guys ADR 0006; owner, 21 October 2026: old apps must
+  keep working). `carrom-core-v1` (`../carrom-guys/core-rs-v1/core-rs`) is
+  rules 1, frozen; `carrom-core` is the newest. Every match, quick-match
+  queue, room and Journey claim belongs to one version, and an app that
+  names none plays 1. Only `carrom/versions.rs` names a core other than
+  `carrom-core`: deal through `Rules::deal`, play through `Table`, replay
+  claims through `Rules::replay_stage`, and count players with
+  `Rules::supports`, never `== 2 || == 4` (rules 1 has no three-player
+  game; rules 2 deals 3 in Freestyle only). Messages are written with
+  `carrom-core`'s types and a frozen core's values cross through their JSON,
+  which `a_rules_one_game_reads_the_same_in_the_newest_types` guards. Tests
+  must never depend on two versions playing a shot alike or apart: check
+  each against its own crate and assert which crate played by its
+  `RULES_VERSION` (`Table::played_by`, a claim's `rules`). The image needs
+  `core-rs-v1/` copied too (`infra/carrom/ship.sh`).
+- **A match speaks only to sockets of its own version** (`present`). An app
+  updated mid-game reconnects on another version: it gets
+  `rules_mismatch` instead of `state_resume`, its seat stays away until the
+  grace forfeits it, and nothing of the match is sent to it. A lobby member
+  on another version leaves the room through `Effect::LeaveRoom`, at
+  connect, at sync, or when the room's game they sat in ends.
 - **Carrom's server config is its database, never Remote Config** (owner's
   call, 4 October 2026). Remote Config is the app's, for settings only the
   app uses. The rules the server plays by are edited on the admin dashboard

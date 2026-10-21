@@ -3,7 +3,7 @@
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use carrom_core::Mode;
 use chrono::Utc;
 use serde::Deserialize;
@@ -11,11 +11,12 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::CarromState;
-use super::api::{caller, require_flag};
+use super::api::{caller, caller_rules, require_flag, rules_mismatch};
 use super::config::flag;
 use super::hub::{Profile, RoomClosed, RoomSnapshot};
 use super::live::run;
 use super::store::{self, Join, Leave, Room};
+use super::versions::Rules;
 use crate::api::{ApiError, ApiJson};
 
 #[derive(Debug, Deserialize)]
@@ -29,7 +30,9 @@ pub struct JoinRoom {
     pub code: String,
 }
 
-fn snapshot(room: &Room) -> Option<RoomSnapshot> {
+/// The hub's copy of a room, or `None` for one it cannot play: a mode
+/// carrom-core does not know, or a rules version this server no longer plays.
+pub(super) fn snapshot(room: &Room) -> Option<RoomSnapshot> {
     Some(RoomSnapshot {
         id: room.id,
         code: room.code.clone(),
@@ -37,10 +40,11 @@ fn snapshot(room: &Room) -> Option<RoomSnapshot> {
         seats: room.seats,
         mode: serde_json::from_value(json!(room.mode)).ok()?,
         members: room.members.clone(),
+        rules: Rules::named(Some(room.rules)).ok()?,
     })
 }
 
-async fn profiles(state: &CarromState, members: &[Uuid]) -> Vec<(Uuid, Profile)> {
+pub(super) async fn profiles(state: &CarromState, members: &[Uuid]) -> Vec<(Uuid, Profile)> {
     let mut out = Vec::new();
     for &id in members {
         if let Ok(Some(user)) = crate::store::user(&state.db, id).await {
@@ -72,7 +76,7 @@ async fn mirror(state: &CarromState, outcome: Leave) {
 
 async fn sync(state: &CarromState, room: &Room) {
     let Some(snapshot) = snapshot(room) else {
-        tracing::error!(room = %room.id, mode = %room.mode, "room has a mode carrom-core does not know");
+        tracing::error!(room = %room.id, mode = %room.mode, rules = room.rules, "room has a mode or rules version this server does not play");
         return;
     };
     let profiles = profiles(state, &room.members).await;
@@ -93,15 +97,24 @@ async fn leave_others(state: &CarromState, user: Uuid, keep: Option<Uuid>) -> Re
 pub async fn create(
     State(state): State<CarromState>,
     headers: HeaderMap,
+    uri: Uri,
     ApiJson(request): ApiJson<CreateRoom>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let host = caller(&state, &headers)?;
     let config = require_flag(&state, flag::ROOMS).await?;
-    if request.seats != 2 && request.seats != 4 {
+    // The room plays the version of the app that opens it.
+    let rules = caller_rules(&headers, &uri)?;
+    // Seats and mode must be playable together on that version: 3 seats are
+    // Freestyle only, and rules 1 has no three-player game at all.
+    if !rules.supports(request.mode, request.seats) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "bad_seats",
-            "a room has 2 or 4 seats",
+            if rules.supports(Mode::Freestyle, 3) {
+                "a room has 2 or 4 seats, or 3 for Freestyle"
+            } else {
+                "a room has 2 or 4 seats"
+            },
         ));
     }
     // Creating a room is free; each match uses one of the host's room cards
@@ -114,7 +127,15 @@ pub async fn create(
     // Only the first expiry: every game that starts or ends in the room
     // pushes it another `rooms.idle_minutes` on, and one in play never ends.
     let expires_at = Utc::now() + config.room_ttl();
-    let room = store::create_room(&state.db, host, request.seats, &mode, expires_at).await?;
+    let room = store::create_room(
+        &state.db,
+        host,
+        request.seats,
+        &mode,
+        rules.number(),
+        expires_at,
+    )
+    .await?;
     sync(&state, &room).await;
     Ok(Json(
         json!({ "room_id": room.id, "code": room.code, "expires_at": room.expires_at }),
@@ -124,10 +145,12 @@ pub async fn create(
 pub async fn join(
     State(state): State<CarromState>,
     headers: HeaderMap,
+    uri: Uri,
     ApiJson(request): ApiJson<JoinRoom>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let me = caller(&state, &headers)?;
     require_flag(&state, flag::ROOMS).await?;
+    let rules = caller_rules(&headers, &uri)?;
     if state.live.hub.lock().await.is_playing(me) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -135,8 +158,18 @@ pub async fn join(
             "finish or resign your game first",
         ));
     }
-    let room = match store::join_room(&state.db, request.code.trim(), me).await? {
+    let room = match store::join_room(&state.db, request.code.trim(), me, rules.number()).await? {
         Join::Joined(room) | Join::AlreadyIn(room) => room,
+        Join::OtherRules(room) => {
+            // Players on different versions never share a game, so the seat
+            // is not taken: the numbers say who has to update.
+            let message = if rules.number() < room.rules {
+                "This room is on a newer version of Carrom Guys. Update the app to join it."
+            } else {
+                "This room is on an older version of Carrom Guys. Ask the host to update the app."
+            };
+            return Err(rules_mismatch(room.rules, rules.number(), message));
+        }
         Join::Full => {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,

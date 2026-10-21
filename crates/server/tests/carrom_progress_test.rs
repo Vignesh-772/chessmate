@@ -26,6 +26,10 @@ use uuid::Uuid;
 
 const ADMIN_URL: &str = "postgres://chessmate:chessmate@localhost:5432/chessmate";
 
+/// The rules version these tests' expectations are computed on: every claim
+/// says it was played on carrom-core, as a current app's would.
+const NEWEST: u32 = carrom_core::params::RULES_VERSION;
+
 struct Api {
     app: axum::Router,
     pool: PgPool,
@@ -536,7 +540,7 @@ async fn a_stages_real_solution_earns_three_stars_and_each_tier_pays_once() {
     let api = Api::start().await;
     let (token, user) = api.guest().await;
     let stage = three_star_stage();
-    let claim = json!({"stage_id": stage.id, "shots": shots(&stage.solution)});
+    let claim = json!({"stage_id": stage.id, "rules": NEWEST, "shots": shots(&stage.solution)});
     let (status, body) = api.post("/journey/verify", &token, claim.clone()).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["stars"], 3);
@@ -584,7 +588,7 @@ async fn concurrent_verifications_of_one_stage_pay_its_stars_once() {
     let api = Api::start().await;
     let (token, _) = api.guest().await;
     let stage = three_star_stage();
-    let claim = json!({"stage_id": stage.id, "shots": shots(&stage.solution)});
+    let claim = json!({"stage_id": stage.id, "rules": NEWEST, "shots": shots(&stage.solution)});
     let answers =
         join_all((0..5).map(|_| api.post("/journey/verify", &token, claim.clone()))).await;
     assert!(answers.iter().all(|(s, _)| *s == 200), "{answers:?}");
@@ -616,7 +620,7 @@ async fn a_truncated_solution_earns_fewer_stars_or_is_not_won() {
         .post(
             "/journey/verify",
             &token,
-            json!({"stage_id": stage.id, "shots": shots(short)}),
+            json!({"stage_id": stage.id, "rules": NEWEST, "shots": shots(short)}),
         )
         .await;
     match replay(stage, short).unwrap().status {
@@ -658,7 +662,7 @@ async fn garbage_strikes_are_refused_with_their_index_and_reason() {
         .post(
             "/journey/verify",
             &token,
-            json!({"stage_id": stage.id, "shots": [garbage]}),
+            json!({"stage_id": stage.id, "rules": NEWEST, "shots": [garbage]}),
         )
         .await;
     assert_eq!(
@@ -688,7 +692,7 @@ async fn garbage_strikes_are_refused_with_their_index_and_reason() {
         .post(
             "/journey/verify",
             &token,
-            json!({"stage_id": two.id, "shots": [two.solution[0], off]}),
+            json!({"stage_id": two.id, "rules": NEWEST, "shots": [two.solution[0], off]}),
         )
         .await;
     assert_eq!(
@@ -706,7 +710,7 @@ async fn garbage_strikes_are_refused_with_their_index_and_reason() {
         .post(
             "/journey/verify",
             &token,
-            json!({"stage_id": "99-1", "shots": []}),
+            json!({"stage_id": "99-1", "rules": NEWEST, "shots": []}),
         )
         .await;
     assert_eq!(
@@ -717,7 +721,7 @@ async fn garbage_strikes_are_refused_with_their_index_and_reason() {
         .post(
             "/journey/verify",
             &token,
-            json!({"stage_id": stage.id, "shots": []}),
+            json!({"stage_id": stage.id, "rules": NEWEST, "shots": []}),
         )
         .await;
     assert_eq!(
@@ -753,7 +757,7 @@ async fn a_checkpoint_needs_its_stage_cleared_and_pays_once() {
         .post(
             "/journey/verify",
             &token,
-            json!({"stage_id": "1-4", "shots": shots(&stage.solution)}),
+            json!({"stage_id": "1-4", "rules": NEWEST, "shots": shots(&stage.solution)}),
         )
         .await;
     assert_eq!(status, 200, "{body}");
@@ -804,7 +808,7 @@ async fn the_last_checkpoint_of_a_chapter_unlocks_its_board() {
         .post(
             "/journey/verify",
             &token,
-            json!({"stage_id": last.id, "shots": shots(&stage.solution)}),
+            json!({"stage_id": last.id, "rules": NEWEST, "shots": shots(&stage.solution)}),
         )
         .await;
     assert_eq!(status, 200);
@@ -844,7 +848,7 @@ async fn a_chapter_board_earned_on_the_journey_can_be_worn() {
         .post(
             "/journey/verify",
             &token,
-            json!({"stage_id": last.id, "shots": shots(&stage.solution)}),
+            json!({"stage_id": last.id, "rules": NEWEST, "shots": shots(&stage.solution)}),
         )
         .await;
     assert_eq!(status, 200, "{body}");
@@ -1602,7 +1606,7 @@ async fn grants_that_move_no_money_stay_out_of_the_wallets_history() {
         .post(
             "/journey/verify",
             &token,
-            json!({"stage_id": stage.id, "shots": shots(&stage.solution)}),
+            json!({"stage_id": stage.id, "rules": NEWEST, "shots": shots(&stage.solution)}),
         )
         .await;
     assert_eq!(status, 200);
@@ -1882,5 +1886,115 @@ async fn a_tournament_room_game_settles_like_a_friendly() {
         "a tournament match pays like a friendly: nothing (owner, 21 October 2026)"
     );
     assert_untouched(&api.progress(&a_token).await, "a tournament match's winner");
+    api.stop().await;
+}
+
+// ---- rules versions -----------------------------------------------------
+
+const RULES_ONE: u32 = carrom_core_v1::params::RULES_VERSION;
+
+/// A rules-1 stage the live tables also have, whose stored rules-1 solution
+/// wins it on carrom-core-v1, and the stars that replay gives.
+fn rules_one_win() -> (&'static carrom_core_v1::challenge::Stage, u8) {
+    carrom_core_v1::challenge::journey()
+        .stages()
+        .filter(|s| journey().stage(&s.id).is_some())
+        .find_map(
+            |s| match carrom_core_v1::challenge::replay(s, &s.solution).map(|st| st.status) {
+                Ok(carrom_core_v1::challenge::ChallengeStatus::Won { stars }) => Some((s, stars)),
+                _ => None,
+            },
+        )
+        .expect("rules 1 has a stage its own solution wins")
+}
+
+#[tokio::test]
+async fn a_claim_that_names_no_version_is_replayed_on_rules_one() {
+    let api = Api::start().await;
+    let (token, user) = api.guest().await;
+    let (stage, stars) = rules_one_win();
+    // As a build from before versions queued it: no `rules`.
+    let claim =
+        json!({"stage_id": stage.id, "shots": serde_json::to_value(&stage.solution).unwrap()});
+    let (status, body) = api.post("/journey/verify", &token, claim).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["rules"],
+        json!(RULES_ONE),
+        "replayed by carrom-core-v1, on rules 1's own layout: {body}"
+    );
+    assert_eq!(
+        body["stars"],
+        json!(stars),
+        "the stars are rules 1's own replay's, never re-scored on the live stage"
+    );
+    assert_eq!(
+        api.entries(&format!("stage:{user}:{}:star1", stage.id))
+            .await,
+        1,
+        "and paid from the live tables, under the stage's id"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_claim_tagged_rules_one_is_replayed_on_rules_one_and_one_tagged_newest_on_the_newest() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let (stage, stars) = rules_one_win();
+    let rules_one = json!({
+        "stage_id": stage.id,
+        "rules": RULES_ONE,
+        "shots": serde_json::to_value(&stage.solution).unwrap(),
+    });
+    let (status, body) = api.post("/journey/verify", &token, rules_one).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        (&body["rules"], &body["stars"]),
+        (&json!(RULES_ONE), &json!(stars)),
+        "{body}"
+    );
+
+    let newest = three_star_stage();
+    let claim = json!({"stage_id": newest.id, "rules": NEWEST, "shots": shots(&newest.solution)});
+    let (status, body) = api.post("/journey/verify", &token, claim).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        (&body["rules"], &body["stars"]),
+        (&json!(NEWEST), &json!(3)),
+        "a claim played on the newest rules is replayed by carrom-core: {body}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_claim_on_a_version_the_server_does_not_play_is_refused_with_both_numbers() {
+    let api = Api::start().await;
+    let (token, _) = api.guest().await;
+    let stage = three_star_stage();
+    for (yours, required) in [(NEWEST + 1, NEWEST), (0, RULES_ONE)] {
+        let claim = json!({"stage_id": stage.id, "rules": yours, "shots": shots(&stage.solution)});
+        let (status, body) = api.post("/journey/verify", &token, claim).await;
+        assert_eq!(
+            (
+                status,
+                body["error"].as_str(),
+                body["required"].as_u64(),
+                body["yours"].as_u64()
+            ),
+            (
+                409,
+                Some("rules_mismatch"),
+                Some(u64::from(required)),
+                Some(u64::from(yours))
+            ),
+            "yours above required: keep the claim for later; below: it can never be verified: {body}"
+        );
+    }
+    assert_eq!(
+        api.progress(&token).await["level"]["xp_total"],
+        0,
+        "nothing was paid"
+    );
     api.stop().await;
 }

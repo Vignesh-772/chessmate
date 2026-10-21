@@ -13,14 +13,14 @@
 //!     cargo run -p server --example carrom_sparring -- --join "$(cat /tmp/code)"
 //!
 //! Flags: --server URL (default http://localhost:8080), --mode freestyle|classic|disc_pool,
-//! --players 2|4, --name NAME, --max-shots N (resign after N of its own shots).
+//! --players 2|3|4 (3: Freestyle rooms only), --name NAME, --max-shots N (resign after N of its own shots).
 //! Exits 0 on game over and prints the result.
 
 use std::time::Duration;
 
 use carrom_core::fixed::V2;
 use carrom_core::layout::{BODY_COUNT, striker_position, world_to_seat};
-use carrom_core::params::PARAMS;
+use carrom_core::params::{PARAMS, RULES_VERSION};
 use carrom_core::rules::{DIR_LIMIT, GameState};
 use carrom_core::wire::{ClientMsg, ServerMsg};
 use carrom_core::{Mode, ShotInput};
@@ -81,7 +81,11 @@ async fn post(
     token: Option<&str>,
     body: serde_json::Value,
 ) -> (u16, serde_json::Value) {
-    let mut request = http.post(url).json(&body);
+    // The bot plays carrom-core's rules, so it says so: rooms take the version.
+    let mut request = http
+        .post(url)
+        .header("x-client-rules", RULES_VERSION.to_string())
+        .json(&body);
     if let Some(token) = token {
         request = request.bearer_auth(token);
     }
@@ -161,7 +165,10 @@ async fn main() {
         args.name, session["user"]["public_id"]
     );
 
-    let ws_url = format!("{}/ws?token={token}", api.replacen("http", "ws", 1));
+    let ws_url = format!(
+        "{}/ws?token={token}&rules={RULES_VERSION}",
+        api.replacen("http", "ws", 1)
+    );
     let (mut socket, _) = tokio_tungstenite::connect_async(ws_url)
         .await
         .expect("socket");
@@ -258,7 +265,10 @@ async fn main() {
                 if full && let Some(id) = room_id.take() {
                     println!("{}: room full, starting", args.name);
                     socket
-                        .send(send(&ClientMsg::RoomStart { room_id: id }))
+                        .send(send(&ClientMsg::RoomStart {
+                            room_id: id,
+                            mode: None,
+                        }))
                         .await
                         .unwrap();
                 }
