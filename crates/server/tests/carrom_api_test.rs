@@ -704,13 +704,17 @@ async fn a_store_order_is_granted_exactly_once_and_only_to_its_buyer() {
     api.stop().await;
 }
 
-/// As `Api::start`, with AdMob's signature check off, as `ADS_SSV_MODE=insecure-dev` does.
+const ADMIN: &str = "carrom-admin-token-for-tests";
+
+/// As `Api::start`, with AdMob's signature check off, as `ADS_SSV_MODE=insecure-dev`
+/// does, and the admin token [`ADMIN`] for editing the config.
 async fn api_with_unsigned_ads() -> Api {
     let api = Api::start().await;
     let mut state = CarromState::new(api.pool.clone(), b"carrom-api-test", Duration::ZERO);
     state.ads = std::sync::Arc::new(server::carrom::ads::SsvVerifier::new(
         server::carrom::ads::SsvMode::InsecureDev,
     ));
+    state.admin_token = Some(ADMIN.to_owned());
     Api {
         app: axum::Router::new().nest("/carrom/v1", server::carrom::api::router(state)),
         pool: api.pool,
@@ -777,6 +781,139 @@ async fn an_ad_reward_is_credited_once_per_transaction_and_capped_per_day() {
         (status, body["error"].as_str()),
         (429, Some("ad_cap_reached")),
         "banked tickets count against the cap"
+    );
+    api.stop().await;
+}
+
+async fn ad_ticket(api: &Api, token: &str) -> (u16, Value) {
+    api.call(
+        "POST",
+        "/ads/ticket",
+        Some(token),
+        Some(json!({"reward": "coins"})),
+    )
+    .await
+}
+
+fn ad_callback(ticket: &str, transaction_id: &str, ad_unit: &str) -> String {
+    format!(
+        "/ads/ssv?ad_network=1&ad_unit={ad_unit}&custom_data={ticket}&reward_amount=1&reward_item=coins&timestamp=1&transaction_id={transaction_id}"
+    )
+}
+
+#[tokio::test]
+async fn an_ad_callback_from_a_unit_not_ours_credits_nothing_and_keeps_the_ticket() {
+    let api = api_with_unsigned_ads().await;
+    let ours = json!({"ads": {"rewarded_ad_units": ["ca-app-pub-3940256099942544/5224354917"]}});
+    let (status, saved) = api.admin("PUT", "/app-config", ADMIN, Some(ours)).await;
+    assert_eq!(status, 200, "{saved}");
+    let token = api.guest().await;
+    let ticket = ad_ticket(&api, &token).await.1["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let theirs = ad_callback(&ticket, "tx-theirs", "9999999999");
+    let (status, body) = api.call("GET", &theirs, None, None).await;
+    assert_eq!(
+        (status, &body["credited"], body["reason"].as_str()),
+        (200, &json!(false), Some("unknown_ad_unit")),
+        "Google signs every publisher's callbacks: an ad on someone else's unit pays nothing, \
+         and 200 so AdMob does not retry it: {body}"
+    );
+    let wallet = api.call("GET", "/wallet", Some(&token), None).await.1;
+    assert_eq!(wallet["coins"], 0, "{wallet}");
+
+    let (_, body) = api
+        .call(
+            "GET",
+            &ad_callback(&ticket, "tx-ours", "5224354917"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(
+        body["credited"], true,
+        "the ticket is still good for an ad on our own unit: {body}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn an_expired_ad_ticket_is_neither_counted_nor_credited() {
+    let api = api_with_unsigned_ads().await;
+    let token = api.guest().await;
+    let user = api.user_id(&token).await;
+    let cap = server::carrom::config::CarromConfig::default()
+        .economy
+        .ad_daily_cap;
+    let mut banked = Vec::new();
+    for _ in 0..cap {
+        let (status, body) = ad_ticket(&api, &token).await;
+        assert_eq!(status, 200, "{body}");
+        banked.push(body["ticket"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(
+        ad_ticket(&api, &token).await.0,
+        429,
+        "outstanding tickets fill the cap"
+    );
+
+    // An hour on, all of them unused: banked to redeem later.
+    sqlx::query(
+        "update ad_tickets set expires_at = now() - interval '1 second' where user_id = $1",
+    )
+    .bind(user)
+    .execute(&api.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        ad_ticket(&api, &token).await.0,
+        200,
+        "an expired ticket stops counting against the cap"
+    );
+    for (n, ticket) in banked.iter().enumerate() {
+        let (status, body) = api
+            .call(
+                "GET",
+                &ad_callback(ticket, &format!("tx-late-{n}"), "u1"),
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(
+            (status, &body["credited"], body["reason"].as_str()),
+            (200, &json!(false), Some("expired")),
+            "so it can no longer be credited either: one horizon, or banked tickets beat the cap: {body}"
+        );
+    }
+    let wallet = api.call("GET", "/wallet", Some(&token), None).await.1;
+    assert_eq!(wallet["coins"], 0, "{wallet}");
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_ticket_issued_before_midnight_counts_against_the_next_days_cap() {
+    let api = api_with_unsigned_ads().await;
+    let token = api.guest().await;
+    let user = api.user_id(&token).await;
+    let cap = server::carrom::config::CarromConfig::default()
+        .economy
+        .ad_daily_cap;
+    for _ in 0..cap {
+        assert_eq!(ad_ticket(&api, &token).await.0, 200);
+    }
+    // Issued yesterday, still within their hour.
+    sqlx::query("update ad_tickets set created_at = now() - interval '1 day' where user_id = $1")
+        .bind(user)
+        .execute(&api.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        ad_ticket(&api, &token).await.0,
+        429,
+        "a ticket that can still be redeemed today counts today, or a full stack \
+         taken at 23:59 would be redeemed past the new day's cap"
     );
     api.stop().await;
 }
