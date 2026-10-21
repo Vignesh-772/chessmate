@@ -430,19 +430,23 @@ fn play_games_not_configured(endpoint: Endpoint) -> ApiError {
     }
 }
 
+/// The codes are the ones each endpoint already uses for Google; the message
+/// is the error's fixed sentence, never Google's answer (that is logged).
 fn play_games_error(error: PlayGamesError, endpoint: Endpoint) -> ApiError {
     match (error, endpoint) {
-        (error @ PlayGamesError::Refused(_), Endpoint::Exchange) => {
+        (PlayGamesError::Refused, Endpoint::Exchange) => {
             ApiError::new(StatusCode::UNAUTHORIZED, "bad_identity", error.to_string())
         }
-        (error @ PlayGamesError::Refused(_), Endpoint::Link) => ApiError::new(
+        (PlayGamesError::Refused, Endpoint::Link) => ApiError::new(
             StatusCode::UNAUTHORIZED,
             "bad_identity_token",
             error.to_string(),
         ),
         // Not the player's fault and not a bad code: say so, so the app
-        // offers a retry rather than telling them their account is wrong.
-        (error @ PlayGamesError::Unavailable(_), _) => ApiError::new(
+        // offers a retry rather than telling them their account is wrong. A
+        // server Google refuses and a Google that is down read the same to a
+        // player; the log tells them apart.
+        (PlayGamesError::Misconfigured | PlayGamesError::Unavailable, _) => ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "provider_unavailable",
             error.to_string(),

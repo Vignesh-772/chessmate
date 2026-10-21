@@ -1181,8 +1181,11 @@ async fn friends_are_added_by_code_and_invited_to_rooms_through_the_inbox() {
 ///
 /// A code `good:<n>:<nonce>` belongs to player `player-<n>`, shown as
 /// `Player <n>` (`good:short:<nonce>` is shown as `Q`, too short for a carrom
-/// name). Each code redeems once, as Google's do. Anything else, or the wrong
-/// client, is `400 invalid_grant`.
+/// name). Each code redeems once, as Google's do. A wrong client id or secret
+/// is `401 invalid_client`, as Google answers it. `google:<status>:<error>`
+/// is answered with that status and OAuth error, to stand in for Google's
+/// other refusals. Anything else is `400 invalid_grant`, with Google's
+/// description, which must never reach a client.
 async fn mock_google() -> String {
     use axum::extract::Form;
     use axum::http::{HeaderMap, StatusCode};
@@ -1204,16 +1207,34 @@ async fn mock_google() -> String {
                         && field("client_secret") == Some("test-secret")
                         && field("redirect_uri") == Some("");
                     let code = field("code").unwrap_or_default().to_owned();
+                    if !client_ok {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({"error": "invalid_client", "error_description": "The OAuth client was not found."})),
+                        )
+                            .into_response();
+                    }
+                    if let Some((status, error)) = code
+                        .strip_prefix("google:")
+                        .and_then(|rest| rest.split_once(':'))
+                    {
+                        let status = StatusCode::from_u16(status.parse().unwrap()).unwrap();
+                        return (status, Json(json!({"error": error, "error_description": "said by the stand-in"})))
+                            .into_response();
+                    }
                     let player = code
                         .strip_prefix("good:")
                         .and_then(|rest| rest.split(':').next())
                         .map(str::to_owned);
                     match player {
-                        Some(player) if client_ok && spent.lock().unwrap().insert(code) => {
+                        Some(player) if spent.lock().unwrap().insert(code) => {
                             Json(json!({"access_token": format!("at:{player}"), "expires_in": 3599, "token_type": "Bearer"}))
                                 .into_response()
                         }
-                        _ => (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_grant"})))
+                        _ => (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error": "invalid_grant", "error_description": "Malformed auth code."})),
+                        )
                             .into_response(),
                     }
                 }
@@ -1249,10 +1270,15 @@ async fn mock_google() -> String {
 
 /// As `Api::start`, with Play Games sign-in pointed at `base`.
 async fn api_with_play_games(base: &str) -> Api {
+    api_with_play_games_client(base, "test-secret").await
+}
+
+/// As `api_with_play_games`, with the client secret given.
+async fn api_with_play_games_client(base: &str, secret: &str) -> Api {
     let api = Api::start().await;
     let mut state = CarromState::new(api.pool.clone(), b"carrom-api-test", Duration::ZERO);
     state.play_games = Some(std::sync::Arc::new(
-        server::carrom::play_games::PlayGames::new("test-client".into(), "test-secret".into())
+        server::carrom::play_games::PlayGames::new("test-client".into(), secret.into())
             .with_endpoints(format!("{base}/token"), format!("{base}/players/me")),
     ));
     Api {
@@ -1395,6 +1421,7 @@ async fn a_play_games_code_google_refuses_is_a_bad_identity_on_each_endpoint() {
         (401, Some("bad_identity")),
         "exchange answers a refused code as it answers a bad Google token: {body}"
     );
+    assert_never_googles_words(&body);
     let token = api.guest().await;
     let (status, body) = api
         .call("POST", "/auth/link", Some(&token), Some(bad))
@@ -1404,6 +1431,89 @@ async fn a_play_games_code_google_refuses_is_a_bad_identity_on_each_endpoint() {
         (401, Some("bad_identity_token")),
         "link answers it as it answers a bad Google token: {body}"
     );
+    assert_never_googles_words(&body);
+    api.stop().await;
+}
+
+/// Google's answer goes to the log, never to the app.
+fn assert_never_googles_words(body: &Value) {
+    let message = body["message"].as_str().unwrap_or_default();
+    for google in [
+        "invalid_",
+        "unauthorized_client",
+        "Malformed",
+        "stand-in",
+        "OAuth client",
+    ] {
+        assert!(
+            !message.contains(google),
+            "the client must not be shown Google's answer ({google}): {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn google_refusing_this_servers_client_is_unavailable_not_a_bad_code() {
+    let mock = mock_google().await;
+    let wrong_secret = api_with_play_games_client(&mock, "not-the-secret").await;
+    let code = json!({"provider": "play_games", "token": "good:8:a", "age_bracket": "adult"});
+    let (status, body) = wrong_secret
+        .call("POST", "/auth/exchange", None, Some(code))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (503, Some("provider_unavailable")),
+        "401 invalid_client is our secret, which no fresh code fixes: {body}"
+    );
+    assert_never_googles_words(&body);
+    wrong_secret.stop().await;
+
+    let api = api_with_play_games(&mock).await;
+    let token = api.guest().await;
+    for refusal in [
+        "google:400:unauthorized_client",
+        "google:400:invalid_request",
+        "google:400:redirect_uri_mismatch",
+    ] {
+        let code = json!({"provider": "play_games", "token": refusal, "age_bracket": "adult"});
+        let (status, body) = api
+            .call("POST", "/auth/exchange", None, Some(code.clone()))
+            .await;
+        assert_eq!(
+            (status, body["error"].as_str()),
+            (503, Some("provider_unavailable")),
+            "{refusal}: Google answers 400 for this, but it is the server's problem, \
+             and calling it the player's code would hide it behind \"try again\": {body}"
+        );
+        assert_never_googles_words(&body);
+        let (status, body) = api
+            .call("POST", "/auth/link", Some(&token), Some(code))
+            .await;
+        assert_eq!(
+            (status, body["error"].as_str()),
+            (503, Some("provider_unavailable")),
+            "{refusal} on link: {body}"
+        );
+    }
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn google_failing_is_a_retry_not_a_bad_code() {
+    let api = api_with_play_games(&mock_google().await).await;
+    for failure in [
+        "google:500:server_error",
+        "google:503:temporarily_unavailable",
+    ] {
+        let code = json!({"provider": "play_games", "token": failure, "age_bracket": "adult"});
+        let (status, body) = api.call("POST", "/auth/exchange", None, Some(code)).await;
+        assert_eq!(
+            (status, body["error"].as_str()),
+            (503, Some("provider_unavailable")),
+            "{failure}: {body}"
+        );
+        assert_never_googles_words(&body);
+    }
     api.stop().await;
 }
 
