@@ -12,7 +12,7 @@ use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
 
 use super::CarromState;
-use super::hub::{CarromHub, ChargeResult, ConnId, Effect, FinishedMatch, Out, Timing};
+use super::hub::{CarromHub, ChargeResult, ConnId, Effect, FinishedMatch, Out, RoomClosed, Timing};
 use super::progress::{self, Settled};
 use super::store;
 
@@ -134,11 +134,17 @@ async fn apply(state: &CarromState, mut out: Vec<Out>, mut finished: Vec<Finishe
             return;
         }
         for effect in effects {
-            let Effect::ChargeRoomCard {
-                room_id,
-                host,
-                match_id,
-            } = effect;
+            let (room_id, host, match_id) = match effect {
+                Effect::ChargeRoomCard {
+                    room_id,
+                    host,
+                    match_id,
+                } => (room_id, host, match_id),
+                Effect::TouchRoom { room_id } => {
+                    touch_room(state, room_id).await;
+                    continue;
+                }
+            };
             let result = match store::charge_room_card(&state.db, host, room_id, match_id).await {
                 Ok(store::Charge::Charged) => ChargeResult::Charged,
                 Ok(store::Charge::AlreadyCharged) => ChargeResult::AlreadyCharged,
@@ -160,6 +166,15 @@ async fn apply(state: &CarromState, mut out: Vec<Out>, mut finished: Vec<Finishe
 
 /// What each (match, player) took from a match settled in this batch.
 type Settlements = HashMap<(Uuid, Uuid), Settled>;
+
+/// Keeps a room in use open for another `rooms.idle_minutes` from now. A
+/// failure is logged: the sweep still spares the room while a game runs in it.
+async fn touch_room(state: &CarromState, room_id: Uuid) {
+    let until = Utc::now() + state.config.current().await.room_ttl();
+    if let Err(error) = store::touch_room(&state.db, room_id, until).await {
+        tracing::warn!(%error, %room_id, "could not keep a room in use open");
+    }
+}
 
 /// Records finished matches and, for quick match, pays their winners and
 /// settles everyone's progression: XP, counters, missions, badges and the
@@ -347,10 +362,13 @@ pub fn spawn_caretaker(state: CarromState) {
 
             tick = tick.wrapping_add(1);
             if tick.is_multiple_of(240) {
-                match store::expire_rooms(&state.db).await {
+                let in_play = state.live.hub.lock().await.rooms_in_play();
+                let idle_minutes = state.config.current().await.room_ttl().num_minutes();
+                match store::expire_rooms(&state.db, &in_play).await {
                     Ok(expired) => {
+                        let why = RoomClosed::Expired { idle_minutes };
                         for room_id in expired {
-                            run(&state, |hub| hub.close_room(room_id)).await;
+                            run(&state, |hub| hub.close_room(room_id, why)).await;
                         }
                     }
                     Err(error) => tracing::warn!(%error, "could not expire carrom rooms"),

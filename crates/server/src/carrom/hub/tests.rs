@@ -1102,7 +1102,7 @@ fn a_charge_for_a_start_the_lobby_never_asked_for_starts_nothing() {
     hub.sync_room(room(&[1, 2], 2), Vec::new());
     let paid = charge_of(&start(&mut hub, 1, 10));
     // Closed and opened again while the charge was out.
-    hub.close_room(ROOM);
+    hub.close_room(ROOM, RoomClosed::Emptied);
     hub.sync_room(room(&[1, 2], 2), Vec::new());
     let out = hub.room_charged(ROOM, paid, ChargeResult::Charged, 20);
     assert!(
@@ -1144,7 +1144,7 @@ fn a_closed_room_tells_its_members() {
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
     hub.sync_room(room(&[1, 2], 2), Vec::new());
-    let out = hub.close_room(ROOM);
+    let out = hub.close_room(ROOM, RoomClosed::ByAdmin);
     assert!(
         matches!(to(&out, 2).as_slice(), [ServerMsg::Error { code, .. }] if code == "room_closed"),
         "a guest waiting in the lobby must learn it is gone: {out:?}"
@@ -1152,6 +1152,58 @@ fn a_closed_room_tells_its_members() {
     assert!(
         matches!(to(&start(&mut hub, 1, 10), 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "no_such_room")
     );
+}
+
+#[test]
+fn an_expired_room_says_it_expired_not_that_the_host_closed_it() {
+    let closed = |why| {
+        let mut hub = CarromHub::default();
+        online(&mut hub, 1, 0);
+        online(&mut hub, 2, 0);
+        hub.sync_room(room(&[1, 2], 2), Vec::new());
+        match to(&hub.close_room(ROOM, why), 2).as_slice() {
+            [ServerMsg::Error { code, message }] => (code.clone(), message.clone()),
+            other => panic!("the member is told once: {other:?}"),
+        }
+    };
+    let (code, message) = closed(RoomClosed::Expired { idle_minutes: 120 });
+    assert_eq!(
+        code, "room_closed",
+        "the code every app already leaves the lobby on"
+    );
+    assert_eq!(
+        message, "this room expired after 120 minutes without a game",
+        "nobody closed it, and the host must not be blamed"
+    );
+    assert_eq!(
+        closed(RoomClosed::ByAdmin).1,
+        "a moderator closed this room"
+    );
+}
+
+#[test]
+fn a_room_in_use_is_kept_open_by_every_game_that_starts_or_ends_in_it() {
+    let mut hub = CarromHub::default();
+    online(&mut hub, 1, 0);
+    online(&mut hub, 2, 0);
+    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    let touch = Out::Effect(Effect::TouchRoom { room_id: ROOM });
+    let (_, dealt) = start_charged(&mut hub, ChargeResult::Charged, 10);
+    assert!(
+        dealt.contains(&touch),
+        "a game starting puts the room's expiry a full idle time away: {dealt:?}"
+    );
+    assert_eq!(
+        hub.rooms_in_play(),
+        vec![ROOM],
+        "the expiry sweep spares a room while its game runs, however long"
+    );
+    let ended = send(&mut hub, 2, ClientMsg::Resign, 30);
+    assert!(
+        ended.contains(&touch),
+        "and so does it ending, so the idle time counts from the last game: {ended:?}"
+    );
+    assert!(hub.rooms_in_play().is_empty());
 }
 
 // ---- endings missed while away ---------------------------------------------

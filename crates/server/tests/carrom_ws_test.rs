@@ -531,6 +531,100 @@ async fn a_room_game_after_a_server_restart_is_charged_its_own_card() {
 }
 
 #[tokio::test]
+async fn a_room_in_play_outlives_its_expiry_and_its_last_game_restarts_the_clock() {
+    use server::carrom::{hub::RoomClosed, live, store};
+    let server = Server::start().await;
+    let (host, guest) = (server.guest("Host").await, server.guest("Guest").await);
+    let (status, _) = server
+        .post("/daily/claim", Some(&host), serde_json::json!({}))
+        .await;
+    assert_eq!(status, 200, "the host's room card");
+    let mut sh = server.socket(&host).await;
+    let mut sg = server.socket(&guest).await;
+    let (_, room) = server
+        .post(
+            "/rooms",
+            Some(&host),
+            serde_json::json!({"seats": 2, "mode": "freestyle"}),
+        )
+        .await;
+    let room_id: Uuid = room["room_id"].as_str().unwrap().parse().unwrap();
+    server
+        .post(
+            "/rooms/join",
+            Some(&guest),
+            serde_json::json!({"code": room["code"]}),
+        )
+        .await;
+    sh.until("full room_update", |m| {
+        matches!(m, ServerMsg::RoomUpdate { seats, .. } if seats.iter().all(|s| s.player.is_some()))
+    })
+    .await;
+    sh.send(&ClientMsg::RoomStart {
+        room_id: room_id.to_string(),
+    })
+    .await;
+    sg.until("match_found", |m| matches!(m, ServerMsg::MatchFound { .. }))
+        .await;
+
+    let expire_now = || {
+        sqlx::query("update rooms set expires_at = now() - interval '1 minute' where id = $1")
+            .bind(room_id)
+            .execute(&server.pool)
+    };
+    expire_now().await.unwrap();
+    let in_play = server.state.live.hub.lock().await.rooms_in_play();
+    assert_eq!(
+        store::expire_rooms(&server.pool, &in_play).await.unwrap(),
+        Vec::<Uuid>::new(),
+        "a room whose game is still running is in use, whatever its expiry says"
+    );
+
+    sg.send(&ClientMsg::Resign).await;
+    sh.until("game_over", |m| matches!(m, ServerMsg::GameOver { .. }))
+        .await;
+    let mut kept_for = 0.0;
+    for _ in 0..50 {
+        let (minutes,): (f64,) = sqlx::query_as(
+            "select extract(epoch from expires_at - now())::float8 / 60 from rooms where id = $1",
+        )
+        .bind(room_id)
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+        kept_for = minutes;
+        if kept_for > 0.0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        kept_for > 115.0,
+        "the game ending gives the room its idle time again (120 minutes), not {kept_for:.1}"
+    );
+
+    // Left idle past it, the room expires, and its lobby is told so.
+    expire_now().await.unwrap();
+    assert_eq!(
+        store::expire_rooms(&server.pool, &[]).await.unwrap(),
+        vec![room_id]
+    );
+    live::run(&server.state, |hub| {
+        hub.close_room(room_id, RoomClosed::Expired { idle_minutes: 120 })
+    })
+    .await;
+    let closed = sg
+        .until("room_closed", |m| matches!(m, ServerMsg::Error { .. }))
+        .await;
+    assert!(
+        matches!(&closed, ServerMsg::Error { code, message }
+            if code == "room_closed" && message.contains("expired")),
+        "an idle room's members hear it expired, not that the host closed it: {closed:?}"
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn a_second_socket_for_the_same_account_closes_the_first_with_4005() {
     let server = Server::start().await;
     let token = server.guest("Twice").await;

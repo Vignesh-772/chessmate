@@ -213,7 +213,8 @@ impl Default for MatchRules {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Rooms {
-    /// How long a new room stays joinable.
+    /// How long a room stays open after it was made or one of its games last
+    /// started or ended. A room with a game in play never expires.
     pub idle_minutes: u32,
 }
 
@@ -344,8 +345,9 @@ impl CarromConfig {
         }
     }
 
-    /// How long a new room stays joinable, clamped so a typo neither closes
-    /// rooms before anyone can join nor leaves dead ones open for weeks.
+    /// How long a room stays open without a game starting or ending in it,
+    /// clamped so a typo neither closes rooms before anyone can join nor
+    /// leaves dead ones open for weeks.
     #[must_use]
     pub fn room_ttl(&self) -> chrono::Duration {
         chrono::Duration::minutes(i64::from(self.rooms.idle_minutes.clamp(10, 24 * 60)))

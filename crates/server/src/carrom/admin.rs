@@ -23,6 +23,7 @@ use uuid::Uuid;
 use super::CarromState;
 use super::api::require_admin;
 use super::config::CarromConfig;
+use super::hub::RoomClosed;
 use super::live::{notify_wallet, run};
 use super::store::{self, EconomyError, Posted};
 use crate::api::{ApiError, ApiJson};
@@ -362,7 +363,7 @@ pub async fn close_room(
             "that room is not open",
         ));
     }
-    run(&state, |hub| hub.close_room(id)).await;
+    run(&state, |hub| hub.close_room(id, RoomClosed::ByAdmin)).await;
     audit(&state, "close_room", &id.to_string(), json!({})).await?;
     Ok(StatusCode::NO_CONTENT)
 }
