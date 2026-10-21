@@ -111,7 +111,8 @@ pub async fn create(
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_else(|| "freestyle".to_owned());
-    // How long it stays joinable is the config's `rooms.idle_minutes`.
+    // Only the first expiry: every game that starts or ends in the room
+    // pushes it another `rooms.idle_minutes` on, and one in play never ends.
     let expires_at = Utc::now() + config.room_ttl();
     let room = store::create_room(&state.db, host, request.seats, &mode, expires_at).await?;
     sync(&state, &room).await;
