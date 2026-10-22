@@ -13,15 +13,18 @@ use crate::auth::jwt::Jwt;
 use crate::auth::verifier::DeviceVerifier;
 use crate::platform::AppId;
 
+pub mod account;
 pub mod ad_rewards;
 pub mod admin;
 pub mod ads;
 pub mod api;
+pub mod apple;
 pub mod catalog;
 pub mod config;
 pub mod db;
 pub mod hub;
 pub mod iap;
+pub mod link_codes;
 pub mod live;
 pub mod play_games;
 pub mod profile;
@@ -62,6 +65,13 @@ pub struct CarromState {
     /// `CARROM_LIVEKIT_*`; then `/rooms/{id}/voice` answers
     /// `voice_not_configured`.
     pub voice: Option<Arc<voice::Voice>>,
+    /// Sign in with Apple. None until `main` finds `CARROM_APPLE_AUDIENCES`;
+    /// then `apple` answers as an unconfigured provider. Never put in
+    /// `verifiers`, which would take an Apple token without its nonce.
+    pub apple: Option<Arc<apple::Apple>>,
+    /// The link codes' hash key, keyed from this app's token secret, and the
+    /// wrong-guess counts.
+    pub link_codes: Arc<link_codes::LinkCodes>,
 }
 
 impl CarromState {
@@ -85,7 +95,36 @@ impl CarromState {
             play_games: None,
             admin_origins: admin::origins(None),
             voice: None,
+            apple: None,
+            link_codes: Arc::new(link_codes::LinkCodes::new(jwt_secret)),
         }
+    }
+
+    /// The hourly sweep of deleted accounts: revokes the Apple tokens still
+    /// kept for any account waiting to be deleted (a failure at deletion is
+    /// retried here), forgets spent nonces whose tokens have expired, then
+    /// erases the accounts past their grace period, everything on them
+    /// included. Returns how many accounts were erased.
+    ///
+    /// The deletion promise wins: an account is erased on time even when one
+    /// of its Apple tokens still could not be revoked, which is logged.
+    ///
+    /// # Errors
+    /// If the accounts could not be erased.
+    pub async fn sweep_deletions(&self) -> Result<u64, crate::store::StoreError> {
+        let left = apple::revoke_for_deletions(&self.db, self.apple.as_deref()).await;
+        if let Err(error) = apple::forget_spent_nonces(&self.db).await {
+            tracing::warn!(%error, "could not forget spent Apple nonces");
+        }
+        let erased = crate::store::purge_expired_deletions(&self.db).await?;
+        if left > 0 && erased > 0 {
+            tracing::error!(
+                left,
+                "erased accounts past their grace period; some Apple tokens may have gone \
+                 with them unrevoked"
+            );
+        }
+        Ok(erased)
     }
 
     /// A player's balance, after any refill due under the room-card rules

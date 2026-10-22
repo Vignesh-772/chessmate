@@ -12,14 +12,18 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::CarromState;
+use super::account::{self, Event};
+use super::apple::{self, AppleError};
 use super::catalog;
 use super::config::{CarromConfig, Gate};
+use super::link_codes;
 use super::play_games::{self, PlayGamesError};
 use super::store::{self, EconomyError};
 use super::versions::{Rules, Unsupported};
-use crate::accounts::{Accounts, Credentials, SignedIn};
+use crate::accounts::{Accounts, SignedIn, exchange_rejection, link_rejection};
 use crate::api::{ApiError, ApiJson, token_rejection};
 use crate::auth::jwt::{ACCESS_TOKEN_TTL, AgeBracket};
+use crate::auth::verifier::{VerifiedIdentity, VerifyError};
 use crate::config::Platform;
 
 pub fn router(state: CarromState) -> Router {
@@ -29,6 +33,14 @@ pub fn router(state: CarromState) -> Router {
         .route("/auth/exchange", post(exchange))
         .route("/auth/refresh", post(refresh))
         .route("/auth/link", post(link))
+        .route(
+            "/auth/link-code",
+            post(link_codes::create)
+                .get(link_codes::status)
+                .delete(link_codes::cancel_route),
+        )
+        .route("/auth/link-code/check", post(link_codes::check))
+        .route("/auth/link-code/redeem", post(link_codes::redeem))
         .route(
             "/me",
             get(me).delete(delete_me).patch(super::profile::update),
@@ -238,6 +250,20 @@ pub(crate) fn caller(state: &CarromState, headers: &HeaderMap) -> Result<Uuid, A
         .map_err(|e| token_rejection(&e))
 }
 
+/// The caller's account when the request carries a Bearer, for routes that
+/// take one but do not need it (link codes). No header is None; a header
+/// that is expired, bad or names an account waiting to be deleted is `401`,
+/// as on every Bearer route.
+pub(crate) async fn optional_user(
+    state: &CarromState,
+    headers: &HeaderMap,
+) -> Result<Option<crate::store::User>, ApiError> {
+    if headers.get(header::AUTHORIZATION).is_none() {
+        return Ok(None);
+    }
+    current_user(state, headers).await.map(Some)
+}
+
 /// A kill switch, enforced by the endpoint it guards.
 pub(crate) async fn require_flag(
     state: &CarromState,
@@ -287,23 +313,46 @@ async fn health(State(state): State<CarromState>) -> Response {
     }
 }
 
+/// The providers `/auth/exchange` takes on this server, ascending (api.md,
+/// `auth_providers`): `device` always, and each other once its credentials
+/// are set. The app offers Sign in with Apple only when `apple` is here.
+#[must_use]
+pub fn auth_providers(state: &CarromState) -> Vec<&'static str> {
+    let mut providers = vec!["device"];
+    if state.play_games.is_some() {
+        providers.push(play_games::PROVIDER);
+    }
+    if state.apple.is_some() {
+        providers.push(apple::PROVIDER);
+    }
+    if state.verifiers.google.is_some() {
+        providers.push("google");
+    }
+    providers.sort_unstable();
+    providers
+}
+
 async fn app_config(State(state): State<CarromState>, headers: HeaderMap) -> Response {
     let document = state.config.current().await;
-    // The rules versions this binary plays (api.md, "Config"): added when
-    // served, never stored, and part of the ETag, so an app holding the
-    // document from a server that played other versions fetches it again.
+    // The rules versions this binary plays and the providers it signs in
+    // with (api.md, "Config"): added when served, never stored, and part of
+    // the ETag, so an app holding the document from a server that played
+    // other versions, or had other credentials, fetches it again.
+    let providers = auth_providers(&state);
     let mut body = serde_json::to_value(&document).unwrap_or_else(|_| json!({}));
     if let Some(fields) = body.as_object_mut() {
         fields.insert("rules".to_owned(), json!(Rules::numbers()));
+        fields.insert("auth_providers".to_owned(), json!(providers));
     }
     let etag = format!(
-        "\"{}-rules-{}\"",
+        "\"{}-rules-{}-auth-{}\"",
         document.etag().trim_matches('"'),
         Rules::numbers()
             .iter()
             .map(u32::to_string)
             .collect::<Vec<_>>()
-            .join(".")
+            .join("."),
+        providers.join(".")
     );
     if headers
         .get(header::IF_NONE_MATCH)
@@ -397,6 +446,16 @@ pub struct ExchangeRequest {
     pub display_name: Option<String>,
     /// Salted SHA-256 of the phone's device identifier (device binding).
     pub device_fingerprint: Option<String>,
+    /// Apple only: the raw nonce whose SHA-256 is in the token.
+    pub nonce: Option<String>,
+    /// Apple only: the credential's authorization code, traded for the
+    /// refresh token a deletion revokes.
+    pub authorization_code: Option<String>,
+    /// Whether an account waiting to be deleted comes back. Absent means
+    /// false for `device` and true for the rest, which is what builds from
+    /// before the field expect: a guest's launch never restores, a sign-in
+    /// the player pressed does.
+    pub restore: Option<bool>,
 }
 
 async fn session(state: &CarromState, signed_in: SignedIn) -> Result<Json<Session>, ApiError> {
@@ -416,17 +475,24 @@ async fn exchange(
     State(state): State<CarromState>,
     ApiJson(request): ApiJson<ExchangeRequest>,
 ) -> Result<Json<Session>, ApiError> {
-    let signed_in = if request.provider == play_games::PROVIDER {
-        exchange_play_games(&state, &request).await?
-    } else {
-        accounts(&state)
-            .exchange(Credentials {
-                provider: &request.provider,
-                token: &request.token,
-                age_bracket: request.age_bracket.as_deref(),
-                display_name: request.display_name.as_deref(),
-            })
-            .await?
+    let restore = request.restore.unwrap_or(request.provider != "device");
+    let signed_in = match request.provider.as_str() {
+        play_games::PROVIDER => exchange_play_games(&state, &request, restore).await?,
+        apple::PROVIDER => exchange_apple(&state, &request, restore).await?,
+        provider => {
+            let identity = state
+                .verifiers
+                .verify(provider, &request.token)
+                .map_err(exchange_rejection)?;
+            accounts(&state)
+                .exchange_restoring(
+                    identity,
+                    request.age_bracket.as_deref(),
+                    request.display_name.as_deref(),
+                    restore,
+                )
+                .await?
+        }
     };
     if let Some(fingerprint) = request.device_fingerprint.as_deref() {
         store::record_device(&state.db, signed_in.user.id, fingerprint).await?;
@@ -444,13 +510,14 @@ async fn exchange(
 async fn exchange_play_games(
     state: &CarromState,
     request: &ExchangeRequest,
+    restore: bool,
 ) -> Result<SignedIn, ApiError> {
     let play = state
         .play_games
         .as_deref()
         .ok_or_else(|| play_games_not_configured(Endpoint::Exchange))?;
-    let identity = match play.take_awaiting_age(&request.token) {
-        Some(identity) => identity,
+    let verified = match play.take_awaiting_age(&request.token) {
+        Some(verified) => verified,
         None => play
             .verify(&request.token)
             .await
@@ -461,24 +528,96 @@ async fn exchange_play_games(
     // children keep the name the game gives them, as PATCH /me enforces.
     let child =
         request.age_bracket.as_deref().and_then(AgeBracket::parse) == Some(AgeBracket::Under13);
-    let mut account = identity.clone();
-    account.display_name = account
+    let mut player = verified.player.clone();
+    player.display_name = player
         .display_name
         .filter(|_| !child)
         .and_then(|name| super::profile::check_name(&name).ok());
     let signed_in = accounts(state)
-        .exchange_verified(
-            account,
+        .exchange_restoring(
+            player,
             request.age_bracket.as_deref(),
             request.display_name.as_deref(),
+            restore,
         )
         .await;
-    if let Err(error) = &signed_in
-        && error.code() == "age_bracket_required"
-    {
-        play.await_age(&request.token, identity);
+    match &signed_in {
+        Ok(signed_in) => {
+            account::record_google(&state.db, signed_in.user.id, verified.google.as_ref()).await;
+        }
+        Err(error) if error.code() == "age_bracket_required" => {
+            play.await_age(&request.token, verified);
+        }
+        Err(_) => {}
     }
     signed_in
+}
+
+/// Sign in with Apple: the token is verified with this request's nonce, every
+/// refusal that leaves the nonce good for a retry (the age gate, a deletion
+/// not restored) is answered before it is spent, and only then is the
+/// session issued. Apple's authorization code is traded afterwards, for the
+/// refresh token a deletion revokes.
+async fn exchange_apple(
+    state: &CarromState,
+    request: &ExchangeRequest,
+    restore: bool,
+) -> Result<SignedIn, ApiError> {
+    let apple = state.apple.as_deref().ok_or_else(|| {
+        exchange_rejection(VerifyError::UnknownProvider(apple::PROVIDER.to_owned()))
+    })?;
+    let nonced = apple
+        .verify(&request.token, request.nonce.as_deref())
+        .await
+        .map_err(|e| apple_error(e, Endpoint::Exchange))?;
+    let nonce = request.nonce.as_deref().unwrap_or_default();
+    if apple::nonce_spent(&state.db, nonce).await? {
+        return Err(apple_error(AppleError::Refused, Endpoint::Exchange));
+    }
+    let accounts = accounts(state);
+    accounts
+        .admit(&nonced.identity, request.age_bracket.as_deref(), restore)
+        .await?;
+    if !apple::spend_nonce(&state.db, nonce, nonced.expires_at).await? {
+        return Err(apple_error(AppleError::Refused, Endpoint::Exchange));
+    }
+    let signed_in = accounts
+        .exchange_restoring(
+            nonced.identity.clone(),
+            request.age_bracket.as_deref(),
+            request.display_name.as_deref(),
+            restore,
+        )
+        .await?;
+    apple::keep_authorization(
+        &state.db,
+        apple,
+        signed_in.user.id,
+        &nonced,
+        request.authorization_code.as_deref(),
+    )
+    .await;
+    Ok(signed_in)
+}
+
+/// The codes each endpoint already uses for a refused token and for a
+/// provider it cannot reach.
+fn apple_error(error: AppleError, endpoint: Endpoint) -> ApiError {
+    match (error, endpoint) {
+        (AppleError::Refused, Endpoint::Exchange) => {
+            ApiError::new(StatusCode::UNAUTHORIZED, "bad_identity", error.to_string())
+        }
+        (AppleError::Refused, Endpoint::Link) => ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "bad_identity_token",
+            error.to_string(),
+        ),
+        (AppleError::Unavailable, _) => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "provider_unavailable",
+            error.to_string(),
+        ),
+    }
 }
 
 /// Which endpoint a Play Games failure is answered on. Each answers in the
@@ -549,6 +688,9 @@ async fn refresh(
 pub struct LinkRequest {
     pub provider: String,
     pub token: String,
+    /// Apple only, as on `/auth/exchange`.
+    pub nonce: Option<String>,
+    pub authorization_code: Option<String>,
 }
 
 async fn link(
@@ -556,23 +698,102 @@ async fn link(
     headers: HeaderMap,
     ApiJson(request): ApiJson<LinkRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let me = caller(&state, &headers)?;
-    let user = if request.provider == play_games::PROVIDER {
-        let play = state
-            .play_games
-            .as_deref()
-            .ok_or_else(|| play_games_not_configured(Endpoint::Link))?;
-        let identity = play
-            .verify(&request.token)
-            .await
-            .map_err(|e| play_games_error(e, Endpoint::Link))?;
-        accounts(&state).link_verified(me, &identity).await?
-    } else {
-        accounts(&state)
-            .link(me, &request.provider, &request.token)
-            .await?
+    // The account first, so a token for an account waiting to be deleted
+    // attaches nothing to it.
+    let me = current_user(&state, &headers).await?.id;
+    let user = match request.provider.as_str() {
+        play_games::PROVIDER => {
+            let play = state
+                .play_games
+                .as_deref()
+                .ok_or_else(|| play_games_not_configured(Endpoint::Link))?;
+            let verified = play
+                .verify(&request.token)
+                .await
+                .map_err(|e| play_games_error(e, Endpoint::Link))?;
+            let user = link_identity(&state, me, &verified.player).await?;
+            account::record_google(&state.db, me, verified.google.as_ref()).await;
+            user
+        }
+        apple::PROVIDER => link_apple(&state, me, &request).await?,
+        provider => {
+            let identity = state
+                .verifiers
+                .verify(provider, &request.token)
+                .map_err(link_rejection)?;
+            link_identity(&state, me, &identity).await?
+        }
     };
     Ok(Json(json!({ "user": UserView::from(user) })))
+}
+
+/// Attaches a verified identity through the shared rules (never moved:
+/// `identity_taken`), and writes `identity_linked` when it is new here.
+async fn link_identity(
+    state: &CarromState,
+    me: Uuid,
+    identity: &VerifiedIdentity,
+) -> Result<crate::store::User, ApiError> {
+    let before =
+        crate::store::user_for_identity(&state.db, &identity.provider, &identity.subject).await?;
+    let user = accounts(state).link_verified(me, identity).await?;
+    if before.is_none() {
+        account::record(
+            &state.db,
+            me,
+            Event::new("identity_linked").provider(&identity.provider),
+        )
+        .await?;
+        tracing::info!(user = %me, provider = %identity.provider, "identity linked");
+    }
+    Ok(user)
+}
+
+/// Links an Apple ID: verified with its nonce; `identity_taken` answered
+/// before the nonce is spent, so the switch to that account can send the
+/// same token; the code traded once it is ours.
+async fn link_apple(
+    state: &CarromState,
+    me: Uuid,
+    request: &LinkRequest,
+) -> Result<crate::store::User, ApiError> {
+    let apple = state
+        .apple
+        .as_deref()
+        .ok_or_else(|| link_rejection(VerifyError::UnknownProvider(apple::PROVIDER.to_owned())))?;
+    let nonced = apple
+        .verify(&request.token, request.nonce.as_deref())
+        .await
+        .map_err(|e| apple_error(e, Endpoint::Link))?;
+    let nonce = request.nonce.as_deref().unwrap_or_default();
+    if apple::nonce_spent(&state.db, nonce).await? {
+        return Err(apple_error(AppleError::Refused, Endpoint::Link));
+    }
+    let holder = crate::store::user_for_identity(
+        &state.db,
+        &nonced.identity.provider,
+        &nonced.identity.subject,
+    )
+    .await?;
+    if holder.is_some_and(|h| h.id != me) {
+        return Err(crate::store::StoreError::IdentityTaken {
+            provider: apple::PROVIDER.to_owned(),
+        }
+        .into());
+    }
+    if !apple::spend_nonce(&state.db, nonce, nonced.expires_at).await? {
+        return Err(apple_error(AppleError::Refused, Endpoint::Link));
+    }
+    let user = link_identity(state, me, &nonced.identity).await?;
+    apple::keep_authorization(
+        &state.db,
+        apple,
+        me,
+        &nonced,
+        request.authorization_code.as_deref(),
+    )
+    .await;
+    Ok(user)
 }
 
 pub(crate) async fn current_user(
@@ -591,23 +812,42 @@ async fn me(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let user = current_user(&state, &headers).await?;
     let id = user.id;
+    let mut conn = state
+        .db
+        .acquire()
+        .await
+        .map_err(crate::store::StoreError::from)?;
+    let identities = account::identities(&mut conn, id).await?;
+    let has_progress = account::has_progress(&mut conn, id).await?;
+    drop(conn);
     Ok(Json(json!({
         "user": UserView::from(user),
         "wallet": state.wallet(id).await?,
         "inventory": store::inventory(&state.db, id).await?,
         "equipped": store::equipped(&state.db, id).await?,
         "avatar": super::profile::avatar(&state.db, id).await?,
+        "identities": identities,
+        "has_progress": has_progress,
     })))
 }
 
-/// 24 hours' grace, then the sweeper erases it; signing in again inside the
-/// window restores it. The same code as chess's, on carrom's database.
+/// 24 hours' grace, then the sweeper erases it; a sign-in with `restore`
+/// inside the window brings it back. The same code as chess's, on carrom's
+/// database, and then what linking adds (api.md, "Deleting an account"): the
+/// live link code is cancelled, so no phone joins an account on its way out,
+/// and Apple's tokens are revoked, as Apple requires.
 async fn delete_me(
     State(state): State<CarromState>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
     let me = caller(&state, &headers)?;
     crate::store::request_deletion(&state.db, me).await?;
+    link_codes::cancel(&state.db, me, "account deleted").await?;
+    if let Some(apple) = state.apple.as_deref() {
+        // A failure is logged and retried by the hourly sweep; the deletion
+        // stands either way.
+        apple::revoke_all(&state.db, apple, me).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
