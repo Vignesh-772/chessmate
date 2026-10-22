@@ -17,6 +17,46 @@ use crate::auth::jwt::{AgeBracket, Jwt, RefreshToken};
 use crate::auth::verifier::{VerifiedIdentity, VerifyError};
 use crate::store::{self, RefreshOutcome};
 
+/// How `/auth/exchange` answers a token its verifier refused.
+#[must_use]
+pub fn exchange_rejection(error: VerifyError) -> ApiError {
+    match error {
+        VerifyError::UnknownProvider(p) => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "unknown_provider",
+            format!("no verifier for `{p}`"),
+        ),
+        other => ApiError::new(StatusCode::UNAUTHORIZED, "bad_identity", other.to_string()),
+    }
+}
+
+/// How `/auth/link` answers a token its verifier refused.
+#[must_use]
+pub fn link_rejection(error: VerifyError) -> ApiError {
+    match error {
+        // The provider is real but this deployment has no credentials for
+        // it. Say that, rather than implying the token was bad.
+        VerifyError::UnknownProvider(name) => ApiError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "provider_not_configured",
+            format!("{name} sign-in is not set up on this server yet"),
+        ),
+        other => ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "bad_identity_token",
+            other.to_string(),
+        ),
+    }
+}
+
+fn age_required() -> ApiError {
+    ApiError::new(
+        StatusCode::BAD_REQUEST,
+        "age_bracket_required",
+        "a new account must state its age bracket",
+    )
+}
+
 /// One app's view of the account machinery.
 pub struct Accounts<'a> {
     pub db: &'a PgPool,
@@ -54,14 +94,7 @@ impl Accounts<'_> {
         let identity = self
             .verifiers
             .verify(request.provider, request.token)
-            .map_err(|e| match e {
-                VerifyError::UnknownProvider(p) => ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    "unknown_provider",
-                    format!("no verifier for `{p}`"),
-                ),
-                other => ApiError::new(StatusCode::UNAUTHORIZED, "bad_identity", other.to_string()),
-            })?;
+            .map_err(exchange_rejection)?;
         self.exchange_verified(identity, request.age_bracket, request.display_name)
             .await
     }
@@ -80,21 +113,33 @@ impl Accounts<'_> {
         age_bracket: Option<&str>,
         display_name: Option<&str>,
     ) -> Result<SignedIn, ApiError> {
-        let existing =
-            store::user_for_identity(self.db, &identity.provider, &identity.subject).await?;
+        self.exchange_restoring(identity, age_bracket, display_name, true)
+            .await
+    }
+
+    /// As [`Accounts::exchange_verified`], where an account waiting to be
+    /// deleted comes back only when `restore` says so. Without it the answer
+    /// is `410 account_deleted` and nothing is issued: an app that signs in by
+    /// itself on launch must not undo a deletion the player made on another
+    /// phone (carrom-guys ADR 0008). Chess restores on every sign-in.
+    ///
+    /// # Errors
+    /// `age_bracket_required`, `account_deleted`, or a store failure.
+    pub async fn exchange_restoring(
+        &self,
+        identity: VerifiedIdentity,
+        age_bracket: Option<&str>,
+        display_name: Option<&str>,
+        restore: bool,
+    ) -> Result<SignedIn, ApiError> {
+        let existing = self.admit(&identity, age_bracket, restore).await?;
 
         let (user, created) = match existing {
             Some(user) => (user, false),
             None => {
-                // First sight of this identity: the age gate must be answered now.
-                // Defaulting it would be choosing on a child's behalf.
-                let bracket = age_bracket.and_then(AgeBracket::parse).ok_or_else(|| {
-                    ApiError::new(
-                        StatusCode::BAD_REQUEST,
-                        "age_bracket_required",
-                        "a new account must state its age bracket",
-                    )
-                })?;
+                let bracket = age_bracket
+                    .and_then(AgeBracket::parse)
+                    .ok_or_else(age_required)?;
 
                 // A generated name rather than "Player". A leaderboard and a game
                 // history full of identical names is unreadable, and it makes the
@@ -120,6 +165,46 @@ impl Accounts<'_> {
         self.issue(user, created).await
     }
 
+    /// Who `identity` signs in as, or why it may not yet: every refusal a
+    /// sign-in can meet after its token is verified, with nothing changed.
+    /// A provider whose proof is spent by success (Apple's nonce) asks this
+    /// first, so a refusal leaves the proof good for the retry.
+    ///
+    /// # Errors
+    /// `age_bracket_required` for an identity seen for the first time with no
+    /// age bracket, `account_deleted` (410) for an account waiting to be
+    /// deleted when `restore` is false, or a store failure.
+    pub async fn admit(
+        &self,
+        identity: &VerifiedIdentity,
+        age_bracket: Option<&str>,
+        restore: bool,
+    ) -> Result<Option<store::User>, ApiError> {
+        let existing =
+            store::user_for_identity(self.db, &identity.provider, &identity.subject).await?;
+        match &existing {
+            // First sight of this identity: the age gate must be answered now.
+            // Defaulting it would be choosing on a child's behalf.
+            None if age_bracket.and_then(AgeBracket::parse).is_none() => {
+                return Err(age_required());
+            }
+            Some(user) if !restore => {
+                if let Some(requested) = store::deletion_requested_at(self.db, user.id).await? {
+                    return Err(ApiError::new(
+                        StatusCode::GONE,
+                        "account_deleted",
+                        "this account is waiting to be deleted",
+                    )
+                    .with("erase_at", (requested + store::DELETION_GRACE).to_rfc3339())
+                    .with("public_id", user.public_id.clone())
+                    .with("name", user.display_name.clone()));
+                }
+            }
+            _ => {}
+        }
+        Ok(existing)
+    }
+
     /// Mints a session for an account that has just proved itself.
     ///
     /// # Errors
@@ -131,6 +216,8 @@ impl Accounts<'_> {
         //
         // Safe against a stale token: refresh tokens were destroyed by the
         // deletion, so reaching this line means the account was proved again.
+        // A sign-in that may not restore (carrom's, without `restore`) is
+        // stopped before here, by `admit`.
         if store::cancel_deletion(self.db, user.id).await? {
             tracing::info!(user = %user.id, app = %self.jwt.app(), "account restored inside the grace period");
         }
@@ -212,20 +299,7 @@ impl Accounts<'_> {
         let identity = self
             .verifiers
             .verify(provider, token)
-            .map_err(|e| match e {
-                // The provider is real but this deployment has no credentials for
-                // it. Say that, rather than implying the token was bad.
-                VerifyError::UnknownProvider(name) => ApiError::new(
-                    StatusCode::NOT_IMPLEMENTED,
-                    "provider_not_configured",
-                    format!("{name} sign-in is not set up on this server yet"),
-                ),
-                other => ApiError::new(
-                    StatusCode::UNAUTHORIZED,
-                    "bad_identity_token",
-                    other.to_string(),
-                ),
-            })?;
+            .map_err(link_rejection)?;
         self.link_verified(user_id, &identity).await
     }
 
