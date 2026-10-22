@@ -292,8 +292,11 @@ fn to_user(row: (Uuid, String, String, String, bool)) -> Result<User, StoreError
 
 // ---- refresh tokens -----------------------------------------------------
 
-pub async fn store_refresh(
-    pool: &PgPool,
+/// Stores a new refresh token. Takes any executor so a sign-in that changes
+/// other things too (carrom's link-code redeem) can issue inside its own
+/// transaction.
+pub async fn store_refresh<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     user_id: Uuid,
     token: &RefreshToken,
 ) -> Result<Uuid, StoreError> {
@@ -306,7 +309,7 @@ pub async fn store_refresh(
     .bind(user_id)
     .bind(&token.hash)
     .bind(token.expires_at)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(id)
 }
@@ -2225,6 +2228,20 @@ pub async fn request_deletion(pool: &PgPool, user_id: Uuid) -> Result<bool, Stor
         .execute(pool)
         .await?;
     Ok(done.rows_affected() > 0)
+}
+
+/// When the account asked to be deleted, while it waits out the grace
+/// period; None for an account that did not ask, or no longer exists.
+pub async fn deletion_requested_at(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> Result<Option<DateTime<Utc>>, StoreError> {
+    let row: Option<(Option<DateTime<Utc>>,)> =
+        sqlx::query_as("select deletion_requested_at from users where id = $1")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.and_then(|(at,)| at))
 }
 
 /// Cancels a pending deletion. Returns true if there was one to cancel.
