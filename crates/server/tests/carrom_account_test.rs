@@ -1849,3 +1849,69 @@ async fn play_games_records_the_google_account_only_when_no_one_holds_it() {
     );
     api.stop().await;
 }
+
+#[tokio::test]
+async fn a_redeem_records_the_google_account_only_with_its_play_games_player() {
+    let google = mock_google().await;
+    let api = Api::with(|s| s.play_games = Some(play_games(&google))).await;
+    // Player 50 has an account with progress, made without OPEN_ID.
+    let (status, body) = api
+        .exchange(json!({"provider": "play_games", "token": "good:50:a", "age_bracket": "adult"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let kept = Phone::from(&body);
+    let (status, _) = api
+        .call("POST", "/daily/claim", Some(&kept.access), None)
+        .await;
+    assert_eq!(status, 200);
+
+    // The same phone joins another account with a code, offering the player with OPEN_ID.
+    let (ada, _) = api.guest().await;
+    let code = api.make_code(&ada).await;
+    let (status, body) = api
+        .redeem(
+            Some(&kept.access),
+            json!({"code": code, "device": device_id(), "leave_behind": kept.public_id,
+                   "identity": {"provider": "play_games", "token": "good:50:b:oid"}}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["not_attached"],
+        json!([{"provider": "play_games", "reason": "identity_taken"}]),
+        "the player stays on the account that has progress"
+    );
+    assert_eq!(
+        api.me(&ada).await["identities"],
+        json!(["device"]),
+        "and its Google account is not split off onto the account joined"
+    );
+
+    // The player's own next sign-in records it where the player is.
+    let (status, body) = api
+        .exchange(json!({"provider": "play_games", "token": "good:50:c:oid"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["user"]["id"], kept.id);
+    assert_eq!(
+        api.me(&kept).await["identities"],
+        json!(["google", "play_games"])
+    );
+
+    // A player the redeem does attach brings its Google account along.
+    let (bea, _) = api.guest().await;
+    let code = api.make_code(&bea).await;
+    let (status, body) = api
+        .redeem(
+            None,
+            json!({"code": code, "device": device_id(),
+                   "identity": {"provider": "play_games", "token": "good:51:a:oid"}}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        api.me(&bea).await["identities"],
+        json!(["device", "google", "play_games"])
+    );
+    api.stop().await;
+}

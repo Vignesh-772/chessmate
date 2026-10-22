@@ -242,7 +242,10 @@ carries an `id_token`. Its issuer, audience (the web client id) and expiry
 are checked; it came from Google over TLS on a request this server made, so
 its signature is not (OpenID Connect Core 3.1.3.7). Its `google` identity is
 recorded on the account the request signed in to, linked or redeemed into,
-when nobody holds it, and never moved. It never changes an answer.
+when nobody holds it, and never moved. In a redeem only when the Play Games
+player itself is now on that account: one left on another account keeps its
+Google identity for its own next sign-in, so one person is never split across
+two accounts. It never changes an answer.
 
 ## AdMob callbacks
 
