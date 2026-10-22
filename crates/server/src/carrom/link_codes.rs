@@ -100,19 +100,31 @@ impl LinkCodes {
         hmac(&self.key, format!("code:{code}").as_bytes())
     }
 
-    fn refused(&self, caller: &Caller) -> Option<Duration> {
+    /// Lets one guess be judged, or says how long the caller must wait. See
+    /// [`Limits::admit`]: the guess counts as wrong from now on, and a right
+    /// one is handed back with [`LinkCodes::refund`].
+    fn admit(&self, caller: &Caller) -> Result<Admitted, Duration> {
         self.limits
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .refused(caller, Instant::now())
+            .admit(caller, Instant::now())
     }
 
-    fn wrong_try(&self, caller: &Caller) -> bool {
+    fn refund(&self, caller: &Caller, guess: &Admitted) {
         self.limits
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .wrong_try(caller, Instant::now())
+            .refund(caller, guess.at);
     }
+}
+
+/// A guess let through to be judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Admitted {
+    /// When it was counted, which is how a refund finds it again.
+    pub at: Instant,
+    /// It took the server-wide count to its limit: logged if it was wrong.
+    pub alarm: bool,
 }
 
 fn hmac(key: &[u8], message: &[u8]) -> Vec<u8> {
@@ -249,6 +261,43 @@ impl Limits {
             *held = count;
         }
         count == SERVER_TRIES
+    }
+
+    /// Checks the limits and counts the guess as wrong in the same step,
+    /// before it is judged. Checking first and counting only once the
+    /// database had said "wrong" would let any number of guesses sent at once
+    /// all pass the check before the first was counted, and the server-wide
+    /// limit, which is what bounds guessing, would hold only for one guess at
+    /// a time.
+    ///
+    /// # Errors
+    /// How long the caller must wait.
+    pub fn admit(&mut self, caller: &Caller, now: Instant) -> Result<Admitted, Duration> {
+        if let Some(wait) = self.refused(caller, now) {
+            return Err(wait);
+        }
+        Ok(Admitted {
+            at: now,
+            alarm: self.wrong_try(caller, now),
+        })
+    }
+
+    /// Takes back a guess admitted at `at` that proved right: it was never a
+    /// wrong try. One counted in a server hour that has since ended stays
+    /// with that hour.
+    pub fn refund(&mut self, caller: &Caller, at: Instant) {
+        for (key, _, _) in caller.keys() {
+            if let Some(times) = self.tries.get_mut(&key)
+                && let Some(i) = times.iter().rposition(|t| *t == at)
+            {
+                times.remove(i);
+            }
+        }
+        if let Some((start, count)) = self.server.as_mut()
+            && at >= *start
+        {
+            *count = count.saturating_sub(1);
+        }
     }
 }
 
@@ -440,29 +489,45 @@ pub async fn cancel(pool: &PgPool, user: Uuid, why: &str) -> Result<bool, StoreE
 struct Open {
     id: Uuid,
     user_id: Uuid,
-    code_hash: Vec<u8>,
     expires_at: DateTime<Utc>,
 }
 
-async fn open_by_prefix(pool: &PgPool, prefix_hash: &[u8]) -> Result<Option<Open>, StoreError> {
+/// The live code a typed one names, if it proves it, judged while holding
+/// that code's row: guesses at one code sent at once are judged one after
+/// another, so once the fifth wrong one has locked it no later guess, right
+/// or not, finds it. Read without the lock, every guess in a burst would see
+/// the code live, and the right one would get in however many wrong ones
+/// came first. A wrong guess whose first three characters name the code is
+/// counted against it in the same transaction.
+async fn judge(pool: &PgPool, codes: &LinkCodes, code: &str) -> Result<Option<Open>, StoreError> {
+    let mut tx = pool.begin().await?;
     let row: Option<(Uuid, Uuid, Vec<u8>, DateTime<Utc>)> = sqlx::query_as(
         "select id, user_id, code_hash, expires_at from link_codes \
-         where prefix_hash = $1 and ended is null and expires_at > now()",
+         where prefix_hash = $1 and ended is null and expires_at > now() for update",
     )
-    .bind(prefix_hash)
-    .fetch_optional(pool)
+    .bind(codes.prefix_hash(code))
+    .fetch_optional(&mut *tx)
     .await?;
-    Ok(row.map(|(id, user_id, code_hash, expires_at)| Open {
-        id,
-        user_id,
-        code_hash,
-        expires_at,
-    }))
+    let verdict = match row {
+        Some((id, user_id, code_hash, expires_at)) if same(&code_hash, &codes.code_hash(code)) => {
+            Some(Open {
+                id,
+                user_id,
+                expires_at,
+            })
+        }
+        Some((near, ..)) => {
+            count_against(&mut tx, near).await?;
+            None
+        }
+        None => None,
+    };
+    tx.commit().await?;
+    Ok(verdict)
 }
 
 /// Counts a wrong guess against the code it nearly named; the fifth locks it.
-async fn count_against(pool: &PgPool, code: Uuid) -> Result<(), StoreError> {
-    let mut tx = pool.begin().await?;
+async fn count_against(tx: &mut sqlx::PgConnection, code: Uuid) -> Result<(), StoreError> {
     let row: Option<(Uuid, i32, Option<String>)> = sqlx::query_as(
         "update link_codes \
             set wrong_tries = wrong_tries + 1, \
@@ -482,7 +547,6 @@ async fn count_against(pool: &PgPool, code: Uuid) -> Result<(), StoreError> {
             tracing::info!(%user, tries, "a wrong try against a live link code");
         }
     }
-    tx.commit().await?;
     Ok(())
 }
 
@@ -611,7 +675,9 @@ fn bad_code() -> ApiError {
 
 /// What `check` and `redeem` share: the switch, the caller, the format, the
 /// limits and the lookup. Only a lookup that finds nothing counts as a wrong
-/// try; a malformed code or a refused caller does not.
+/// try; a malformed code or a refused caller does not. The try is counted
+/// when the guess is let through and handed back if it proves right, so
+/// guesses sent at once cannot outrun the limits.
 async fn find(
     state: &CarromState,
     headers: &HeaderMap,
@@ -633,8 +699,8 @@ async fn find(
         account: bearer.as_ref().map(|u| u.id),
         address: address(headers, peer),
     };
-    if let Some(wait) = state.link_codes.refused(&caller) {
-        return Err(ApiError::new(
+    let guess = state.link_codes.admit(&caller).map_err(|wait| {
+        ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "too_many_attempts",
             "too many wrong codes; wait a while",
@@ -642,26 +708,18 @@ async fn find(
         .with(
             "retry_after",
             (wait.as_secs() + u64::from(wait.subsec_nanos() > 0)).max(1),
-        ));
-    }
+        )
+    })?;
 
-    let open = open_by_prefix(&state.db, &state.link_codes.prefix_hash(&code)).await?;
-    let matched = match open {
-        Some(open) if same(&open.code_hash, &state.link_codes.code_hash(&code)) => Some(open),
-        Some(near) => {
-            count_against(&state.db, near.id).await?;
-            None
-        }
-        None => None,
-    };
+    // A database failure leaves the guess counted: it was never shown right.
+    let matched = judge(&state.db, &state.link_codes, &code).await?;
     let Some(open) = matched else {
-        let alarm = state.link_codes.wrong_try(&caller);
         tracing::info!(
             caller = ?caller.account,
             fingerprint = fingerprint_hint(caller.fingerprint.as_deref()),
             "a wrong link code"
         );
-        if alarm {
+        if guess.alarm {
             tracing::error!(
                 limit = SERVER_TRIES,
                 "link codes: the server-wide wrong-try limit was reached; every check and \
@@ -670,6 +728,7 @@ async fn find(
         }
         return Err(bad_code());
     };
+    state.link_codes.refund(&caller, &guess);
     // A code's account waiting to be deleted had its code cancelled; this is
     // the race where both happened at once.
     let account = store::user(&state.db, open.user_id)
@@ -1243,5 +1302,78 @@ mod tests {
             Some("127.0.0.1")
         );
         assert_eq!(address(&HeaderMap::new(), &Peer(None)), None);
+    }
+
+    #[test]
+    fn a_guess_is_counted_when_it_is_let_through_so_a_burst_cannot_outrun_the_limits() {
+        let mut limits = Limits::default();
+        let caller = Caller {
+            fingerprint: Some("f".repeat(64)),
+            ..Caller::default()
+        };
+        let now = Instant::now();
+        // Five guesses sent at once, none judged yet: the sixth already waits.
+        let burst: Vec<Admitted> = (0..CALLER_TRIES)
+            .map(|i| {
+                limits
+                    .admit(&caller, now)
+                    .unwrap_or_else(|_| panic!("guess {} is let through", i + 1))
+            })
+            .collect();
+        assert!(
+            limits.admit(&caller, now).is_err(),
+            "a guess sent alongside five others is refused before any is judged"
+        );
+        // One of them proves right: it is handed back, and one more may come.
+        limits.refund(&caller, burst[0].at);
+        assert!(
+            limits.admit(&caller, now).is_ok(),
+            "a right guess was never a wrong try"
+        );
+        assert!(limits.admit(&caller, now).is_err());
+    }
+
+    #[test]
+    fn the_server_wide_limit_holds_for_guesses_sent_at_once() {
+        let mut limits = Limits::default();
+        let now = Instant::now();
+        let mut alarms = 0;
+        for i in 0..SERVER_TRIES {
+            let caller = Caller {
+                fingerprint: Some(format!("{i:064}")),
+                ..Caller::default()
+            };
+            let guess = limits
+                .admit(&caller, now)
+                .unwrap_or_else(|_| panic!("guess {} is let through", i + 1));
+            alarms += u32::from(guess.alarm);
+        }
+        assert_eq!(
+            alarms, 1,
+            "the guess that reaches the limit carries the alarm"
+        );
+        let fresh = Caller {
+            fingerprint: Some("e".repeat(64)),
+            ..Caller::default()
+        };
+        assert!(
+            limits.admit(&fresh, now).is_err(),
+            "300 guesses in flight stop the 301st, from anyone"
+        );
+        limits.refund(&Caller::default(), now);
+        assert!(
+            limits.admit(&fresh, now).is_ok(),
+            "a refund gives back a server-wide try in the same hour"
+        );
+        let next_hour = now + SERVER_WINDOW;
+        let mut stale = Limits::default();
+        stale.admit(&fresh, now).unwrap();
+        stale.admit(&fresh, next_hour).unwrap();
+        stale.refund(&fresh, now);
+        assert_eq!(
+            stale.server.map(|(_, count)| count),
+            Some(1),
+            "a guess from an hour that ended is not taken off the next one"
+        );
     }
 }

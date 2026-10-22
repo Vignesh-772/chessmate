@@ -279,7 +279,13 @@ make something feel faster — render optimistically and reconcile instead.
 - **Lock a carrom account's `users` row before its `link_codes`, and `for
   no key update`.** Every insert that names the account (an event, a code, a
   refresh token) takes a key-share lock on that row, so a `for update` there
-  deadlocks with a code being cancelled.
+  deadlocks with a code being cancelled. Judging a guess holds the code's row
+  first and then only takes key-share on the account (its lock event), which
+  `no key update` never waits for.
+- **A link-code guess is counted before it is judged** (`Limits::admit`) and
+  handed back if right. Counting only after the database said "wrong" lets a
+  burst sent at once pass every limit, the server-wide one included, which is
+  what bounds guessing a six-character code.
 - **AdMob signs the percent-decoded query, and signs every publisher's
   callbacks with the same keys.** `SsvVerifier` follows Tink's
   `RewardedAdsVerifier` (`java.net.URI#getQuery`). It reads `ad_unit`,

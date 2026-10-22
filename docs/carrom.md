@@ -196,7 +196,11 @@ signed in with), and a link code carries an account to another phone.
   last `X-Forwarded-For` entry, or the socket's peer: `main` serves with
   connect info), and the server 300 an hour, after which every check and
   redeem is refused for the rest of the hour and an error is logged. Those
-  counts are in memory.
+  counts are in memory. A guess is counted when it is let through, before the
+  database judges it, and handed back if it proves right, so guesses sent at
+  once cannot all pass before the first is counted. A code is judged while
+  its row is held (`for update`), so once the fifth wrong guess locks it no
+  guess waiting behind that one finds it live.
 - **A redeem** signs the phone in to the code's account in one transaction:
   the code is spent, the phone's fresh device id is attached when nobody
   holds it, its Play Games or Apple identity is attached, or moved off an

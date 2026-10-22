@@ -758,6 +758,87 @@ async fn five_wrong_tries_against_a_code_lock_it() {
 }
 
 #[tokio::test]
+async fn a_right_guess_waiting_on_a_code_that_its_fifth_wrong_try_locks_does_not_get_in() {
+    // Guesses at one code are judged one after another, holding its row. Here
+    // another transaction plays the fifth wrong guess: it has locked the code
+    // and not yet committed when the right guess arrives. Read without the
+    // row lock, the right guess would see the code live and sign in.
+    let api = Api::start().await;
+    let (ada, _) = api.guest().await;
+    let code = api.make_code(&ada).await;
+    let mut fifth = api.pool.begin().await.expect("a transaction");
+    let locked = sqlx::query(
+        "update link_codes set wrong_tries = 5, ended = 'locked', ended_at = now() \
+         where user_id = $1 and ended is null",
+    )
+    .bind(Uuid::parse_str(&ada.id).unwrap())
+    .execute(&mut *fifth)
+    .await
+    .expect("lock the code");
+    assert_eq!(locked.rows_affected(), 1);
+    let ((status, body), ()) = tokio::join!(api.check(&code, None), async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        fifth.commit().await.expect("commit the lock");
+    });
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (404, Some("bad_link_code")),
+        "the right guess waits for the wrong one being judged, then finds the code locked: {body}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn wrong_guesses_sent_at_once_are_held_to_the_callers_five() {
+    // The limits count a guess when it is let through, not once the database
+    // has judged it, so a burst cannot all pass before the first is counted.
+    let api = Api::start().await;
+    let (ada, _) = api.guest().await;
+    let code = api.make_code(&ada).await;
+    let wrong = wrong_codes(&code, false, 20);
+    let fingerprint = "a".repeat(64);
+    let mut guesses = tokio::task::JoinSet::new();
+    for w in &wrong {
+        let app = api.app.clone();
+        let body = json!({"code": w, "device_fingerprint": fingerprint}).to_string();
+        guesses.spawn(async move {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/carrom/v1/auth/link-code/check")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap();
+            app.oneshot(request).await.unwrap().status().as_u16()
+        });
+    }
+    let mut statuses = Vec::new();
+    while let Some(status) = guesses.join_next().await {
+        statuses.push(status.expect("a guess"));
+    }
+    let judged = statuses.iter().filter(|s| **s == 404).count();
+    let refused = statuses.iter().filter(|s| **s == 429).count();
+    assert_eq!(
+        (judged, refused),
+        (5, 15),
+        "twenty guesses from one phone at once: five judged, the rest refused ({statuses:?})"
+    );
+    let (status, _) = api
+        .send(
+            "POST",
+            "/auth/link-code/check",
+            None,
+            &[],
+            Some(json!({"code": code, "device_fingerprint": "b".repeat(64)})),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "a right guess from another phone still gets in"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
 async fn a_caller_gets_five_wrong_tries_in_fifteen_minutes_and_an_address_twenty_an_hour() {
     let api = Api::start().await;
     let (ada, _) = api.guest().await;
