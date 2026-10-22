@@ -245,3 +245,78 @@ fn every_configured_client_id_is_an_acceptable_audience() {
     );
     assert_eq!(verifier.verify(&other), Err(VerifyError::WrongAudience));
 }
+
+// ---- Sign in with Apple's nonce ---------------------------------------------
+
+const APPLE_AUDIENCE: &str = "in.vickyapp.carromguys";
+
+fn apple_token(nonce_claim: Option<String>) -> (String, i64) {
+    let exp = (Utc::now() + Duration::minutes(10)).timestamp();
+    let mut claims = serde_json::json!({
+        "iss": server::auth::verifier::APPLE_ISSUER,
+        "aud": APPLE_AUDIENCE,
+        "sub": "001234.apple-subject.0042",
+        "exp": exp,
+        "iat": Utc::now().timestamp(),
+        "name": "Not A Name We Use",
+    });
+    if let Some(nonce) = nonce_claim {
+        claims["nonce"] = serde_json::json!(nonce);
+    }
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("test-key-1".to_owned());
+    (encode(&header, &claims, &signing_key()).unwrap(), exp)
+}
+
+#[test]
+fn an_apple_token_must_carry_the_hash_of_this_requests_nonce() {
+    use server::auth::verifier::nonce_hash;
+    let verifier = OidcVerifier::apple(vec![APPLE_AUDIENCE.to_owned()], jwks());
+    let raw = "a-raw-nonce-32-bytes-base64url-xyz";
+    let (token, exp) = apple_token(Some(nonce_hash(raw)));
+    let signed_in = verifier
+        .verify_nonced(&token, raw)
+        .expect("the token names this request's nonce");
+    assert_eq!(signed_in.identity.provider, "apple");
+    assert_eq!(signed_in.identity.subject, "001234.apple-subject.0042");
+    assert_eq!(
+        signed_in.identity.display_name, None,
+        "an account's name is never taken from the token"
+    );
+    assert_eq!(
+        signed_in.audience, APPLE_AUDIENCE,
+        "the client id Apple's token endpoint wants back"
+    );
+    assert_eq!(signed_in.expires_at, exp, "how long the nonce stays spent");
+
+    assert_eq!(
+        verifier.verify_nonced(&token, "another-nonce"),
+        Err(VerifyError::WrongNonce),
+        "a token lifted from another sign-in"
+    );
+    assert_eq!(
+        verifier.verify_nonced(&token, ""),
+        Err(VerifyError::WrongNonce),
+        "no nonce sent"
+    );
+    assert_eq!(
+        verifier.verify_nonced(&token, &nonce_hash(raw)),
+        Err(VerifyError::WrongNonce),
+        "the hash itself is what the token shows; sending it proves nothing"
+    );
+    let (bare, _) = apple_token(None);
+    assert_eq!(
+        verifier.verify_nonced(&bare, raw),
+        Err(VerifyError::WrongNonce),
+        "a token with no nonce fails"
+    );
+}
+
+#[test]
+fn the_nonce_hash_is_lowercase_hex_sha256() {
+    assert_eq!(
+        server::auth::verifier::nonce_hash("abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "what the app asks Apple to put in the token"
+    );
+}
