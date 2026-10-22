@@ -1053,7 +1053,15 @@ pub async fn redeem(
                 reason: "bad_identity_token",
             });
         }
-        if let Some(google) = &offered.google {
+        // The Google account goes where its Play Games player now is: on a
+        // player left on another account it would split one person between
+        // two accounts that are never merged, and the player's own next
+        // Play Games sign-in records it where it belongs.
+        let google = offered
+            .google
+            .as_ref()
+            .filter(|_| attached.iter().any(|p| p == provider));
+        if let Some(google) = google {
             match account::attach(&mut tx, target.id, google, false).await? {
                 Attached::New => {
                     account::record(
