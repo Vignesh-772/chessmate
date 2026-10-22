@@ -237,8 +237,10 @@ pub async fn user(
     .await
     .map_err(db)?;
     let shared = store::device_siblings(&state.db, id).await?;
+    let events = super::account::events(&state.db, id, 50).await?;
     Ok(Json(json!({
         "progress": progress, "wallet": wallet, "ledger": ledger, "shares_device_with": shared,
+        "account_events": events,
         "reports": reports.into_iter().map(|(rid, c, m, s, at)| json!({"id": rid, "category": c, "message": m, "status": s, "created_at": at})).collect::<Vec<_>>(),
     })))
 }

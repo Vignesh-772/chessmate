@@ -210,7 +210,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     tracing::info!("chessmate server listening on {bind}");
-    axum::serve(listener, app).await?;
+    // With the peer's address: carrom's link codes count wrong guesses per
+    // address, and a request that did not come through Caddy has no
+    // X-Forwarded-For to say it.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -264,21 +271,37 @@ async fn carrom_state(admin_token: Option<String>) -> server::carrom::CarromStat
     state.voice = server::carrom::voice::Voice::from_env().map(Arc::new);
     state.store_verifier = store_verifier();
     state.ads = ssv_verifier();
+    // Sign in with Apple: keys fetched now and hourly after (and on a key id
+    // we do not hold), as Google's are.
+    state.apple = server::carrom::apple::Apple::from_env().await.map(Arc::new);
+    if let Some(apple) = state.apple.clone() {
+        tokio::spawn(verifier::refresh_forever(
+            apple.verifier(),
+            apple.keys_url().to_owned(),
+            Duration::from_secs(60 * 60),
+        ));
+    }
 
-    // The same deletion promise as chess, on carrom's own accounts.
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(60 * 60));
-        loop {
-            tick.tick().await;
-            match store::purge_expired_deletions(&pool).await {
-                Ok(0) => {}
-                Ok(n) => {
-                    tracing::info!(count = n, "erased carrom accounts past their grace period")
+    // The same deletion promise as chess, on carrom's own accounts, with
+    // Apple's tokens revoked first.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60 * 60));
+            loop {
+                tick.tick().await;
+                match state.sweep_deletions().await {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        tracing::info!(count = n, "erased carrom accounts past their grace period")
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "could not sweep deleted carrom accounts")
+                    }
                 }
-                Err(error) => tracing::error!(%error, "could not sweep deleted carrom accounts"),
             }
-        }
-    });
+        });
+    }
 
     server::carrom::live::spawn_caretaker(state.clone());
     state

@@ -34,8 +34,21 @@ pub mod flag {
     pub const STAKE_TABLES: &str = "stake_tables";
     /// Voice chat in friendly rooms: the kill switch for every token.
     pub const VOICE: &str = "voice";
+    /// Link codes (carrom-guys ADR 0008): off, every `/auth/link-code` route
+    /// answers `403 feature_disabled`. Unknown counts as on, so a document
+    /// saved before the flag existed keeps them on.
+    pub const LINK_CODES: &str = "link_codes";
 
-    pub const ALL: [&str; 7] = [ONLINE, ROOMS, SHOP, IAP, REWARDED_ADS, STAKE_TABLES, VOICE];
+    pub const ALL: [&str; 8] = [
+        ONLINE,
+        ROOMS,
+        SHOP,
+        IAP,
+        REWARDED_ADS,
+        STAKE_TABLES,
+        VOICE,
+        LINK_CODES,
+    ];
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
