@@ -262,6 +262,24 @@ make something feel faster — render optimistically and reconcile instead.
   `invalid_request` and the like mean this server is misconfigured, so
   `play_games.rs` classifies by the `error` field, not the status. Google's
   body goes to the log and never into a client's `message`.
+- **Carrom accounts are linked, never merged** (carrom-guys ADR 0008).
+  Only a link-code redeem moves an identity, and only off an account with
+  no progress (`carrom::account::attach` with `may_move`); `/auth/link`
+  still answers `identity_taken`. Carrom's `/auth/exchange` answers `410
+  account_deleted` for an account waiting to be deleted unless the request
+  says `restore` (absent: false for `device`, true otherwise), so a linked
+  phone's launch cannot undo a deletion made on another. Chess restores on
+  every sign-in: `exchange_verified` passes true, carrom calls
+  `exchange_restoring`.
+- **Sign in with Apple is not in carrom's `Verifiers`.** They would take an
+  Apple token without its nonce. The nonce is spent only by a request that
+  succeeds, so every refusal that leaves it good for a retry (the age gate,
+  410, `identity_taken`) is answered first (`Accounts::admit`) and the spend
+  comes just before the session or the link.
+- **Lock a carrom account's `users` row before its `link_codes`, and `for
+  no key update`.** Every insert that names the account (an event, a code, a
+  refresh token) takes a key-share lock on that row, so a `for update` there
+  deadlocks with a code being cancelled.
 - **AdMob signs the percent-decoded query, and signs every publisher's
   callbacks with the same keys.** `SsvVerifier` follows Tink's
   `RewardedAdsVerifier` (`java.net.URI#getQuery`). It reads `ad_unit`,
