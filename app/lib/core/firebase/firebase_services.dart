@@ -126,6 +126,16 @@ class FirebaseServices {
       if (settings.authorizationStatus == AuthorizationStatus.denied) {
         return null;
       }
+      // On iOS the FCM token is minted from the APNs one, and asking before
+      // APNs has answered throws — which the catch below would quietly turn
+      // into "push unavailable" on every first attempt. APNs usually answers
+      // within a second or two of permission being granted.
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        for (var i = 0; i < 10; i++) {
+          if (await messaging.getAPNSToken() != null) break;
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+        }
+      }
       _pushToken = await messaging.getToken();
       return _pushToken;
     } on Object catch (error) {

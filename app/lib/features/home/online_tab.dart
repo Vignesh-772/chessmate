@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../core/auth/apple_identity.dart';
 import '../../core/auth/auth_client.dart';
 import '../../core/auth/google_identity.dart';
 import '../../core/config/app_config.dart';
@@ -40,6 +41,7 @@ class OnlineTab extends StatefulWidget {
     this.voiceTransport,
     this.config,
     this.googleIdentity,
+    this.appleIdentity,
   });
 
   final AuthClient auth;
@@ -52,11 +54,20 @@ class OnlineTab extends StatefulWidget {
   /// Injected in tests so linking does not reach for the real SDK.
   final GoogleIdentitySource? googleIdentity;
 
+  /// The same, for Apple.
+  final AppleIdentitySource? appleIdentity;
+
   @override
   State<OnlineTab> createState() => _OnlineTabState();
 }
 
 class _OnlineTabState extends State<OnlineTab> {
+  AppleIdentitySource get _apple =>
+      widget.appleIdentity ?? const PluginAppleIdentitySource();
+
+  /// Whether to offer Apple beside Google. False until the platform answers.
+  bool _appleAvailable = false;
+
   MatchClient? _client;
   StreamSubscription<ServerEvent>? _events;
 
@@ -81,6 +92,9 @@ class _OnlineTabState extends State<OnlineTab> {
   @override
   void initState() {
     super.initState();
+    unawaited(_apple.isAvailable.then((available) {
+      if (mounted) setState(() => _appleAvailable = available);
+    }));
     widget.auth.addListener(_onSessionChanged);
     _restoreSession();
   }
@@ -211,7 +225,12 @@ class _OnlineTabState extends State<OnlineTab> {
   Future<void> _ensureConnected() async {
     if (widget.auth.isSignedIn && _client != null) return;
     setState(() => _signingIn = true);
-    final outcome = await ensureSignedIn(context, widget.auth);
+    final outcome = await ensureSignedIn(
+      context,
+      widget.auth,
+      google: widget.googleIdentity,
+      apple: widget.appleIdentity,
+    );
     if (!mounted) return;
     setState(() => _signingIn = false);
     if (outcome == SignInOutcome.signedIn) _connect();
@@ -254,6 +273,7 @@ class _OnlineTabState extends State<OnlineTab> {
           onOpenHistory: () => _openHistory(token),
           config: widget.config,
           onLinkGoogle: _linkGoogle,
+          onLinkApple: _appleAvailable ? _linkApple : null,
         ),
       ),
     );
@@ -298,6 +318,25 @@ class _OnlineTabState extends State<OnlineTab> {
       linked: false,
       message:
           widget.auth.lastError ?? 'That Google account could not be linked.',
+    );
+  }
+
+  /// [_linkGoogle] for Apple.
+  Future<GoogleLinkOutcome> _linkApple() async {
+    final attempt = await _apple.signIn();
+    final idToken = attempt.idToken;
+    if (idToken == null) {
+      return (
+        linked: false,
+        message: attempt.cancelled ? null : 'Couldn\'t sign in with Apple.',
+      );
+    }
+    if (await widget.auth.linkApple(idToken)) {
+      return (linked: true, message: null);
+    }
+    return (
+      linked: false,
+      message: widget.auth.lastError ?? 'That Apple ID could not be linked.',
     );
   }
 

@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use server::api::{AppState, Verifiers, router};
 use server::auth::jwt::Jwt;
-use server::auth::verifier::{self, DeviceVerifier, GOOGLE_JWKS_URL, Jwks, OidcVerifier};
+use server::auth::verifier::{
+    self, APPLE_JWKS_URL, DeviceVerifier, GOOGLE_JWKS_URL, Jwks, OidcVerifier,
+};
 use server::store;
 use tower_http::trace::TraceLayer;
 
@@ -26,7 +28,38 @@ use tower_http::trace::TraceLayer;
 /// server is up" and "Google is reachable" are separate questions, and a server
 /// that refuses to start over the second one takes offline play down with it.
 async fn google_verifier() -> Option<Arc<OidcVerifier>> {
-    let audiences: Vec<String> = std::env::var("GOOGLE_CLIENT_IDS")
+    oidc_verifier(
+        "Google",
+        "GOOGLE_CLIENT_IDS",
+        GOOGLE_JWKS_URL,
+        OidcVerifier::google,
+    )
+    .await
+}
+
+/// Builds the Apple verifier, if this deployment has been given bundle ids.
+///
+/// `APPLE_CLIENT_IDS` is the app's bundle id (`in.vickapp.chessmate`). App
+/// Review requires Sign in with Apple beside Google on iOS (guideline 4.8), so
+/// a deployment serving the iOS app needs both set.
+async fn apple_verifier() -> Option<Arc<OidcVerifier>> {
+    oidc_verifier(
+        "Apple",
+        "APPLE_CLIENT_IDS",
+        APPLE_JWKS_URL,
+        OidcVerifier::apple,
+    )
+    .await
+}
+
+/// The shared half of [`google_verifier`] and [`apple_verifier`].
+async fn oidc_verifier(
+    issuer: &str,
+    env: &str,
+    jwks_url: &str,
+    build: fn(Vec<String>, Jwks) -> OidcVerifier,
+) -> Option<Arc<OidcVerifier>> {
+    let audiences: Vec<String> = std::env::var(env)
         .unwrap_or_default()
         .split(',')
         .map(|id| id.trim().to_owned())
@@ -34,29 +67,29 @@ async fn google_verifier() -> Option<Arc<OidcVerifier>> {
         .collect();
 
     if audiences.is_empty() {
-        tracing::warn!("GOOGLE_CLIENT_IDS not set — Google sign-in is disabled");
+        tracing::warn!("{env} not set — {issuer} sign-in is disabled");
         return None;
     }
 
-    let keys = match verifier::fetch_jwks(&reqwest::Client::new(), GOOGLE_JWKS_URL).await {
+    let keys = match verifier::fetch_jwks(&reqwest::Client::new(), jwks_url).await {
         Ok(keys) => {
             tracing::info!(
                 count = keys.keys.len(),
                 audiences = audiences.len(),
-                "Google sign-in enabled"
+                "{issuer} sign-in enabled"
             );
             keys
         }
         Err(e) => {
             tracing::error!(
                 %e,
-                "could not fetch Google's signing keys at boot; sign-in will fail until the next refresh"
+                "could not fetch {issuer}'s signing keys at boot; sign-in will fail until the next refresh"
             );
             Jwks { keys: Vec::new() }
         }
     };
 
-    Some(Arc::new(OidcVerifier::google(audiences, keys)))
+    Some(Arc::new(build(audiences, keys)))
 }
 
 #[tokio::main]
@@ -121,15 +154,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config_service = server::config_source::from_env(db.clone());
 
     let google = google_verifier().await;
+    let apple = apple_verifier().await;
 
     // Signing keys rotate. Fetching them once at boot works for days and then
     // silently stops working, which is the worst shape a failure can have.
-    if let Some(verifier) = google.clone() {
-        tokio::spawn(verifier::refresh_forever(
-            verifier,
-            GOOGLE_JWKS_URL.to_owned(),
-            Duration::from_secs(60 * 60),
-        ));
+    for (verifier, url) in [
+        (google.clone(), GOOGLE_JWKS_URL),
+        (apple.clone(), APPLE_JWKS_URL),
+    ] {
+        if let Some(verifier) = verifier {
+            tokio::spawn(verifier::refresh_forever(
+                verifier,
+                url.to_owned(),
+                Duration::from_secs(60 * 60),
+            ));
+        }
     }
 
     // A config change should land without waiting for somebody to make a
@@ -185,7 +224,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // without them and serves guests only.
         verifiers: Arc::new(Verifiers {
             google,
-            apple: None,
+            apple,
             device: DeviceVerifier,
         }),
         live: server::ws::Live::default(),

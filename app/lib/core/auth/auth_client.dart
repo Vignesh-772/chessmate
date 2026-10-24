@@ -163,13 +163,34 @@ class AuthClient extends ChangeNotifier {
   Future<bool> signInWithGoogle(String idToken, {AgeBracket? bracket}) =>
       _exchange('google', idToken, bracket, null);
 
+  /// Signs in with a Sign in with Apple identity token. Same contract as
+  /// [signInWithGoogle].
+  ///
+  /// [displayName] is the name Apple handed over, which it does only on the
+  /// first authorisation — so it is sent on the age-gated retry too, because
+  /// that retry is the request that actually creates the account.
+  Future<bool> signInWithApple(
+    String idToken, {
+    AgeBracket? bracket,
+    String? displayName,
+  }) =>
+      _exchange('apple', idToken, bracket, displayName);
+
   /// Attaches a Google identity to the account that is already signed in.
   ///
   /// This is how an account made on one phone becomes reachable from another.
   /// It never creates or swaps accounts: the server refuses a token that
   /// already belongs to somebody else rather than moving it, because taking a
   /// rating history away from whoever had it is not a thing to do quietly.
-  Future<bool> linkGoogle(String idToken) async {
+  Future<bool> linkGoogle(String idToken) =>
+      _link('google', idToken, 'That Google account could not be linked.');
+
+  /// Attaches an Apple identity to the account that is already signed in, on
+  /// the same terms as [linkGoogle].
+  Future<bool> linkApple(String idToken) =>
+      _link('apple', idToken, 'That Apple ID could not be linked.');
+
+  Future<bool> _link(String provider, String idToken, String refused) async {
     final token = _accessToken;
     if (token == null) return false;
 
@@ -181,13 +202,12 @@ class AuthClient extends ChangeNotifier {
               'content-type': 'application/json',
               'Authorization': 'Bearer $token',
             },
-            body: jsonEncode({'provider': 'google', 'token': idToken}),
+            body: jsonEncode({'provider': provider, 'token': idToken}),
           )
           .timeout(const Duration(seconds: 15));
 
       if (response.statusCode != 200) {
-        _lastError = _messageFrom(response.body) ??
-            'That Google account could not be linked.';
+        _lastError = _messageFrom(response.body) ?? refused;
         _lastFailure = AuthFailure.rejected;
         notifyListeners();
         return false;
