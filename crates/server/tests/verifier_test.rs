@@ -8,7 +8,7 @@
 use chrono::{Duration, Utc};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde::Serialize;
-use server::auth::verifier::{Jwks, OidcVerifier, VerifyError};
+use server::auth::verifier::{APPLE_ISSUER, Jwks, OidcVerifier, VerifyError};
 
 const ISSUER: &str = "https://accounts.google.com";
 const AUDIENCE: &str = "chessmate-test-client-id";
@@ -244,4 +244,51 @@ fn every_configured_client_id_is_an_acceptable_audience() {
         },
     );
     assert_eq!(verifier.verify(&other), Err(VerifyError::WrongAudience));
+}
+
+const BUNDLE_ID: &str = "in.vickapp.chessmate";
+
+fn apple_verifier() -> OidcVerifier {
+    OidcVerifier::apple(vec![BUNDLE_ID.to_owned()], jwks())
+}
+
+fn apple_claims() -> TestClaims {
+    TestClaims {
+        iss: APPLE_ISSUER.to_owned(),
+        aud: BUNDLE_ID.to_owned(),
+        sub: "001234.abcdef0123456789.0042".to_owned(),
+        // Apple never puts a name in the token.
+        name: None,
+        ..valid_claims()
+    }
+}
+
+#[test]
+fn an_apple_token_minted_for_the_bundle_id_is_an_apple_identity() {
+    let identity = apple_verifier()
+        .verify(&token_with("test-key-1", apple_claims()))
+        .expect("an Apple token for this bundle id should verify");
+    assert_eq!(
+        (identity.provider.as_str(), identity.subject.as_str()),
+        ("apple", "001234.abcdef0123456789.0042"),
+        "an Apple sign-in must land on the apple identity, keyed by Apple's subject"
+    );
+}
+
+#[test]
+fn a_google_token_is_not_an_apple_identity() {
+    // Same keys on purpose: only the issuer separates the two providers here,
+    // and a token Google minted must never sign somebody in as an Apple user.
+    let google = token_with(
+        "test-key-1",
+        TestClaims {
+            aud: BUNDLE_ID.to_owned(),
+            ..valid_claims()
+        },
+    );
+    assert_eq!(
+        apple_verifier().verify(&google),
+        Err(VerifyError::WrongIssuer),
+        "the Apple verifier must refuse a token Apple did not issue"
+    );
 }

@@ -1,6 +1,7 @@
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 
 import '../../core/chess/moves.dart';
 import '../../core/auth/google_identity.dart';
@@ -31,6 +32,7 @@ class ProfilePage extends StatefulWidget {
     this.onOpenHistory,
     this.config,
     this.onLinkGoogle,
+    this.onLinkApple,
   });
 
   final ProfileClient client;
@@ -51,6 +53,9 @@ class ProfilePage extends StatefulWidget {
   /// the `AuthClient`; null hides the offer entirely rather than showing a
   /// button that cannot work.
   final Future<GoogleLinkOutcome> Function()? onLinkGoogle;
+
+  /// The same, for Apple. Null everywhere but iOS.
+  final Future<GoogleLinkOutcome> Function()? onLinkApple;
 
   @override
   State<ProfilePage> createState() => _ProfilePageState();
@@ -163,8 +168,7 @@ class _ProfilePageState extends State<ProfilePage> {
   /// Only offered to an account that is not already reachable. Asking somebody
   /// who has just signed in with Google to connect Google is the same question
   /// twice about an account they are already holding.
-  Future<void> _linkGoogle() async {
-    final link = widget.onLinkGoogle;
+  Future<void> _link(Future<GoogleLinkOutcome> Function()? link) async {
     if (link == null) return;
     setState(() => _linking = true);
     final outcome = await link();
@@ -222,7 +226,10 @@ class _ProfilePageState extends State<ProfilePage> {
                     profile: p,
                     onLinkGoogle: widget.onLinkGoogle == null
                         ? null
-                        : _linkGoogle,
+                        : () => _link(widget.onLinkGoogle),
+                    onLinkApple: widget.onLinkApple == null
+                        ? null
+                        : () => _link(widget.onLinkApple),
                     linking: _linking,
                   ),
                   const SizedBox(height: 24),
@@ -396,12 +403,16 @@ class _AccountCard extends StatelessWidget {
   const _AccountCard({
     required this.profile,
     required this.onLinkGoogle,
+    this.onLinkApple,
     required this.linking,
   });
 
   final Profile profile;
   /// Null where there is no way to run the Google flow from here.
   final VoidCallback? onLinkGoogle;
+
+  /// Null where Apple is not offered — everywhere but iOS.
+  final VoidCallback? onLinkApple;
   final bool linking;
 
   @override
@@ -474,12 +485,26 @@ class _AccountCard extends StatelessWidget {
                 ],
               )
             else if (onLinkGoogle != null) ...[
-              const Text(
-                'Your rating and games are on this phone only. Connect Google '
-                'and they follow you to the next one.',
-                style: TextStyle(color: _muted, fontSize: 12.5, height: 1.4),
+              Text(
+                'Your rating and games are on this phone only. Connect '
+                '${onLinkApple == null ? 'Google' : 'Apple or Google'} and '
+                'they follow you to the next one.',
+                style:
+                    const TextStyle(color: _muted, fontSize: 12.5, height: 1.4),
               ),
               const SizedBox(height: 12),
+              if (onLinkApple != null) ...[
+                SizedBox(
+                  width: double.infinity,
+                  child: SignInWithAppleButton(
+                    text: 'Continue with Apple',
+                    height: 48,
+                    style: SignInWithAppleButtonStyle.white,
+                    onPressed: linking ? () {} : onLinkApple!,
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
               SizedBox(
                 width: double.infinity,
                 height: 48,

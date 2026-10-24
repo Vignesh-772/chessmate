@@ -30,6 +30,10 @@ move as you play and shows what was best when you ask.
   them. `docs/google-sign-in.md` is the whole procedure. Until
   `GOOGLE_CLIENT_IDS` is set the server answers `unknown_provider` and the app
   says so rather than opening a chooser that cannot succeed.
+- **Sign in with Apple** sits beside Google on iOS, because App Review requires
+  it (guideline 4.8). The server needs `APPLE_CLIENT_IDS` set to the bundle id,
+  `in.vickapp.chessmate`; until then the Apple button is answered with
+  `unknown_provider`.
 - **Play Games and Game Center** need a Google Play Console account with Play
   Games Services configured and App Store Connect with Game Center enabled, plus
   real OAuth client ids. The OIDC verifier is written and tested against a

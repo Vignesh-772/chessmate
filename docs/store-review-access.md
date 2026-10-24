@@ -3,9 +3,11 @@
 `api.chessmate.vickyapp.in` · Play Console → App content → **App access**
 
 Online play needs an account, so a reviewer who cannot sign in sees roughly
-half the app and rejects the submission. Players sign in with Google alone —
-one door, deliberately, because two is how somebody signs in with one and is
-then asked on their own profile to connect the other.
+half the app and rejects the submission. Players sign in with Google, and on
+iOS with Apple beside it because App Review requires that (guideline 4.8).
+Otherwise one door, deliberately: two is how somebody signs in with one and is
+then asked on their own profile to connect the other. An account linked to
+either is never offered the other.
 
 Google is the wrong door for a reviewer. They run the app on a device we do not
 control, often with no Google account signed in and no way to add ours, and a

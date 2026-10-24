@@ -106,6 +106,17 @@ make something feel faster — render optimistically and reconcile instead.
   can judge shape and colour but never type — a wordmark cannot be reviewed
   this way without loading a real font into the test.
 
+- **Apple sends the person's name once, ever.** Not in the id token, not on a
+  later sign-in — only to the app, on the first authorisation. The app sends it
+  as `display_name` on *both* exchanges, because the age-gated retry is the one
+  that creates the account. Apple is iOS-only and is offered wherever Google is
+  (sign-in sheet and profile linking): offering Google without it is an App
+  Review rejection. The server reads `APPLE_CLIENT_IDS`, which is the bundle id.
+- **iOS push needs an APNs key in Firebase, not just the entitlement.**
+  `Runner.entitlements` carries `aps-environment` and the App ID has the
+  capability, but FCM cannot reach an iPhone until an APNs auth key is uploaded
+  under Firebase → Project settings → Cloud Messaging. Without it `getToken()`
+  succeeds and nothing ever arrives.
 - **A Google id token's audience is the *web* client id on Android**, and the
   *iOS* client id on iOS. So `GOOGLE_CLIENT_IDS` is a list, and configuring one
   entry makes sign-in work on one platform and fail on the other with

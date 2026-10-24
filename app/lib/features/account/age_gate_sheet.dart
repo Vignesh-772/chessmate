@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 
 import '../../core/auth/auth_client.dart';
 
@@ -25,6 +26,10 @@ enum AgeGateRoute {
   /// with one and is then asked to link the other — the same question twice,
   /// about an account they are already holding.
   google,
+
+  /// An account reached by Apple, on the same terms as [google]. Offered on
+  /// iOS only, where App Review requires it beside Google (guideline 4.8).
+  apple,
 }
 
 /// What the sheet came back with: an age for a new account, or a way back into
@@ -32,7 +37,11 @@ enum AgeGateRoute {
 typedef AgeGateChoice = ({AgeBracket? bracket, AgeGateRoute route});
 
 class AgeGateSheet extends StatelessWidget {
-  const AgeGateSheet({super.key, this.bracketOnly = false});
+  const AgeGateSheet({
+    super.key,
+    this.bracketOnly = false,
+    this.offerApple = false,
+  });
 
   /// Drops the ways in to an existing account, leaving only the age question.
   ///
@@ -42,13 +51,19 @@ class AgeGateSheet extends StatelessWidget {
   /// have just done.
   final bool bracketOnly;
 
+  /// Shows Continue with Apple above Continue with Google.
+  final bool offerApple;
+
   /// Returns the choice, or null if they backed out.
-  static Future<AgeGateChoice?> show(BuildContext context) =>
+  static Future<AgeGateChoice?> show(
+    BuildContext context, {
+    bool offerApple = false,
+  }) =>
       showModalBottomSheet<AgeGateChoice>(
         context: context,
         isScrollControlled: true,
         showDragHandle: true,
-        builder: (_) => const AgeGateSheet(),
+        builder: (_) => AgeGateSheet(offerApple: offerApple),
       );
 
   /// Asks only the age question. Returns null if they backed out.
@@ -108,6 +123,22 @@ class AgeGateSheet extends StatelessWidget {
               // making it re-answerable on a new phone would make the gate
               // pointless. A Google account being seen for the first time is
               // asked by `ensureSignedIn`, once the server says it needs to be.
+              if (offerApple) ...[
+                // Apple's own button rather than one styled to look like it:
+                // App Review checks it is drawn the way Apple specifies, and
+                // at least as prominent as the Google button beside it.
+                SizedBox(
+                  width: double.infinity,
+                  child: SignInWithAppleButton(
+                    text: 'Continue with Apple',
+                    height: 48,
+                    style: SignInWithAppleButtonStyle.white,
+                    onPressed: () => Navigator.of(context)
+                        .pop((bracket: null, route: AgeGateRoute.apple)),
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
               SizedBox(
                 width: double.infinity,
                 height: 48,

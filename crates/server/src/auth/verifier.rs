@@ -95,6 +95,12 @@ pub const GOOGLE_JWKS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
 /// under our control, so both are accepted.
 pub const GOOGLE_ISSUERS: [&str; 2] = ["https://accounts.google.com", "accounts.google.com"];
 
+/// Where Apple publishes the keys that sign Sign in with Apple id tokens.
+pub const APPLE_JWKS_URL: &str = "https://appleid.apple.com/auth/keys";
+
+/// Apple has one spelling, unlike Google.
+pub const APPLE_ISSUER: &str = "https://appleid.apple.com";
+
 /// Fetches a key set from an issuer's JWKS endpoint.
 ///
 /// # Errors
@@ -139,6 +145,17 @@ impl OidcVerifier {
             audiences,
             keys,
         )
+    }
+
+    /// A verifier for Sign in with Apple id tokens.
+    ///
+    /// `audiences` is the app's **bundle id**: the native sign-in sheet mints
+    /// tokens for that, not for a Services ID, which only the web flow uses.
+    /// The token never carries a name — Apple hands the name to the app once,
+    /// on the first authorisation, and the app sends it as `display_name`.
+    #[must_use]
+    pub fn apple(audiences: Vec<String>, keys: Jwks) -> Self {
+        Self::new("apple", vec![APPLE_ISSUER.to_owned()], audiences, keys)
     }
 
     /// Replaces the key set with a freshly fetched one.

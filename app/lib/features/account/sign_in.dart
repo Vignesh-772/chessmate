@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/auth/apple_identity.dart';
 import '../../core/auth/auth_client.dart';
 import '../../core/auth/google_identity.dart';
 import 'age_gate_sheet.dart';
@@ -17,6 +18,7 @@ Future<SignInOutcome> ensureSignedIn(
   BuildContext context,
   AuthClient auth, {
   GoogleIdentitySource? google,
+  AppleIdentitySource? apple,
 }) async {
   if (auth.isSignedIn) return SignInOutcome.signedIn;
   if (await auth.restore()) return SignInOutcome.signedIn;
@@ -26,7 +28,11 @@ Future<SignInOutcome> ensureSignedIn(
   // signing back IN, not starting over. Asking their age again would be both
   // odd and dangerous: it is the answer that governs whether they may use
   // voice, and it must not be re-answerable on a new phone.
-  final choice = await AgeGateSheet.show(context);
+  final appleSource = apple ?? const PluginAppleIdentitySource();
+  final offerApple = await appleSource.isAvailable;
+  if (!context.mounted) return SignInOutcome.cancelled;
+
+  final choice = await AgeGateSheet.show(context, offerApple: offerApple);
   if (choice == null) return SignInOutcome.cancelled;
   if (!context.mounted) return SignInOutcome.cancelled;
 
@@ -35,6 +41,10 @@ Future<SignInOutcome> ensureSignedIn(
       final outcome = await _signInWithGoogle(context, auth, google);
       // Only a network failure is worth the retry sheet. Everything else about
       // Google has already been explained by the sheet that handled it.
+      if (outcome != null) return outcome;
+
+    case AgeGateRoute.apple:
+      final outcome = await _signInWithApple(context, auth, appleSource);
       if (outcome != null) return outcome;
 
     case AgeGateRoute.guest:
@@ -46,7 +56,7 @@ Future<SignInOutcome> ensureSignedIn(
   if (!context.mounted) return SignInOutcome.failed;
   final retry = await ConnectionProblem.show(context, auth);
   if (retry && context.mounted) {
-    return ensureSignedIn(context, auth, google: google);
+    return ensureSignedIn(context, auth, google: google, apple: apple);
   }
   return SignInOutcome.failed;
 }
@@ -103,6 +113,41 @@ Future<SignInOutcome?> _signInWithGoogle(
   if (bracket == null) return SignInOutcome.cancelled;
 
   if (await auth.signInWithGoogle(idToken, bracket: bracket)) {
+    return SignInOutcome.signedIn;
+  }
+  return null;
+}
+
+/// The Apple half of [ensureSignedIn], with the same contract as
+/// [_signInWithGoogle]: null means the shared problem sheet should explain.
+Future<SignInOutcome?> _signInWithApple(
+  BuildContext context,
+  AuthClient auth,
+  AppleIdentitySource apple,
+) async {
+  final attempt = await apple.signIn();
+
+  final idToken = attempt.idToken;
+  if (idToken == null) {
+    // Apple's own sheet has already said whatever there was to say, so only
+    // backing out is answered with silence here.
+    return attempt.cancelled ? SignInOutcome.cancelled : null;
+  }
+
+  if (await auth.signInWithApple(idToken, displayName: attempt.displayName)) {
+    return SignInOutcome.signedIn;
+  }
+  if (auth.lastFailure != AuthFailure.ageBracketRequired) return null;
+
+  if (!context.mounted) return SignInOutcome.cancelled;
+  final bracket = await AgeGateSheet.showBracket(context);
+  if (bracket == null) return SignInOutcome.cancelled;
+
+  if (await auth.signInWithApple(
+    idToken,
+    bracket: bracket,
+    displayName: attempt.displayName,
+  )) {
     return SignInOutcome.signedIn;
   }
   return null;
