@@ -1,0 +1,1 @@
+board game,puzzle,tactics,engine,blitz,multiplayer,checkmate,strategy,coach,two player,rated,clock

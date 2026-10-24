@@ -1,0 +1,1 @@
+Play chess offline against a real engine, or online with friends. No ads.
