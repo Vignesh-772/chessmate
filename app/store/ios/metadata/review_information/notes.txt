@@ -1,0 +1,9 @@
+The app opens straight into offline play, which needs no account. Online play needs an account; players sign in with Google, which a reviewer device usually cannot complete, so a review account is provided:
+
+1. Tap the gear icon, top right.
+2. Tap About ChessMate.
+3. Tap the version number (1.0.0 (92)) seven times. A countdown appears after the third tap.
+4. Scroll to the bottom of the Diagnostics screen and tap Sign in with email.
+5. Enter the demo account email and password.
+
+Everything is then available: rated games, private rooms, arenas, the leaderboard and account deletion (Settings > Delete account).
