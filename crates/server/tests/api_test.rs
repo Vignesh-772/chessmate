@@ -13,7 +13,7 @@ use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use server::api::{AppState, Verifiers, router};
 use server::auth::jwt::Jwt;
-use server::auth::verifier::DeviceVerifier;
+use server::auth::verifier::{APPLE_ISSUER, DeviceVerifier, Jwks, OidcVerifier};
 use server::config::{AppConfig, BuildFloor, Maintenance};
 use server::store;
 use sqlx::{Connection, Executor, PgConnection, PgPool};
@@ -1269,4 +1269,105 @@ async fn a_test_account_is_not_a_privileged_account() {
         Some(1),
         "a test account sees the ordinary product, which is what it is testing"
     );
+}
+
+// ---- joining providers by verified email --------------------------------
+
+const GOOGLE_AUD: &str = "chessmate-test-client-id";
+const BUNDLE_ID: &str = "in.vickapp.chessmate";
+
+/// [`state`] with Google and Apple verifiers that trust the fixture key.
+fn state_with_providers(pool: PgPool) -> AppState {
+    let jwks = || -> Jwks {
+        serde_json::from_str(include_str!("fixtures/test_jwks.json")).expect("fixture jwks")
+    };
+    let mut s = state(pool);
+    s.verifiers = Arc::new(Verifiers {
+        google: Some(Arc::new(OidcVerifier::google(
+            vec![GOOGLE_AUD.to_owned()],
+            jwks(),
+        ))),
+        apple: Some(Arc::new(OidcVerifier::apple(
+            vec![BUNDLE_ID.to_owned()],
+            jwks(),
+        ))),
+        device: DeviceVerifier,
+    });
+    s
+}
+
+fn id_token(provider: &str, sub: &str, email: &str, verified: bool) -> String {
+    let (iss, aud) = match provider {
+        "apple" => (APPLE_ISSUER, BUNDLE_ID),
+        _ => ("https://accounts.google.com", GOOGLE_AUD),
+    };
+    let now = chrono::Utc::now().timestamp();
+    let claims = serde_json::json!({
+        "iss": iss, "aud": aud, "sub": sub, "iat": now, "exp": now + 3600,
+        "email": email,
+        // Apple's spelling, which the Google path must survive too.
+        "email_verified": if provider == "apple" { serde_json::json!(verified.to_string()) } else { serde_json::json!(verified) },
+    });
+    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+    header.kid = Some("test-key-1".to_owned());
+    let key =
+        jsonwebtoken::EncodingKey::from_rsa_pem(include_bytes!("fixtures/test_signing_key.pem"))
+            .expect("fixture key");
+    jsonwebtoken::encode(&header, &claims, &key).expect("should sign")
+}
+
+fn exchange(provider: &str, token: String) -> Request<Body> {
+    post_json(
+        "/v1/auth/exchange",
+        serde_json::json!({ "provider": provider, "token": token, "age_bracket": "adult" }),
+    )
+}
+
+#[tokio::test]
+async fn apple_under_a_verified_google_address_reaches_the_same_account() {
+    let db = TestDb::create().await;
+    let app = router(state_with_providers(db.pool.clone()));
+
+    let (status, google) = call(
+        &app,
+        exchange("google", id_token("google", "g-1", "Ada@example.com", true)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{google}");
+    let (status, apple) = call(
+        &app,
+        exchange("apple", id_token("apple", "a-1", "ada@example.com", true)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{apple}");
+
+    assert_eq!(
+        google["user"]["id"], apple["user"]["id"],
+        "the same verified address through a second provider must not make a second account"
+    );
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn an_unverified_address_never_joins_an_existing_account() {
+    let db = TestDb::create().await;
+    let app = router(state_with_providers(db.pool.clone()));
+
+    let (_, google) = call(
+        &app,
+        exchange("google", id_token("google", "g-1", "ada@example.com", true)),
+    )
+    .await;
+    let (status, apple) = call(
+        &app,
+        exchange("apple", id_token("apple", "a-1", "ada@example.com", false)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{apple}");
+
+    assert_ne!(
+        google["user"]["id"], apple["user"]["id"],
+        "joining on an address nobody verified would hand one person's account to another"
+    );
+    db.drop_it().await;
 }

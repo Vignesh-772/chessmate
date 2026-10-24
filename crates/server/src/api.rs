@@ -355,7 +355,22 @@ async fn exchange(
     let existing =
         store::user_for_identity(&state.db, &identity.provider, &identity.subject).await?;
 
-    let user = match existing {
+    // A second provider under an address both issuers verified is the same
+    // person, so it joins the account the first one made instead of starting
+    // another. Only Google and Apple addresses take part: see migration 0011.
+    let joined = match (&existing, &identity.verified_email) {
+        (None, Some(email)) => match store::user_for_verified_email(&state.db, email).await? {
+            Some(user) => {
+                store::link_identity(&state.db, user.id, &identity.provider, &identity.subject)
+                    .await?;
+                Some(user)
+            }
+            None => None,
+        },
+        _ => None,
+    };
+
+    let user = match existing.or(joined) {
         Some(user) => user,
         None => {
             // First sight of this identity: the age gate must be answered now.
@@ -392,6 +407,11 @@ async fn exchange(
             .await?
         }
     };
+
+    if let Some(email) = &identity.verified_email {
+        store::remember_verified_email(&state.db, &identity.provider, &identity.subject, email)
+            .await?;
+    }
 
     issue_session(&state, user).await
 }
@@ -1654,6 +1674,10 @@ async fn link_account(
         })?;
 
     store::link_identity(&state.db, me, &identity.provider, &identity.subject).await?;
+    if let Some(email) = &identity.verified_email {
+        store::remember_verified_email(&state.db, &identity.provider, &identity.subject, email)
+            .await?;
+    }
 
     let user = store::user(&state.db, me).await?.ok_or_else(|| {
         ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "unknown account")

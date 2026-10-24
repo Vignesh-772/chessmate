@@ -105,6 +105,52 @@ pub async fn user_for_identity(
     row.map(to_user).transpose()
 }
 
+/// The one account a Google or Apple identity with this verified address
+/// already belongs to.
+///
+/// None when there is no such account, and also when there is more than one:
+/// duplicates made before addresses were recorded are not ours to resolve by
+/// guessing which one somebody meant.
+pub async fn user_for_verified_email(
+    pool: &PgPool,
+    email: &str,
+) -> Result<Option<User>, StoreError> {
+    let rows: Vec<(Uuid, String, String, String, bool)> = sqlx::query_as(
+        "select distinct u.id, u.public_id, u.display_name, u.age_bracket, u.is_guest
+           from users u
+           join identities i on i.user_id = u.id
+          where i.verified_email = $1 and i.provider in ('google', 'apple')
+          limit 2",
+    )
+    .bind(email)
+    .fetch_all(pool)
+    .await?;
+
+    if rows.len() != 1 {
+        return Ok(None);
+    }
+    rows.into_iter().next().map(to_user).transpose()
+}
+
+/// Records the address the issuer vouched for on an identity.
+///
+/// Only ever set, never cleared: Apple includes the address only when it was
+/// asked for at the first authorisation, so its absence later is not news.
+pub async fn remember_verified_email(
+    pool: &PgPool,
+    provider: &str,
+    subject: &str,
+    email: &str,
+) -> Result<(), StoreError> {
+    sqlx::query("update identities set verified_email = $3 where provider = $1 and subject = $2")
+        .bind(provider)
+        .bind(subject)
+        .bind(email)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Creates an account and links one platform identity to it, in one transaction.
 ///
 /// The two must not be separable: an account with no identity is unreachable,

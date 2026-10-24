@@ -17,6 +17,10 @@ pub struct VerifiedIdentity {
     /// addresses change and emails get reassigned.
     pub subject: String,
     pub display_name: Option<String>,
+    /// An address the issuer vouches for, lower-cased. None when the token has
+    /// no email, the issuer has not verified it, or it is an Apple private
+    /// relay address — those are per-app, so they can never match anything.
+    pub verified_email: Option<String>,
 }
 
 /// Why a key set could not be fetched.
@@ -70,6 +74,27 @@ struct IdTokenClaims {
     sub: String,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    /// Google sends a boolean here and Apple sends the string "true".
+    #[serde(default)]
+    email_verified: Option<serde_json::Value>,
+    /// Apple only, and also sometimes a string.
+    #[serde(default)]
+    is_private_email: Option<serde_json::Value>,
+}
+
+impl IdTokenClaims {
+    fn verified_email(&self) -> Option<String> {
+        let truthy = |v: &Option<serde_json::Value>| match v {
+            Some(serde_json::Value::Bool(b)) => *b,
+            Some(serde_json::Value::String(s)) => s == "true",
+            _ => false,
+        };
+        let email = self.email.as_deref()?.trim().to_lowercase();
+        let relay = truthy(&self.is_private_email) || email.ends_with("@privaterelay.appleid.com");
+        (truthy(&self.email_verified) && !relay && email.contains('@')).then_some(email)
+    }
 }
 
 /// Verifies OpenID Connect identity tokens — Google and Sign in with Apple both
@@ -215,6 +240,7 @@ impl OidcVerifier {
 
         Ok(VerifiedIdentity {
             provider: self.provider.clone(),
+            verified_email: data.claims.verified_email(),
             subject: data.claims.sub,
             display_name: data.claims.name,
         })
@@ -275,6 +301,7 @@ impl DeviceVerifier {
             provider: "device".to_owned(),
             subject: trimmed.to_owned(),
             display_name: None,
+            verified_email: None,
         })
     }
 }

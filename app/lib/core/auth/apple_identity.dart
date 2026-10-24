@@ -40,10 +40,16 @@ class PluginAppleIdentitySource implements AppleIdentitySource {
   @override
   Future<AppleAttempt> signIn() async {
     try {
-      // The name and nothing else. The account is keyed on Apple's subject, so
-      // the email — often a private relay address anyway — is not needed.
+      // The email is asked for so it appears in the id token, where the server
+      // uses it — only when Apple has verified it and it is not a private relay
+      // address — to land a player who first signed in with Google under the
+      // same address on that same account. The account is still keyed on
+      // Apple's subject, never on the address.
       final credential = await SignInWithApple.getAppleIDCredential(
-        scopes: const [AppleIDAuthorizationScopes.fullName],
+        scopes: const [
+          AppleIDAuthorizationScopes.fullName,
+          AppleIDAuthorizationScopes.email,
+        ],
       );
       final name = [credential.givenName, credential.familyName]
           .whereType<String>()

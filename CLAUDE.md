@@ -112,6 +112,13 @@ make something feel faster — render optimistically and reconcile instead.
   that creates the account. Apple is iOS-only and is offered wherever Google is
   (sign-in sheet and profile linking): offering Google without it is an App
   Review rejection. The server reads `APPLE_CLIENT_IDS`, which is the bundle id.
+- **Google and Apple sign-ins join on a verified email, nothing weaker.** A new
+  Google or Apple identity whose issuer verified its address joins the one
+  account already holding that address (`identities.verified_email`, migration
+  0011) instead of making a second. Apple relay addresses never match, and the
+  email provider's addresses never take part: nothing verifies them, so a
+  password account made with somebody else's address could otherwise claim
+  their Google sign-in. Two existing accounts sharing an address are left alone.
 - **iOS push needs an APNs key in Firebase, not just the entitlement.**
   `Runner.entitlements` carries `aps-environment` and the App ID has the
   capability, but FCM cannot reach an iPhone until an APNs auth key is uploaded
