@@ -63,6 +63,12 @@ make something feel faster — render optimistically and reconcile instead.
   outside the pod root and does not follow symlinks (Ruby's `Dir.glob` does,
   which makes a broken podspec look fine). Run
   `tool/generate_ios_sources.sh` after touching anything in `src/`.
+- **The iOS app ships from team `J52ZSQ2DD2` (Vignesh S).** The project once
+  carried `7R77RY245J`, an unrelated organisation's team that this machine also
+  has certificates for — Xcode signs happily with either, so a wrong team is
+  not an error until App Store Connect cannot find the app. The app is
+  iPhone-only (`TARGETED_DEVICE_FAMILY = 1`) so a release needs no iPad
+  screenshots; adding iPad later is allowed, removing it after release is not.
 - **iOS requires `flutter config --no-enable-swift-package-manager`.** Without it
   the pod installs, is never linked, and the app builds *successfully* with no
   engine inside. Silent, not loud.
