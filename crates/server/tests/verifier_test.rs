@@ -292,3 +292,105 @@ fn a_google_token_is_not_an_apple_identity() {
         "the Apple verifier must refuse a token Apple did not issue"
     );
 }
+
+/// Claims with an email attached, for the address rules below.
+#[derive(Serialize)]
+struct EmailClaims {
+    #[serde(flatten)]
+    base: TestClaims,
+    email: String,
+    email_verified: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_private_email: Option<serde_json::Value>,
+}
+
+fn email_token(
+    base: TestClaims,
+    email: &str,
+    verified: serde_json::Value,
+    private: Option<serde_json::Value>,
+) -> String {
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("test-key-1".to_owned());
+    let claims = EmailClaims {
+        base,
+        email: email.to_owned(),
+        email_verified: verified,
+        is_private_email: private,
+    };
+    encode(&header, &claims, &signing_key()).expect("should sign")
+}
+
+#[test]
+fn a_verified_email_is_carried_lower_cased() {
+    let token = email_token(
+        valid_claims(),
+        "Ada@Example.com",
+        serde_json::json!(true),
+        None,
+    );
+    assert_eq!(
+        verifier()
+            .verify(&token)
+            .expect("should verify")
+            .verified_email
+            .as_deref(),
+        Some("ada@example.com"),
+        "a verified address is what joins a second provider to the account"
+    );
+}
+
+#[test]
+fn an_unverified_email_is_never_carried() {
+    let token = email_token(
+        valid_claims(),
+        "ada@example.com",
+        serde_json::json!(false),
+        None,
+    );
+    assert_eq!(
+        verifier()
+            .verify(&token)
+            .expect("should verify")
+            .verified_email,
+        None,
+        "an address nobody verified must never reach somebody else's account"
+    );
+}
+
+#[test]
+fn apple_saying_verified_as_a_string_still_counts() {
+    let token = email_token(
+        apple_claims(),
+        "ada@example.com",
+        serde_json::json!("true"),
+        None,
+    );
+    assert_eq!(
+        apple_verifier()
+            .verify(&token)
+            .expect("should verify")
+            .verified_email
+            .as_deref(),
+        Some("ada@example.com"),
+        "Apple sends email_verified as the string \"true\""
+    );
+}
+
+#[test]
+fn an_apple_relay_address_is_never_carried() {
+    let token = email_token(
+        apple_claims(),
+        "x7f2@privaterelay.appleid.com",
+        serde_json::json!("true"),
+        Some(serde_json::json!("true")),
+    );
+    assert_eq!(
+        apple_verifier()
+            .verify(&token)
+            .expect("should verify")
+            .verified_email,
+        None,
+        "a relay address is per app, so it can only ever match by accident"
+    );
+}
