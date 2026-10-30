@@ -32,12 +32,33 @@ jobs:
         options: >-
           --health-cmd "valkey-cli ping"
           --health-interval 5s --health-timeout 3s --health-retries 10
+    # The carrom crates link the game's own core from a carrom-guys checkout
+    # beside this repo (../carrom-guys/core-rs and core-rs-v1), so both repos
+    # are checked out side by side, carrom-guys at the commit in
+    # .github/carrom-guys.ref: the one this server was tested and shipped with.
+    defaults:
+      run:
+        working-directory: chessmate
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
         with:
+          path: chessmate
+      - id: carrom
+        run: echo "ref=$(cat .github/carrom-guys.ref)" >> "$GITHUB_OUTPUT"
+      # carrom-guys is private: a read-only deploy key on it lets this job in.
+      - uses: actions/checkout@v4
+        with:
+          repository: Vignesh-772/carrom-guys
+          ref: ${{ steps.carrom.outputs.ref }}
+          ssh-key: ${{ secrets.CARROM_GUYS_DEPLOY_KEY }}
+          path: carrom-guys
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95'
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: chessmate
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --all-targets
@@ -76,9 +97,21 @@ jobs:
     name: licences
     runs-on: ubuntu-latest
     steps:
+      # Side by side with carrom-guys, as the rust job explains.
       - uses: actions/checkout@v4
+        with:
+          path: chessmate
+      - id: carrom
+        run: echo "ref=$(cat chessmate/.github/carrom-guys.ref)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: Vignesh-772/carrom-guys
+          ref: ${{ steps.carrom.outputs.ref }}
+          ssh-key: ${{ secrets.CARROM_GUYS_DEPLOY_KEY }}
+          path: carrom-guys
       # Fails the build if any dependency carries a licence not on the
       # allow-list in deny.toml. This is what keeps AGPL out of the server.
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
+          manifest-path: chessmate/Cargo.toml
           command: check licenses bans sources advisories
