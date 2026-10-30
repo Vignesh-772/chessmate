@@ -8,6 +8,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
 
 /// Who the token says this is, once we believe it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +44,11 @@ pub enum VerifyError {
     WrongAudience,
     #[error("the token has expired")]
     Expired,
+    /// The token's `nonce` claim is missing, or is not the hash of the nonce
+    /// the request sent. Without this check a token lifted from one sign-in
+    /// could be replayed into another.
+    #[error("the token was not issued for this request")]
+    WrongNonce,
     #[error("no verifier is configured for `{0}`")]
     UnknownProvider(String),
 }
@@ -72,6 +79,40 @@ struct IdTokenClaims {
     name: Option<String>,
 }
 
+/// What a nonced token (Sign in with Apple) adds to [`IdTokenClaims`].
+#[derive(Debug, Deserialize)]
+struct NoncedClaims {
+    sub: String,
+    #[serde(default)]
+    nonce: Option<String>,
+    /// A string or a list; already checked against the configured audiences.
+    aud: serde_json::Value,
+    exp: i64,
+}
+
+/// An identity from a token that carried a nonce, with what the caller needs
+/// to keep that nonce spent and to talk to the issuer about this sign-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoncedIdentity {
+    pub identity: VerifiedIdentity,
+    /// The audience the token was minted for (Apple: the app's bundle id),
+    /// which is the client id any later call to the issuer must name.
+    pub audience: String,
+    /// The token's `exp`, in Unix seconds: how long its nonce must stay spent.
+    pub expires_at: i64,
+}
+
+/// The `nonce` an issuer is asked to put in a token for `raw`: the lowercase
+/// hex SHA-256 of it. The app sends the raw nonce to us and only its hash to
+/// the issuer, so a token seen in transit does not reveal what to send.
+#[must_use]
+pub fn nonce_hash(raw: &str) -> String {
+    Sha256::digest(raw.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// Verifies OpenID Connect identity tokens — Google and Sign in with Apple both
 /// speak this.
 pub struct OidcVerifier {
@@ -94,6 +135,12 @@ pub const GOOGLE_JWKS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
 /// Both spellings are valid in a Google id token and which one you get is not
 /// under our control, so both are accepted.
 pub const GOOGLE_ISSUERS: [&str; 2] = ["https://accounts.google.com", "accounts.google.com"];
+
+/// Where Apple publishes the keys that sign Sign in with Apple identity tokens.
+pub const APPLE_JWKS_URL: &str = "https://appleid.apple.com/auth/keys";
+
+/// The one issuer of a Sign in with Apple identity token.
+pub const APPLE_ISSUER: &str = "https://appleid.apple.com";
 
 /// Fetches a key set from an issuer's JWKS endpoint.
 ///
@@ -141,6 +188,15 @@ impl OidcVerifier {
         )
     }
 
+    /// A verifier for Sign in with Apple identity tokens. `audiences` is the
+    /// app's bundle id (and any other app of the team that signs in here).
+    /// Apple's tokens carry a nonce: verify them with
+    /// [`OidcVerifier::verify_nonced`].
+    #[must_use]
+    pub fn apple(audiences: Vec<String>, keys: Jwks) -> Self {
+        Self::new("apple", vec![APPLE_ISSUER.to_owned()], audiences, keys)
+    }
+
     /// Replaces the key set with a freshly fetched one.
     pub fn adopt(&self, keys: Jwks) {
         // A poisoned lock means some other thread panicked while holding it.
@@ -165,6 +221,55 @@ impl OidcVerifier {
     /// A [`VerifyError`] naming which check failed, so a misconfigured audience
     /// does not look like an attack in the logs.
     pub fn verify(&self, token: &str) -> Result<VerifiedIdentity, VerifyError> {
+        let claims: IdTokenClaims = self.claims(token)?;
+        Ok(VerifiedIdentity {
+            provider: self.provider.clone(),
+            subject: claims.sub,
+            display_name: claims.name,
+        })
+    }
+
+    /// As [`OidcVerifier::verify`], for a token that must carry the nonce of
+    /// this request: its `nonce` claim must be [`nonce_hash`] of `raw_nonce`.
+    /// A token with no nonce fails, as does an empty `raw_nonce`. The name an
+    /// issuer may put in the token is dropped: it is never an account's name.
+    ///
+    /// # Errors
+    /// As [`OidcVerifier::verify`], and [`VerifyError::WrongNonce`].
+    pub fn verify_nonced(
+        &self,
+        token: &str,
+        raw_nonce: &str,
+    ) -> Result<NoncedIdentity, VerifyError> {
+        let claims: NoncedClaims = self.claims(token)?;
+        let expected = nonce_hash(raw_nonce);
+        if raw_nonce.is_empty() || claims.nonce.as_deref() != Some(expected.as_str()) {
+            return Err(VerifyError::WrongNonce);
+        }
+        let audience = match &claims.aud {
+            serde_json::Value::String(aud) => Some(aud.clone()),
+            serde_json::Value::Array(list) => list
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .find(|aud| self.audiences.iter().any(|ours| ours == aud))
+                .map(str::to_owned),
+            _ => None,
+        }
+        .ok_or(VerifyError::WrongAudience)?;
+        Ok(NoncedIdentity {
+            identity: VerifiedIdentity {
+                provider: self.provider.clone(),
+                subject: claims.sub,
+                display_name: None,
+            },
+            audience,
+            expires_at: claims.exp,
+        })
+    }
+
+    /// Every check but the caller's own: key id, signature, issuer, audience
+    /// and expiry.
+    fn claims<T: DeserializeOwned>(&self, token: &str) -> Result<T, VerifyError> {
         let header = decode_header(token).map_err(|_| VerifyError::Malformed)?;
         let kid = header.kid.ok_or(VerifyError::Malformed)?;
 
@@ -185,7 +290,7 @@ impl OidcVerifier {
         validation.set_audience(&self.audiences);
         validation.leeway = 30;
 
-        let data = decode::<IdTokenClaims>(token, &key, &validation).map_err(|e| {
+        let data = decode::<T>(token, &key, &validation).map_err(|e| {
             use jsonwebtoken::errors::ErrorKind;
             match e.kind() {
                 ErrorKind::ExpiredSignature => VerifyError::Expired,
@@ -195,12 +300,7 @@ impl OidcVerifier {
                 _ => VerifyError::Malformed,
             }
         })?;
-
-        Ok(VerifiedIdentity {
-            provider: self.provider.clone(),
-            subject: data.claims.sub,
-            display_name: data.claims.name,
-        })
+        Ok(data.claims)
     }
 }
 

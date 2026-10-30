@@ -37,6 +37,9 @@ and `ws://localhost:8080/carrom/v1/ws`. From an Android emulator use
 | `CARROM_GOOGLE_CLIENT_IDS` | unset, which disables Google sign-in | Comma-separated. List both the web and iOS client ids (see CLAUDE.md). |
 | `CARROM_PLAY_GAMES_CLIENT_ID`, `CARROM_PLAY_GAMES_CLIENT_SECRET` | unset, which disables Play Games sign-in | The carrom-guys project's web OAuth client, the one the app passes to `requestServerSideAccess`. |
 | `CARROM_PLAY_GAMES_TOKEN_URL`, `CARROM_PLAY_GAMES_PLAYER_URL` | Google's | Only to point Play Games sign-in at a local stand-in. |
+| `CARROM_APPLE_AUDIENCES` | unset, which disables Sign in with Apple | Comma-separated audiences of Apple identity tokens: the bundle id `in.vickyapp.carromguys`. Setting it adds `apple` to `auth_providers`. |
+| `CARROM_APPLE_TEAM_ID`, `CARROM_APPLE_KEY_ID`, `CARROM_APPLE_PRIVATE_KEY` | unset, which means Apple's tokens are never traded or revoked (a warning at boot) | The team's Sign in with Apple key: the team id, the key's id, and the `.p8` file's contents (real newlines or `\n`). Apple requires its tokens revoked when an account is deleted; this is what does it. Never commit the key. |
+| `CARROM_APPLE_KEYS_URL`, `CARROM_APPLE_TOKEN_URL`, `CARROM_APPLE_REVOKE_URL` | Apple's | Only to point Sign in with Apple at a local stand-in. |
 | `ADMIN_TOKEN` | unset, which makes config read-only | Shared with chess. Enables `PUT /carrom/v1/app-config` and the admin API. |
 | `CARROM_ADMIN_ORIGINS` | `https://carrom-guys-admin.web.app,https://carrom-guys-admin.firebaseapp.com` | Comma-separated origins the hosted admin dashboard may call `/carrom/v1/admin/*` from. A `*` is refused. The first is where `GET /carrom/v1/admin` redirects. |
 | `CARROM_LIVEKIT_URL`, `CARROM_LIVEKIT_API_KEY`, `CARROM_LIVEKIT_API_SECRET` | unset, which disables voice | Friendly-room voice. Today they hold ChessMate's LiveKit project; carrom's rooms are named `carrom-room-{id}`, so the two apps never meet. |
@@ -110,8 +113,9 @@ from `/auth/exchange`, whose `aud` is `carrom`. A chess token gets
 |---|---|
 | `GET /health` | Carrom's database only. The root `/health` stays chess's. |
 | `GET /app-config`, `PUT /app-config` | Has an ETag, so an unchanged document costs a 304. PUT needs the `x-admin-token` header. |
-| `POST /auth/exchange`, `/auth/refresh`, `/auth/link` | Same rules as chess: the age gate on first sign-in, and rotating refresh tokens with reuse detection. Providers `device`, `google` and `play_games` (below). |
-| `GET /me`, `DELETE /me` | Delete has a 24 h grace period, and signing in again cancels it. |
+| `POST /auth/exchange`, `/auth/refresh`, `/auth/link` | Same rules as chess: the age gate on first sign-in, and rotating refresh tokens with reuse detection. Providers `device`, `google`, `play_games` and `apple` (below). Unlike chess, an exchange that finds an account waiting to be deleted answers `410 account_deleted {erase_at, public_id, name}` unless it carries `restore: true` (absent means false for `device`, true for the rest). |
+| `POST`, `GET`, `DELETE /auth/link-code`; `POST /auth/link-code/check`, `/auth/link-code/redeem` | Link codes (below). `403 feature_disabled` while `flags.link_codes` is off. |
+| `GET /me`, `DELETE /me` | `/me` adds `identities` (providers, ascending) and `has_progress`. Delete has a 24 h grace period, cancels the live link code and revokes Apple's tokens; a sign-in with `restore` inside the grace brings the account back. |
 | `GET /catalog`, `GET /wallet` | Wallet includes the last 20 ledger lines that moved coins or room cards. The room-card price is the config's `room_cards.price_coins`. |
 | `POST /shop/buy`, `POST /shop/equip` | Buy needs an `idempotency_key`. Errors are `402 insufficient_funds` and `409 already_owned`. Equip also takes the cosmetics progression grants: carrom-core's `progression.json` items and the Journey's chapter boards. The shop sells nothing progression awards. |
 | `GET /progress` | api.md's `Progress`. Makes the player's progress row on first read. |
@@ -174,6 +178,74 @@ lives.
   `error_description` (or a Games API error's `reason`, such as
   `accessNotConfigured`); never the code. `client_rejected` is logged as an
   error: every player is failing until the configuration is fixed.
+
+## Accounts on several phones
+
+The contract is carrom-guys ADR 0008 and docs/api.md "Accounts". Two
+accounts are never merged. A phone reaches an account through identities
+(`device`, `play_games`, `apple`, and `google`, which is recorded and not yet
+signed in with), and a link code carries an account to another phone.
+
+- **Link codes** (`carrom/link_codes.rs`): six characters of the room-code
+  alphabet, ten minutes, single use, one live per account, five made an
+  hour. Stored as two HMACs keyed from `JWT_SECRET_CARROM`: of the first
+  three characters (which finds the code) and of all six (which proves it).
+  A wrong guess whose first three characters name a live code counts against
+  it, and the fifth locks it. Each device fingerprint and signed-in account
+  gets five wrong guesses in 15 minutes, each address twenty an hour (the
+  last `X-Forwarded-For` entry, or the socket's peer: `main` serves with
+  connect info), and the server 300 an hour, after which every check and
+  redeem is refused for the rest of the hour and an error is logged. Those
+  counts are in memory. A guess is counted when it is let through, before the
+  database judges it, and handed back if it proves right, so guesses sent at
+  once cannot all pass before the first is counted. A code is judged while
+  its row is held (`for update`), so once the fifth wrong guess locks it no
+  guess waiting behind that one finds it live.
+- **A redeem** signs the phone in to the code's account in one transaction:
+  the code is spent, the phone's fresh device id is attached when nobody
+  holds it, its Play Games or Apple identity is attached, or moved off an
+  account with no progress (the only move there is, `account::attach` with
+  `may_move`), and the session is issued. A phone whose own account has
+  progress must name it in `leave_behind` first. What could not be attached
+  is listed in `not_attached` and never fails the redeem.
+- **`has_progress`** (`account::has_progress`): XP; a Journey star, career
+  win, badge, online match result or reported game; a ledger entry other than
+  `welcome` and `refill`; an item not from the starter kit; or a friend.
+- **The record:** every code made, cancelled, locked and redeemed, every
+  account left behind and every identity linked or moved is a log line
+  (account ids, never a code, token, nonce or whole fingerprint) and a row of
+  `account_events`, which the admin `users/{id}` answer carries.
+
+## Sign in with Apple
+
+`carrom/apple.rs`. The identity token is verified against Apple's keys
+(fetched at boot, hourly, and on a key id we do not hold, at most once a
+minute), with issuer `https://appleid.apple.com`, an audience from
+`CARROM_APPLE_AUDIENCES`, 30 s of leeway, and a `nonce` claim equal to the
+lowercase hex SHA-256 of the body's `nonce`. A nonce is spent only by a
+request that succeeds, and remembered in `apple_nonces` for the token's life,
+so the age gate's retry and the switch after `identity_taken` can send the
+same token. Apple is deliberately not in carrom's `Verifiers`, which would
+take a token without its nonce.
+
+With the team's key, the credential's `authorization_code` is traded at
+Apple's token endpoint (client id: the token's audience; client secret: an
+ES256 JWT from the key) and the refresh token kept in `apple_tokens`. `DELETE
+/me` revokes it; the hourly sweep retries what failed, and revokes before it
+erases. An account is still erased on time when Apple keeps refusing, which
+is logged as an error.
+
+## The Google identity from Play Games
+
+When the app asks Play Games for a code with `OPEN_ID`, Google's token answer
+carries an `id_token`. Its issuer, audience (the web client id) and expiry
+are checked; it came from Google over TLS on a request this server made, so
+its signature is not (OpenID Connect Core 3.1.3.7). Its `google` identity is
+recorded on the account the request signed in to, linked or redeemed into,
+when nobody holds it, and never moved. In a redeem only when the Play Games
+player itself is now on that account: one left on another account keeps its
+Google identity for its own next sign-in, so one person is never split across
+two accounts. It never changes an answer.
 
 ## AdMob callbacks
 

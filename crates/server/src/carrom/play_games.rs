@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::auth::verifier::VerifiedIdentity;
+use crate::auth::verifier::{GOOGLE_ISSUERS, VerifiedIdentity, peek_segment};
 
 /// The provider name a client sends, and the identity's provider.
 pub const PROVIDER: &str = "play_games";
@@ -112,6 +112,53 @@ fn api_error_reason(body: &str) -> String {
         .to_owned()
 }
 
+/// A Play Games sign-in: the player, and the Google account behind them when
+/// the app asked for `OPEN_ID` and the player allowed it (carrom-guys
+/// docs/api.md, "The Google identity"). Nothing signs in with the Google
+/// identity yet; it is recorded for a later cross-platform Google sign-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayGamesSignIn {
+    pub player: VerifiedIdentity,
+    pub google: Option<VerifiedIdentity>,
+}
+
+/// The Google identity in the `id_token` of Google's token answer, if it
+/// passes the checks OpenID Connect asks of a token received straight from
+/// the token endpoint over TLS (Core §3.1.3.7): the issuer, our client as
+/// its audience, and expiry. The signature is not checked, which that
+/// section allows for a token this server fetched itself, so nothing here
+/// may ever read a token a client handed us.
+fn google_identity(id_token: &str, client_id: &str, now: i64) -> Option<VerifiedIdentity> {
+    let claims = id_token.split('.').nth(1).and_then(peek_segment)?;
+    let issuer_ok = claims["iss"]
+        .as_str()
+        .is_some_and(|iss| GOOGLE_ISSUERS.contains(&iss));
+    let audience_ok = match &claims["aud"] {
+        serde_json::Value::String(aud) => aud == client_id,
+        serde_json::Value::Array(list) => list.iter().any(|a| a.as_str() == Some(client_id)),
+        _ => false,
+    };
+    let fresh = claims["exp"].as_i64().is_some_and(|exp| exp + 30 > now);
+    let subject = claims["sub"].as_str().filter(|s| !s.trim().is_empty())?;
+    if !(issuer_ok && audience_ok && fresh) {
+        tracing::warn!(
+            issuer_ok,
+            audience_ok,
+            fresh,
+            "Google's token answer carried an id_token that fails its checks; no Google identity recorded"
+        );
+        return None;
+    }
+    Some(VerifiedIdentity {
+        provider: GOOGLE_PROVIDER.to_owned(),
+        subject: subject.to_owned(),
+        display_name: None,
+    })
+}
+
+/// The provider of the Google identity a Play Games sign-in records.
+pub const GOOGLE_PROVIDER: &str = "google";
+
 /// How long a code spent on a sign-in that stopped at the age gate stays good
 /// for the retry that answers it.
 const AGE_GATE_GRACE: Duration = Duration::from_secs(10 * 60);
@@ -130,12 +177,15 @@ pub struct PlayGames {
     /// `age_bracket_required`, by their hash. Google redeems a code once, so
     /// without this the app's natural retry (ask the age, send the same
     /// request again) would fail as a bad code.
-    awaiting_age: Mutex<HashMap<[u8; 32], (VerifiedIdentity, Instant)>>,
+    awaiting_age: Mutex<HashMap<[u8; 32], (PlayGamesSignIn, Instant)>>,
 }
 
 #[derive(Deserialize)]
 struct TokenResponse {
     access_token: String,
+    /// Present when the code was minted with the `OPEN_ID` scope.
+    #[serde(default)]
+    id_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -169,8 +219,8 @@ impl PlayGames {
         Sha256::digest(code.trim().as_bytes()).into()
     }
 
-    /// Keeps a verified identity for the retry that answers the age gate.
-    pub fn await_age(&self, code: &str, identity: VerifiedIdentity) {
+    /// Keeps a verified sign-in for the retry that answers the age gate.
+    pub fn await_age(&self, code: &str, identity: PlayGamesSignIn) {
         let mut map = self.awaiting_age.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, (_, at)| at.elapsed() < AGE_GATE_GRACE);
         if map.len() < AGE_GATE_MAX {
@@ -180,7 +230,7 @@ impl PlayGames {
 
     /// The identity a code was verified as on a sign-in that stopped at the
     /// age gate, taken out so the code cannot sign in twice.
-    pub fn take_awaiting_age(&self, code: &str) -> Option<VerifiedIdentity> {
+    pub fn take_awaiting_age(&self, code: &str) -> Option<PlayGamesSignIn> {
         let mut map = self.awaiting_age.lock().unwrap_or_else(|e| e.into_inner());
         map.remove(&Self::key(code))
             .filter(|(_, at)| at.elapsed() < AGE_GATE_GRACE)
@@ -228,7 +278,7 @@ impl PlayGames {
     /// [`PlayGamesError::Refused`] when Google refuses the code itself,
     /// [`PlayGamesError::Misconfigured`] when it refuses this server, and
     /// [`PlayGamesError::Unavailable`] when it cannot be asked.
-    pub async fn verify(&self, code: &str) -> Result<VerifiedIdentity, PlayGamesError> {
+    pub async fn verify(&self, code: &str) -> Result<PlayGamesSignIn, PlayGamesError> {
         let code = code.trim();
         if code.is_empty() {
             return Err(PlayGamesError::Refused);
@@ -344,10 +394,17 @@ impl PlayGames {
             );
             return Err(PlayGamesError::Unavailable);
         }
-        Ok(VerifiedIdentity {
-            provider: PROVIDER.to_owned(),
-            subject: player.player_id,
-            display_name: player.display_name.filter(|n| !n.trim().is_empty()),
+        let google = token
+            .id_token
+            .as_deref()
+            .and_then(|id| google_identity(id, &self.client_id, chrono::Utc::now().timestamp()));
+        Ok(PlayGamesSignIn {
+            player: VerifiedIdentity {
+                provider: PROVIDER.to_owned(),
+                subject: player.player_id,
+                display_name: player.display_name.filter(|n| !n.trim().is_empty()),
+            },
+            google,
         })
     }
 }
@@ -421,6 +478,61 @@ mod tests {
                 "a fixed sentence, never Google's body: {shown}"
             );
         }
+    }
+
+    fn id_token(claims: &serde_json::Value) -> String {
+        use base64::Engine as _;
+        let part = |v: &serde_json::Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string())
+        };
+        format!(
+            "{}.{}.signature-not-checked",
+            part(&serde_json::json!({"alg": "RS256"})),
+            part(claims)
+        )
+    }
+
+    #[test]
+    fn the_google_identity_needs_googles_issuer_our_client_and_a_live_token() {
+        let now = 1_800_000_000;
+        let good = serde_json::json!({"iss": "https://accounts.google.com", "aud": "web-client",
+                                      "sub": "g-1", "exp": now + 3600});
+        assert_eq!(
+            google_identity(&id_token(&good), "web-client", now).map(|g| (g.provider, g.subject)),
+            Some(("google".to_owned(), "g-1".to_owned())),
+            "an id_token from the token answer names the Google account"
+        );
+        let short_issuer = serde_json::json!({"iss": "accounts.google.com", "aud": ["x", "web-client"],
+                                              "sub": "g-1", "exp": now + 10});
+        assert!(
+            google_identity(&id_token(&short_issuer), "web-client", now).is_some(),
+            "both issuer spellings, and a list audience naming us"
+        );
+        for (what, claims) in [
+            (
+                "another issuer",
+                serde_json::json!({"iss": "https://evil.example", "aud": "web-client", "sub": "g-1", "exp": now + 60}),
+            ),
+            (
+                "another client",
+                serde_json::json!({"iss": "https://accounts.google.com", "aud": "other", "sub": "g-1", "exp": now + 60}),
+            ),
+            (
+                "expired",
+                serde_json::json!({"iss": "https://accounts.google.com", "aud": "web-client", "sub": "g-1", "exp": now - 60}),
+            ),
+            (
+                "no subject",
+                serde_json::json!({"iss": "https://accounts.google.com", "aud": "web-client", "sub": "", "exp": now + 60}),
+            ),
+        ] {
+            assert_eq!(
+                google_identity(&id_token(&claims), "web-client", now),
+                None,
+                "{what}: no Google identity is recorded"
+            );
+        }
+        assert_eq!(google_identity("not-a-token", "web-client", now), None);
     }
 
     #[test]

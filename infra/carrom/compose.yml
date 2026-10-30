@@ -67,6 +67,13 @@ services:
       # means the provider is not configured.
       CARROM_PLAY_GAMES_CLIENT_ID: ${CARROM_PLAY_GAMES_CLIENT_ID:-}
       CARROM_PLAY_GAMES_CLIENT_SECRET: ${CARROM_PLAY_GAMES_CLIENT_SECRET:-}
+      # Sign in with Apple: the bundle id turns it on. The team's key makes
+      # Apple's tokens revocable on account deletion, which Apple requires;
+      # without it the server warns at boot.
+      CARROM_APPLE_AUDIENCES: ${CARROM_APPLE_AUDIENCES:-}
+      CARROM_APPLE_TEAM_ID: ${CARROM_APPLE_TEAM_ID:-}
+      CARROM_APPLE_KEY_ID: ${CARROM_APPLE_KEY_ID:-}
+      CARROM_APPLE_PRIVATE_KEY: ${CARROM_APPLE_PRIVATE_KEY:-}
       # Friendly-room voice: ChessMate's LiveKit project today, under carrom's
       # own names. Any of the three unset means no voice.
       CARROM_LIVEKIT_URL: ${CARROM_LIVEKIT_URL:-}
