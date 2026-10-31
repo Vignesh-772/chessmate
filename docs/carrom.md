@@ -70,9 +70,11 @@ it is used, as `turn_seconds` always was (`carrom/config.rs`).
 | `match.disconnect_grace_seconds` | 60 | 10–600 | A dropped player's time to come back before forfeiting. |
 | `match.timeouts_to_forfeit` | 3 | 1–10 | Turns in a row run out before a player forfeits. |
 | `rooms.idle_minutes` | 120 | 10–1,440 | How long a room stays open after it was made or one of its games last started or ended. A room with a game in play never expires. |
+| `tournaments.ready_seconds` | 60 | 15–300 | How long a tournament match's ready gate stays open. |
 | `ads.rewarded_ad_units` | `[]` | | The owner's rewarded ad unit ids, `ca-app-pub-…/N` or just `N`. An SSV callback from another unit is not credited. Empty credits any unit and logs a warning on every callback. |
 
-The other `economy` amounts and `flags` are as before. What is not here on
+The other `economy` amounts and `flags` are as before, plus `tournaments`
+(below), which a fresh document writes as `false`. What is not here on
 purpose: the progression tables and the daily calendar are carrom-core's, the
 multi-pot and per-report caps are a contract with the client's projection, and
 the socket's idle timeout and flood limits are a contract with the client's
@@ -126,7 +128,7 @@ from `/auth/exchange`, whose `aud` is `carrom`. A chess token gets
 | `POST /journey/checkpoint` | `404 not_a_checkpoint`, `409 not_cleared`, `409 already_claimed`. The last stage's checkpoint adds the chapter's board. |
 | `POST /games/report` | Idempotent on `local_id` (`400 bad_local_id`); `400 bad_kind` for anything but `computer` and `pass_and_play`. Takes an optional `fouled`, without which a win is not a clean win. Pass and play is recorded and pays nothing. |
 | `POST /career/result` | Idempotent on `local_id`. `404 no_such_event`, `409 locked {needs}` where `needs` is `"5 district titles"` or the id of the event to win first. An event already won answers 200 with no grants. |
-| `POST /rooms`, `POST /rooms/join`, `DELETE /rooms/{id}` | Creating a room is free. Each match it starts costs the host one room card (below). |
+| `POST /rooms`, `POST /rooms/join`, `DELETE /rooms/{id}` | Creating a room is free. Each match it starts costs the host one room card (below); a tournament room costs one card per tournament. `kind` is `friendly` (absent) or `tournament` (below). |
 | `POST /rooms/{id}/voice` | A 10-minute LiveKit token `{url, token, room}` for a member of that open room: identity is the member's `public_id`, microphone only, no data channel. `404 no_such_room` for anyone not in it, `403 voice_not_permitted` for under-13 accounts, `403 feature_disabled` with the `voice` flag off, `503 voice_not_configured` without `CARROM_LIVEKIT_*`. |
 | `POST /store/play/verify` | Grants once per `(store, order_id)`, then consumes. A replay returns the first grant, and another account's order gets `409 order_owned_by_other`. |
 | `POST /ads/ticket` | Gives the `custom_data` for AdMob SSV. Answers `429 ad_cap_reached` at `ad_daily_cap`, which counts today's credits plus every ticket still redeemable. |
@@ -343,7 +345,7 @@ and none of these improve on a retry.
   `match_results` rows are written (empty), and the room's scoreboard counts
   it. What a match pays is its `MatchKind` (`quick`, `friendly`,
   `tournament`), set where it starts and never read off `room_id`; a
-  tournament match will settle like a friendly. Nothing granted by rooms
+  tournament match settles like a friendly. Nothing granted by rooms
   before this was taken back.
 - A player who leaves (resigns, is abandoned or times out) before their 3rd
   strike (`online_min_shots`) has quit. A quit earns and counts nothing and
@@ -360,6 +362,58 @@ and none of these improve on a retry.
 - What each player took is kept in `match_results`, so a player who was away
   when the game ended gets the same rating and grants with the late
   `game_over`.
+
+## Tournament rooms
+
+The contract is carrom-guys docs/api.md, "Tournament rooms", and its ADR
+0007. A room of kind `tournament` seats 3 to 8, and its host starts a
+single-elimination knockout among everyone in it, on one room card.
+
+- **The flag ships off, and must be written off.** `flags.tournaments`
+  gates creating, joining and starting one (`403 feature_disabled`, or the
+  socket error). A fresh document writes it `false`, but the live document
+  was saved before the flag existed, and an absent flag counts as **on**:
+  write `"tournaments": false` on the dashboard before this server deploys,
+  and `true` when the owner opens them. The app reads an absent flag as off.
+- **Features, not rules, say an app has the screens.** A socket names
+  `features=tournaments`; REST sends `x-client-features: tournaments`
+  (`hub::Features`). Joining a tournament room without it is `409
+  room_needs_update`, checked before every other refusal once the code names
+  an open tournament room. Only sockets with it get a tournament room's
+  `room_update`, `tournament_update` and spectate messages; one without it
+  hears `error{room_needs_update}` at connect and on `state_request`.
+- **The hub runs it** (`carrom/hub/tournament.rs`) on carrom-core's
+  `bracket`. The draw is seeded from the tournament id the hub mints at
+  `room_start`. Every match of a round opens behind its own ready gate; the
+  match is dealt as soon as both players say `tournament_ready`; a gate that
+  closes with one player ready is a walkover, with none nobody goes
+  through. Each match is an ordinary 1v1 room match of kind `Tournament`, on
+  the room's rules version and mode, so it settles like a friendly. A shared
+  win (a tied Freestyle board) sends the better seed through.
+- **Leaving withdraws.** `DELETE /rooms/{id}` always leaves a tournament
+  room. Leaving, opening or joining another room, or being taken out for
+  another rules version resigns a live match of theirs, decides an open gate
+  as a walkover, and loses every later match as soon as its other side is
+  known. An entrant still in cannot `queue_join`.
+- **Spectating** is the hub's too: `spectate {match_id}` answers
+  `spectate_snapshot` and then every event of that match as `spectated`,
+  from the same `broadcast` its players get. A watch belongs to a socket.
+- **The record** is `tournaments` (migration 0013): written at the start,
+  after every decided match and at the end (`Effect::RecordTournament`),
+  versioned so a late write never replaces a newer one, and never written
+  again once ended. Trophies are counted from it: finished tournaments a
+  player is the champion of (`/me`, `/friends`, `PlayerView`).
+- **A restart ends a running tournament** (`tournaments::end_interrupted`,
+  at boot, before the hub serves anyone): abandoned (`server_restart`) with
+  its results, nobody crowned, and the card its host paid given back once
+  (`room:{room}:tournament:{id}:refund`, reason `room_refund`). A card
+  charged for one that never started is given back too. Reconnecting, a
+  member finds the room and that tournament as the database has them.
+  **Deploys wait until none is running**: `GET /admin/rooms` lists each
+  room's `kind`, its tournament's `status` and `round`, and
+  `tournaments_running`. Two servers on one database would end each other's.
+- **A moderator closing the room** abandons its tournament (`closed`, no
+  refund); the last member leaving abandons it (`everyone_left`).
 
 ## Sparring bots
 
@@ -421,7 +475,9 @@ curl -s "localhost:8080/carrom/v1/ads/ssv?custom_data=$TICKET&transaction_id=loc
 - **No idle-timeout test.** The 45 s idle close is implemented, but a test
   would take 45 s.
 - **The hub is in memory.** A restart drops running matches and lobbies. Rooms
-  survive in the database and re-sync when someone next joins.
+  survive in the database and re-sync when someone next joins; a tournament
+  room is rebuilt when a member reconnects. A running tournament does not
+  survive a restart: it is abandoned and its card refunded (above).
 - **Rooms must be full to start.** A 4-seat room with 2 players cannot start a
   2-player game (carrom-core plays 2 or 4). A 3-player game does not exist.
 - **The catalog is compiled in** (`carrom/catalog.rs`) and is not yet in the
