@@ -16,6 +16,7 @@ use super::account::{self, Event};
 use super::apple::{self, AppleError};
 use super::catalog;
 use super::config::{CarromConfig, Gate};
+use super::hub::Features;
 use super::link_codes;
 use super::play_games::{self, PlayGamesError};
 use super::store::{self, EconomyError};
@@ -212,6 +213,26 @@ pub(crate) fn caller_rules(headers: &HeaderMap, uri: &Uri) -> Result<Rules, ApiE
         })?),
     };
     Rules::named(number).map_err(unsupported_rules)
+}
+
+/// What the caller's app can show beyond every build (api.md, "Features"):
+/// the `features` query parameter or the `x-client-features` header, a
+/// comma-separated list, absent meaning none. Unknown names are ignored.
+pub(crate) fn caller_features(headers: &HeaderMap, uri: &Uri) -> Features {
+    #[derive(Default, Deserialize)]
+    struct Asked {
+        features: Option<String>,
+    }
+    let asked = Query::<Asked>::try_from_uri(uri)
+        .map(|q| q.0.features)
+        .unwrap_or_default()
+        .or_else(|| {
+            headers
+                .get("x-client-features")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        });
+    Features::named(asked.as_deref())
 }
 
 /// api.md's `409 rules_mismatch`: the version the request needed and the one
@@ -831,6 +852,7 @@ async fn me(
         "avatar": super::profile::avatar(&state.db, id).await?,
         "identities": identities,
         "has_progress": has_progress,
+        "tournament_trophies": super::tournaments::trophies(&state.db, id).await?,
     })))
 }
 

@@ -12,9 +12,10 @@ use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
 
 use super::CarromState;
+use super::config::flag;
 use super::hub::{CarromHub, ChargeResult, ConnId, Effect, FinishedMatch, Out, RoomClosed, Timing};
 use super::progress::{self, Settled};
-use super::{rooms, store};
+use super::{rooms, store, tournaments};
 
 /// What a socket's writer is asked to do.
 #[derive(Debug)]
@@ -134,38 +135,66 @@ async fn apply(state: &CarromState, mut out: Vec<Out>, mut finished: Vec<Finishe
             return;
         }
         for effect in effects {
-            let (room_id, host, match_id) = match effect {
+            match effect {
                 Effect::ChargeRoomCard {
                     room_id,
                     host,
                     match_id,
-                } => (room_id, host, match_id),
-                Effect::TouchRoom { room_id } => {
-                    touch_room(state, room_id).await;
-                    continue;
+                } => {
+                    let charged = store::charge_room_card(&state.db, host, room_id, match_id).await;
+                    let result = charge_result(state, charged, host, room_id).await;
+                    let mut hub = state.live.hub.lock().await;
+                    out.extend(hub.room_charged(room_id, match_id, result, now_ms()));
+                    finished.extend(hub.take_finished());
                 }
+                Effect::ChargeTournamentCard {
+                    room_id,
+                    host,
+                    tournament_id,
+                } => {
+                    let charged =
+                        store::charge_tournament_card(&state.db, host, room_id, tournament_id)
+                            .await;
+                    let result = charge_result(state, charged, host, room_id).await;
+                    let mut hub = state.live.hub.lock().await;
+                    out.extend(hub.tournament_charged(room_id, tournament_id, result, now_ms()));
+                    finished.extend(hub.take_finished());
+                }
+                Effect::RecordTournament(record) => {
+                    if let Err(error) = tournaments::record(&state.db, &record).await {
+                        tracing::error!(%error, tournament = %record.id, "could not record a tournament");
+                    }
+                }
+                Effect::TouchRoom { room_id } => touch_room(state, room_id).await,
                 Effect::LeaveRoom { room_id, user } => {
                     out.extend(leave_room(state, room_id, user).await);
-                    continue;
                 }
-            };
-            let result = match store::charge_room_card(&state.db, host, room_id, match_id).await {
-                Ok(store::Charge::Charged) => ChargeResult::Charged,
-                Ok(store::Charge::AlreadyCharged) => ChargeResult::AlreadyCharged,
-                Ok(store::Charge::NoCards) => ChargeResult::NoCards,
-                Err(error) => {
-                    tracing::error!(%error, %room_id, "could not charge a room card");
-                    ChargeResult::Failed
-                }
-            };
-            if result == ChargeResult::Charged {
-                notify_wallet(state, host).await;
             }
-            let mut hub = state.live.hub.lock().await;
-            out.extend(hub.room_charged(room_id, match_id, result, now_ms()));
-            finished.extend(hub.take_finished());
         }
     }
+}
+
+/// A room card's charge as the hub hears it, and the host's new balance
+/// when one was taken.
+async fn charge_result(
+    state: &CarromState,
+    charged: Result<store::Charge, crate::store::StoreError>,
+    host: Uuid,
+    room_id: Uuid,
+) -> ChargeResult {
+    let result = match charged {
+        Ok(store::Charge::Charged) => ChargeResult::Charged,
+        Ok(store::Charge::AlreadyCharged) => ChargeResult::AlreadyCharged,
+        Ok(store::Charge::NoCards) => ChargeResult::NoCards,
+        Err(error) => {
+            tracing::error!(%error, %room_id, "could not charge a room card");
+            ChargeResult::Failed
+        }
+    };
+    if result == ChargeResult::Charged {
+        notify_wallet(state, host).await;
+    }
+    result
 }
 
 /// Takes a member out of a room as `DELETE /rooms/{id}` does, and mirrors the
@@ -183,7 +212,7 @@ async fn leave_room(state: &CarromState, room_id: Uuid, user: Uuid) -> Vec<Out> 
             };
             let profiles = rooms::profiles(state, &room.members).await;
             let mut hub = state.live.hub.lock().await;
-            hub.sync_room(snapshot, profiles)
+            hub.sync_room(snapshot, profiles, now_ms())
         }
         Ok(store::Leave::NotMember) => Vec::new(),
         Err(error) => {
@@ -382,9 +411,11 @@ pub fn spawn_caretaker(state: CarromState) {
         let mut tick: u64 = 0;
         loop {
             ticker.tick().await;
-            let timing = state.config.current().await.timing();
+            let config = state.config.current().await;
+            let (timing, open) = (config.timing(), config.flag(flag::TOURNAMENTS));
             run(&state, |hub| {
                 hub.set_timing(timing);
+                hub.set_tournaments_open(open);
                 hub.tick(now_ms())
             })
             .await;
