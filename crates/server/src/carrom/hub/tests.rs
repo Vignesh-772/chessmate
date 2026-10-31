@@ -26,6 +26,7 @@ fn profile(n: u128) -> Profile {
         public_id: format!("P{n:05}"),
         name: format!("Player {n}"),
         striker_skin: None,
+        tournament_trophies: 0,
     }
 }
 
@@ -36,7 +37,14 @@ fn online(hub: &mut CarromHub, n: u128, now: u64) -> Vec<Out> {
 
 /// User `n` connected on connection `n`, from an app on `rules`.
 fn online_on(hub: &mut CarromHub, n: u128, rules: Rules, now: u64) -> Vec<Out> {
-    hub.connect(user(n), n as ConnId, profile(n), rules, now)
+    hub.connect(
+        user(n),
+        n as ConnId,
+        profile(n),
+        rules,
+        Features::default(),
+        now,
+    )
 }
 
 fn send(hub: &mut CarromHub, n: u128, msg: ClientMsg, now: u64) -> Vec<Out> {
@@ -508,7 +516,14 @@ fn a_player_back_inside_the_grace_gets_state_resume_first_and_play_goes_on() {
     let mut hub = CarromHub::default();
     matched(&mut hub, Mode::Freestyle, 2, 0);
     hub.disconnect(user(2), 2, 1_000);
-    let back = hub.connect(user(2), 22, profile(2), Rules::NEWEST, 50_000);
+    let back = hub.connect(
+        user(2),
+        22,
+        profile(2),
+        Rules::NEWEST,
+        Features::default(),
+        50_000,
+    );
     let first = to(&back, 2).into_iter().next();
     assert!(
         matches!(first, Some(ServerMsg::StateResume { you: 1, .. })),
@@ -790,7 +805,14 @@ fn an_emote_is_relayed_to_the_others() {
 fn a_second_connection_closes_the_first_with_4005() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
-    let out = hub.connect(user(1), 99, profile(1), Rules::NEWEST, 10);
+    let out = hub.connect(
+        user(1),
+        99,
+        profile(1),
+        Rules::NEWEST,
+        Features::default(),
+        10,
+    );
     assert!(
         out.contains(&Out::Close {
             conn: 1,
@@ -810,7 +832,14 @@ fn a_second_connection_closes_the_first_with_4005() {
 fn a_replaced_connection_closing_does_not_disconnect_the_player() {
     let mut hub = CarromHub::default();
     matched(&mut hub, Mode::Freestyle, 2, 0);
-    hub.connect(user(2), 22, profile(2), Rules::NEWEST, 100);
+    hub.connect(
+        user(2),
+        22,
+        profile(2),
+        Rules::NEWEST,
+        Features::default(),
+        100,
+    );
     // The old socket's teardown arrives after the new one connected.
     let out = hub.disconnect(user(2), 2, 200);
     assert!(
@@ -832,7 +861,14 @@ fn a_replaced_connection_closing_does_not_disconnect_the_player() {
 fn messages_from_a_replaced_connection_are_ignored() {
     let mut hub = CarromHub::default();
     matched(&mut hub, Mode::Freestyle, 2, 0);
-    hub.connect(user(1), 11, profile(1), Rules::NEWEST, 100);
+    hub.connect(
+        user(1),
+        11,
+        profile(1),
+        Rules::NEWEST,
+        Features::default(),
+        100,
+    );
     assert!(
         hub.handle(user(1), 1, shoot(0), 150).is_empty(),
         "the old socket no longer speaks for the player"
@@ -863,6 +899,7 @@ fn room(members: &[u128], seats: u8) -> RoomSnapshot {
         mode: Mode::Freestyle,
         members: members.iter().map(|&n| user(n)).collect(),
         rules: Rules::NEWEST,
+        kind: RoomKind::Friendly,
     }
 }
 
@@ -903,7 +940,7 @@ fn dealt_match(out: &[Out], n: u128) -> Option<String> {
 fn a_room_update_shows_every_seat_and_who_is_present() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
-    let out = hub.sync_room(room(&[1, 2], 4), vec![(user(2), profile(2))]);
+    let out = hub.sync_room(room(&[1, 2], 4), vec![(user(2), profile(2))], 0);
     let Some(ServerMsg::RoomUpdate {
         code, host, seats, ..
     }) = to(&out, 1).into_iter().next()
@@ -930,7 +967,7 @@ fn only_the_host_can_start_a_room() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
-    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    hub.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     let out = start(&mut hub, 2, 10);
     assert!(
         matches!(to(&out, 2).as_slice(), [ServerMsg::Error { code, .. }] if code == "not_host"),
@@ -943,7 +980,7 @@ fn a_room_starts_only_with_every_seat_filled() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
-    hub.sync_room(room(&[1, 2], 4), Vec::new());
+    hub.sync_room(room(&[1, 2], 4), Vec::new(), 0);
     let out = start(&mut hub, 1, 10);
     assert!(
         matches!(to(&out, 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "room_not_full"),
@@ -956,7 +993,7 @@ fn the_first_room_start_asks_for_a_room_card_before_dealing() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
-    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    hub.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     let out = start(&mut hub, 1, 10);
     let match_id = charge_of(&out);
     assert_eq!(
@@ -995,7 +1032,7 @@ fn a_host_with_no_room_cards_is_told_and_nothing_starts() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
-    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    hub.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     let (_, out) = start_charged(&mut hub, ChargeResult::NoCards, 10);
     assert!(
         matches!(to(&out, 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "no_room_cards"),
@@ -1016,7 +1053,7 @@ fn every_match_in_a_room_uses_a_room_card_and_counts_on_its_scoreboard() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
-    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    hub.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     let (first, _) = start_charged(&mut hub, ChargeResult::Charged, 10);
     let after = send(&mut hub, 2, ClientMsg::Resign, 30);
     assert!(
@@ -1053,7 +1090,7 @@ fn a_room_that_cannot_be_dealt_is_refused_before_its_card_is_charged() {
         mode: Mode::Classic,
         ..room(&[1, 2, 3], 3)
     };
-    hub.sync_room(three, Vec::new());
+    hub.sync_room(three, Vec::new(), 0);
     let out = start(&mut hub, 1, 10);
     assert!(
         !out.iter().any(|o| matches!(o, Out::Effect(_))),
@@ -1070,16 +1107,16 @@ fn a_start_refused_after_its_card_was_charged_is_retried_on_the_same_card() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
-    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    hub.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     let paid = charge_of(&start(&mut hub, 1, 10));
     // The guest leaves while the charge is out.
-    hub.sync_room(room(&[1], 2), Vec::new());
+    hub.sync_room(room(&[1], 2), Vec::new(), 0);
     let out = hub.room_charged(ROOM, paid, ChargeResult::Charged, 20);
     assert!(
         matches!(to(&out, 1).as_slice(), [ServerMsg::Error { code, .. }] if code == "room_not_full"),
         "the host hears why nothing started: {out:?}"
     );
-    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    hub.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     let retry = charge_of(&start(&mut hub, 1, 30));
     assert_eq!(
         retry, paid,
@@ -1094,14 +1131,14 @@ fn a_lobby_rebuilt_after_a_restart_charges_its_next_match_under_a_new_key() {
     let mut before = CarromHub::default();
     online(&mut before, 1, 0);
     online(&mut before, 2, 0);
-    before.sync_room(room(&[1, 2], 2), Vec::new());
+    before.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     let (paid, _) = start_charged(&mut before, ChargeResult::Charged, 10);
 
     // A restart: a new hub, rebuilt from the database by the next REST call.
     let mut after = CarromHub::default();
     online(&mut after, 1, 0);
     online(&mut after, 2, 0);
-    after.sync_room(room(&[1, 2], 2), Vec::new());
+    after.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     assert_ne!(
         charge_of(&start(&mut after, 1, 10)),
         paid,
@@ -1114,11 +1151,11 @@ fn a_charge_for_a_start_the_lobby_never_asked_for_starts_nothing() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
-    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    hub.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     let paid = charge_of(&start(&mut hub, 1, 10));
     // Closed and opened again while the charge was out.
     hub.close_room(ROOM, RoomClosed::Emptied);
-    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    hub.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     let out = hub.room_charged(ROOM, paid, ChargeResult::Charged, 20);
     assert!(
         out.is_empty() && !hub.is_playing(user(1)),
@@ -1131,7 +1168,7 @@ fn a_room_match_finishes_as_a_friendly_and_a_quick_match_as_quick() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
-    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    hub.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     start_charged(&mut hub, ChargeResult::Charged, 10);
     send(&mut hub, 2, ClientMsg::Resign, 30);
     let room_match = hub.take_finished();
@@ -1158,7 +1195,7 @@ fn a_closed_room_tells_its_members() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
-    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    hub.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     let out = hub.close_room(ROOM, RoomClosed::ByAdmin);
     assert!(
         matches!(to(&out, 2).as_slice(), [ServerMsg::Error { code, .. }] if code == "room_closed"),
@@ -1175,7 +1212,7 @@ fn an_expired_room_says_it_expired_not_that_the_host_closed_it() {
         let mut hub = CarromHub::default();
         online(&mut hub, 1, 0);
         online(&mut hub, 2, 0);
-        hub.sync_room(room(&[1, 2], 2), Vec::new());
+        hub.sync_room(room(&[1, 2], 2), Vec::new(), 0);
         match to(&hub.close_room(ROOM, why), 2).as_slice() {
             [ServerMsg::Error { code, message }] => (code.clone(), message.clone()),
             other => panic!("the member is told once: {other:?}"),
@@ -1201,7 +1238,7 @@ fn a_room_in_use_is_kept_open_by_every_game_that_starts_or_ends_in_it() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
-    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    hub.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     let touch = Out::Effect(Effect::TouchRoom { room_id: ROOM });
     let (_, dealt) = start_charged(&mut hub, ChargeResult::Charged, 10);
     assert!(
@@ -1226,7 +1263,7 @@ fn a_room_whose_card_is_being_charged_is_spared_by_the_expiry_sweep() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
-    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    hub.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     let match_id = charge_of(&start(&mut hub, 1, 10));
     assert_eq!(
         hub.rooms_in_play(),
@@ -1515,7 +1552,14 @@ fn an_app_updated_mid_game_hears_rules_mismatch_and_its_seat_stays_away() {
         send(&mut hub, n, queue(Mode::Freestyle, 2), 0);
     }
     // Player 2 updates the app, which reconnects on the newer version.
-    let back = hub.connect(user(2), 22, profile(2), Rules::V2, 1_000);
+    let back = hub.connect(
+        user(2),
+        22,
+        profile(2),
+        Rules::V2,
+        Features::default(),
+        1_000,
+    );
     let told = to(&back, 2);
     assert!(
         matches!(told.as_slice(), [ServerMsg::Error { code, .. }] if code == "rules_mismatch"),
@@ -1555,7 +1599,7 @@ fn an_app_updated_mid_game_hears_rules_mismatch_and_its_seat_stays_away() {
 fn a_member_whose_app_is_on_another_version_is_taken_out_of_the_room() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
-    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    hub.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     let out = online_on(&mut hub, 2, Rules::V1, 10);
     assert!(
         matches!(
@@ -1598,6 +1642,7 @@ fn a_member_mid_game_elsewhere_is_taken_out_of_a_room_on_another_version_at_once
             ..room(&[1, 3], 2)
         },
         Vec::new(),
+        0,
     );
     online_on(&mut hub, 2, Rules::V1, 0);
     send(&mut hub, 1, queue(Mode::Freestyle, 2), 0);
@@ -1605,7 +1650,14 @@ fn a_member_mid_game_elsewhere_is_taken_out_of_a_room_on_another_version_at_once
     assert!(hub.is_playing(user(1)));
 
     // The app updates and reconnects on the newer version.
-    let out = hub.connect(user(1), 11, profile(1), Rules::V2, 1_000);
+    let out = hub.connect(
+        user(1),
+        11,
+        profile(1),
+        Rules::V2,
+        Features::default(),
+        1_000,
+    );
     assert!(
         out.contains(&Out::Effect(Effect::LeaveRoom {
             room_id: ROOM,
@@ -1641,7 +1693,7 @@ fn a_member_mid_game_elsewhere_is_taken_out_of_a_room_on_another_version_at_once
     for n in 1..=2 {
         online(&mut hub, n, 0);
     }
-    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    hub.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     start_charged(&mut hub, ChargeResult::Charged, 10);
     let back = online(&mut hub, 1, 20);
     assert!(
@@ -1657,7 +1709,7 @@ fn a_room_start_with_a_member_on_another_version_is_refused_before_the_card() {
     let mut hub = CarromHub::default();
     online(&mut hub, 1, 0);
     online(&mut hub, 2, 0);
-    hub.sync_room(room(&[1, 2], 2), Vec::new());
+    hub.sync_room(room(&[1, 2], 2), Vec::new(), 0);
     // However they got there, a member whose socket is on another version is
     // never dealt in: the last check before a card is charged.
     hub.online.get_mut(&user(2)).unwrap().rules = Rules::V1;
@@ -1686,6 +1738,7 @@ fn a_room_plays_its_own_version_and_says_so() {
             ..room(&[1, 2], 2)
         },
         Vec::new(),
+        0,
     );
     let (_, dealt) = start_charged(&mut hub, ChargeResult::Charged, 10);
     let (rules, kind, _) = found_as(&dealt, 2).expect("dealt");
@@ -1711,7 +1764,7 @@ fn a_three_seat_freestyle_room_starts_with_three() {
     for n in 1..=3 {
         online(&mut hub, n, 0);
     }
-    hub.sync_room(room(&[1, 2, 3], 3), Vec::new());
+    hub.sync_room(room(&[1, 2, 3], 3), Vec::new(), 0);
     let (_, dealt) = start_charged(&mut hub, ChargeResult::Charged, 10);
     let state = three_dealt(&dealt);
     assert_eq!(state.config.players, 3);
@@ -1727,7 +1780,7 @@ fn three_of_a_four_seat_freestyle_room_start_as_three() {
     for n in 1..=3 {
         online(&mut hub, n, 0);
     }
-    hub.sync_room(room(&[1, 2, 3], 4), Vec::new());
+    hub.sync_room(room(&[1, 2, 3], 4), Vec::new(), 0);
     let (_, dealt) = start_charged(&mut hub, ChargeResult::Charged, 10);
     let state = three_dealt(&dealt);
     assert_eq!(
@@ -1752,7 +1805,7 @@ fn three_of_a_four_seat_classic_room_play_freestyle_only_when_asked() {
         mode: Mode::Classic,
         ..room(&[1, 2, 3], 4)
     };
-    hub.sync_room(classic, Vec::new());
+    hub.sync_room(classic, Vec::new(), 0);
     let out = start(&mut hub, 1, 10);
     assert!(
         !out.iter().any(|o| matches!(o, Out::Effect(_))),
@@ -1793,6 +1846,7 @@ fn three_of_a_four_seat_classic_room_play_freestyle_only_when_asked() {
             ..room(&[1, 2, 3, 4], 4)
         },
         vec![(user(4), profile(4))],
+        0,
     );
     online(&mut hub, 4, 50);
     let (_, dealt) = start_charged(&mut hub, ChargeResult::Charged, 60);
@@ -1816,6 +1870,7 @@ fn a_rules_one_room_cannot_start_three_of_four() {
             ..room(&[1, 2, 3], 4)
         },
         Vec::new(),
+        0,
     );
     let out = send(
         &mut hub,
@@ -1838,7 +1893,7 @@ fn in_a_three_player_game_the_others_play_on_after_one_resigns() {
     for n in 1..=3 {
         online(&mut hub, n, 0);
     }
-    hub.sync_room(room(&[1, 2, 3], 3), Vec::new());
+    hub.sync_room(room(&[1, 2, 3], 3), Vec::new(), 0);
     start_charged(&mut hub, ChargeResult::Charged, 10);
     let out = send(&mut hub, 2, ClientMsg::Resign, 20);
     assert!(game_over(&out, 1).is_none(), "two are left: play on");
@@ -1886,7 +1941,7 @@ fn a_freestyle_board_cleared_after_the_leader_left_goes_to_the_best_remaining_sc
         for &n in &members {
             online(&mut hub, n, 0);
         }
-        hub.sync_room(room(&members, players), Vec::new());
+        hub.sync_room(room(&members, players), Vec::new(), 0);
         start_charged(&mut hub, ChargeResult::Charged, 10);
         let match_id = hub.playing[&user(1)];
         // Seat 1 leads, then resigns; seats 0 and 2 tie for best of the rest.

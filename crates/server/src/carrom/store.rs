@@ -6,6 +6,7 @@
 //! replayed idempotency key inserts nothing. Nothing here reads a balance and
 //! then writes one.
 
+use carrom_core::wire::RoomKind;
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
@@ -579,7 +580,97 @@ pub async fn charge_room_card(
     }
 }
 
+/// Takes one room card from the host for the tournament `tournament_id`
+/// (docs/api.md, "The card, the record and restarts"): one per tournament,
+/// under a key minted from its id, so a start refused after its charge and
+/// retried pays once, and no count kept in memory can replay a paid key.
+pub async fn charge_tournament_card(
+    pool: &PgPool,
+    host: Uuid,
+    room: Uuid,
+    tournament_id: Uuid,
+) -> Result<Charge, StoreError> {
+    let mut conn = pool.acquire().await?;
+    let key = tournament_card_key(room, tournament_id);
+    let room_ref = room.to_string();
+    match post(
+        &mut conn,
+        &Entry {
+            user: host,
+            coins: 0,
+            room_cards: -1,
+            reason: "room_start",
+            reference: Some(&room_ref),
+            key: &key,
+        },
+    )
+    .await
+    {
+        Ok(Posted::Applied) => Ok(Charge::Charged),
+        Ok(Posted::Replayed) => Ok(Charge::AlreadyCharged),
+        Err(EconomyError::Insufficient) => Ok(Charge::NoCards),
+        Err(EconomyError::Store(e)) => Err(e),
+        Err(other) => Err(StoreError::Corrupt(other.to_string())),
+    }
+}
+
+/// The ledger key a tournament's card is charged under.
+#[must_use]
+pub fn tournament_card_key(room: Uuid, tournament_id: Uuid) -> String {
+    format!("room:{room}:tournament:{tournament_id}")
+}
+
+/// Gives a tournament's card back to whoever paid it, once: its key is the
+/// charge's with `:refund` after it. Inside the caller's transaction, so the
+/// refund and the tournament's end are one change.
+pub(super) async fn refund_tournament_card(
+    conn: &mut PgConnection,
+    payer: Uuid,
+    room: Uuid,
+    tournament_id: Uuid,
+) -> Result<Posted, StoreError> {
+    let key = format!("{}:refund", tournament_card_key(room, tournament_id));
+    let room_ref = room.to_string();
+    match post(
+        conn,
+        &Entry {
+            user: payer,
+            coins: 0,
+            room_cards: 1,
+            reason: "room_refund",
+            reference: Some(&room_ref),
+            key: &key,
+        },
+    )
+    .await
+    {
+        Ok(posted) => Ok(posted),
+        Err(EconomyError::Store(e)) => Err(e),
+        Err(other) => Err(StoreError::Corrupt(other.to_string())),
+    }
+}
+
 // ---- rooms --------------------------------------------------------------
+
+/// The kind `POST /rooms` names, absent meaning friendly; `None` for one
+/// this server does not know (`400 bad_kind`).
+#[must_use]
+pub fn room_kind_named(name: Option<&str>) -> Option<RoomKind> {
+    match name {
+        None | Some("friendly") => Some(RoomKind::Friendly),
+        Some("tournament") => Some(RoomKind::Tournament),
+        Some(_) => None,
+    }
+}
+
+/// As `rooms.kind` and the REST answers name it.
+#[must_use]
+pub const fn room_kind_name(kind: RoomKind) -> &'static str {
+    match kind {
+        RoomKind::Friendly => "friendly",
+        RoomKind::Tournament => "tournament",
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Room {
@@ -594,6 +685,7 @@ pub struct Room {
     pub expires_at: DateTime<Utc>,
     /// The rules version of the app that opened it; only that version joins.
     pub rules: u32,
+    pub kind: RoomKind,
 }
 
 type RoomRow = (
@@ -606,18 +698,19 @@ type RoomRow = (
     String,
     DateTime<Utc>,
     i32,
+    String,
 );
 
 /// The columns `to_room` reads, as a literal so queries can be built with
 /// `concat!` and stay `'static` (sqlx refuses runtime-built SQL by default).
 macro_rules! room_columns {
     () => {
-        "id, code, host_id, seats, mode, members, status, expires_at, rules"
+        "id, code, host_id, seats, mode, members, status, expires_at, rules, kind"
     };
 }
 
 fn to_room(row: RoomRow) -> Room {
-    let (id, code, host_id, seats, mode, members, status, expires_at, rules) = row;
+    let (id, code, host_id, seats, mode, members, status, expires_at, rules, kind) = row;
     Room {
         id,
         code,
@@ -628,6 +721,12 @@ fn to_room(row: RoomRow) -> Room {
         open: status == "open",
         expires_at,
         rules: u32::try_from(rules).unwrap_or(1),
+        // The column's CHECK allows only the two.
+        kind: if kind == "tournament" {
+            RoomKind::Tournament
+        } else {
+            RoomKind::Friendly
+        },
     }
 }
 
@@ -640,26 +739,29 @@ fn room_code(rng: &mut impl rand::Rng) -> String {
         .collect()
 }
 
-pub async fn create_room(
-    pool: &PgPool,
-    host: Uuid,
-    seats: u8,
-    mode: &str,
-    rules: u32,
-    expires_at: DateTime<Utc>,
-) -> Result<Room, StoreError> {
+pub struct NewRoom<'a> {
+    pub host: Uuid,
+    pub seats: u8,
+    pub mode: &'a str,
+    pub rules: u32,
+    pub kind: RoomKind,
+    pub expires_at: DateTime<Utc>,
+}
+
+pub async fn create_room(pool: &PgPool, new: &NewRoom<'_>) -> Result<Room, StoreError> {
     // Retried on a collision among open codes. Rare, but the failure mode is
     // somebody joining a stranger's room.
     for _ in 0..8 {
         let code = room_code(&mut rand::rng());
-        let inserted: Result<RoomRow, sqlx::Error> = sqlx::query_as(concat!("insert into rooms (id, code, host_id, seats, mode, members, expires_at, rules) values ($1, $2, $3, $4, $5, array[$3]::uuid[], $6, $7) returning ", room_columns!()))
+        let inserted: Result<RoomRow, sqlx::Error> = sqlx::query_as(concat!("insert into rooms (id, code, host_id, seats, mode, members, expires_at, rules, kind) values ($1, $2, $3, $4, $5, array[$3]::uuid[], $6, $7, $8) returning ", room_columns!()))
         .bind(Uuid::new_v4())
         .bind(&code)
-        .bind(host)
-        .bind(i16::from(seats))
-        .bind(mode)
-        .bind(expires_at)
-        .bind(i32::try_from(rules).unwrap_or(i32::MAX))
+        .bind(new.host)
+        .bind(i16::from(new.seats))
+        .bind(new.mode)
+        .bind(new.expires_at)
+        .bind(i32::try_from(new.rules).unwrap_or(i32::MAX))
+        .bind(room_kind_name(new.kind))
         .fetch_one(pool)
         .await;
         match inserted {
@@ -680,6 +782,20 @@ pub async fn room(pool: &PgPool, id: Uuid) -> Result<Option<Room>, StoreError> {
         " from rooms where id = $1"
     ))
     .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(to_room))
+}
+
+/// The open room a code names, if any: what a join is judged by before it
+/// takes a seat.
+pub async fn open_room_by_code(pool: &PgPool, code: &str) -> Result<Option<Room>, StoreError> {
+    let row: Option<RoomRow> = sqlx::query_as(concat!(
+        "select ",
+        room_columns!(),
+        " from rooms where upper(code) = upper($1) and status = 'open' and expires_at > now()"
+    ))
+    .bind(code)
     .fetch_optional(pool)
     .await?;
     Ok(row.map(to_room))

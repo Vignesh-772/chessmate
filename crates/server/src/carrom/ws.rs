@@ -14,11 +14,12 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::CarromState;
-use super::config::Gate;
-use super::hub::Profile;
+use super::config::{Gate, flag};
+use super::hub::{Features, Profile};
 pub use super::live::Live;
 use super::live::{Frame, now_ms, run};
 use super::versions::Rules;
+use super::{rooms, tournaments};
 use crate::config::Platform;
 
 /// A socket that has said nothing for this long is closed. The client pings
@@ -41,6 +42,9 @@ pub struct Connect {
     /// The rules version the app plays. Absent from every build before
     /// versions, which play rules 1 (api.md, "Rules versions").
     pub rules: Option<u32>,
+    /// What the app can show beyond every build, comma-separated (api.md,
+    /// "Realtime"). Absent from every build before tournament rooms.
+    pub features: Option<String>,
 }
 
 pub async fn handler(
@@ -93,8 +97,10 @@ pub async fn handler(
         public_id: account.public_id,
         name: account.display_name,
         striker_skin,
+        tournament_trophies: tournaments::trophies(&state.db, user).await.unwrap_or(0),
     };
-    ws.on_upgrade(move |socket| serve(socket, state, user, profile, rules))
+    let features = Features::named(connect.features.as_deref());
+    ws.on_upgrade(move |socket| serve(socket, state, user, profile, rules, features))
 }
 
 async fn restricted(state: &CarromState, user: Uuid) -> bool {
@@ -140,7 +146,14 @@ impl Bucket {
     }
 }
 
-async fn serve(socket: WebSocket, state: CarromState, user: Uuid, profile: Profile, rules: Rules) {
+async fn serve(
+    socket: WebSocket,
+    state: CarromState,
+    user: Uuid,
+    profile: Profile,
+    rules: Rules,
+    features: Features,
+) {
     let (mut sink, mut stream) = socket.split();
     let conn = state.live.next_conn();
     let (tx, mut rx) = mpsc::unbounded_channel::<Frame>();
@@ -166,10 +179,14 @@ async fn serve(socket: WebSocket, state: CarromState, user: Uuid, profile: Profi
         }
     });
 
+    // A tournament room the hub lost to a restart is rebuilt from the
+    // database first, so the member finds it as it stands: abandoned, with
+    // its results (api.md, "The card, the record and restarts").
+    rooms::restore_tournament_rooms(&state, user).await;
     // Registered before the hub hears of it, so the state_resume it answers
     // with has somewhere to go.
     run(&state, |hub| {
-        hub.connect(user, conn, profile, rules, now_ms())
+        hub.connect(user, conn, profile, rules, features, now_ms())
     })
     .await;
 
@@ -207,7 +224,21 @@ async fn serve(socket: WebSocket, state: CarromState, user: Uuid, profile: Profi
         let Ok(msg) = serde_json::from_str::<ClientMsg>(&text) else {
             continue;
         };
-        run(&state, |hub| hub.handle(user, conn, msg, now_ms())).await;
+        // A start is judged on the flag as served now, not as the caretaker
+        // last copied it.
+        let open = match msg {
+            ClientMsg::RoomStart { .. } => {
+                Some(state.config.current().await.flag(flag::TOURNAMENTS))
+            }
+            _ => None,
+        };
+        run(&state, |hub| {
+            if let Some(open) = open {
+                hub.set_tournaments_open(open);
+            }
+            hub.handle(user, conn, msg, now_ms())
+        })
+        .await;
     }
 
     state.live.sockets.remove(conn).await;

@@ -1,21 +1,26 @@
 //! Private rooms over REST. The database holds who is in a room; the hub
-//! mirrors it as a lobby and pushes `room_update` to everyone in it.
+//! mirrors it as a lobby and pushes `room_update` to everyone in it. A room
+//! is friendly or a tournament's (carrom-guys docs/api.md, "Tournament
+//! rooms").
 
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use carrom_core::Mode;
+use carrom_core::bracket::{MAX_ENTRANTS, MIN_ENTRANTS};
+use carrom_core::wire::RoomKind;
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
 use super::CarromState;
-use super::api::{caller, caller_rules, require_flag, rules_mismatch};
+use super::api::{caller, caller_features, caller_rules, require_flag, rules_mismatch};
 use super::config::flag;
 use super::hub::{Profile, RoomClosed, RoomSnapshot};
-use super::live::run;
-use super::store::{self, Join, Leave, Room};
+use super::live::{now_ms, run};
+use super::store::{self, Join, Leave, NewRoom, Room, room_kind_name, room_kind_named};
+use super::tournaments;
 use super::versions::Rules;
 use crate::api::{ApiError, ApiJson};
 
@@ -23,6 +28,8 @@ use crate::api::{ApiError, ApiJson};
 pub struct CreateRoom {
     pub seats: u8,
     pub mode: Mode,
+    /// `friendly` (absent) or `tournament`.
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -41,6 +48,7 @@ pub(super) fn snapshot(room: &Room) -> Option<RoomSnapshot> {
         mode: serde_json::from_value(json!(room.mode)).ok()?,
         members: room.members.clone(),
         rules: Rules::named(Some(room.rules)).ok()?,
+        kind: room.kind,
     })
 }
 
@@ -58,6 +66,7 @@ pub(super) async fn profiles(state: &CarromState, members: &[Uuid]) -> Vec<(Uuid
                     public_id: user.public_id,
                     name: user.display_name,
                     striker_skin,
+                    tournament_trophies: tournaments::trophies(&state.db, id).await.unwrap_or(0),
                 },
             ));
         }
@@ -80,7 +89,41 @@ async fn sync(state: &CarromState, room: &Room) {
         return;
     };
     let profiles = profiles(state, &room.members).await;
-    run(state, |hub| hub.sync_room(snapshot, profiles)).await;
+    // A tournament room shows its last tournament, which a lobby rebuilt
+    // after a restart knows only from the database.
+    let last = match room.kind {
+        RoomKind::Tournament => tournaments::last_view(&state.db, room.id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, room = %room.id, "could not read a room's last tournament");
+                None
+            }),
+        RoomKind::Friendly => None,
+    };
+    run(state, |hub| {
+        hub.sync_room_with(snapshot, profiles, last, now_ms())
+    })
+    .await;
+}
+
+/// Rebuilds, from the database, every open tournament room of `user`'s that
+/// the hub does not hold: after a restart a member reconnecting finds the
+/// room and its last tournament as they stand, not nothing. Friendly rooms
+/// still wait for the next change to them (docs/carrom.md, "Known gaps").
+pub(super) async fn restore_tournament_rooms(state: &CarromState, user: Uuid) {
+    let Ok(ids) = store::open_rooms_of(&state.db, user).await else {
+        return;
+    };
+    for id in ids {
+        if state.live.hub.lock().await.has_lobby(id) {
+            continue;
+        }
+        if let Ok(Some(room)) = store::room(&state.db, id).await
+            && room.kind == RoomKind::Tournament
+        {
+            sync(state, &room).await;
+        }
+    }
 }
 
 /// Leaves every other open room: a player is in one lobby at a time.
@@ -102,11 +145,30 @@ pub async fn create(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let host = caller(&state, &headers)?;
     let config = require_flag(&state, flag::ROOMS).await?;
+    let Some(kind) = room_kind_named(request.kind.as_deref()) else {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_kind",
+            "a room is friendly or a tournament",
+        ));
+    };
+    if kind == RoomKind::Tournament {
+        require_flag(&state, flag::TOURNAMENTS).await?;
+    }
     // The room plays the version of the app that opens it.
     let rules = caller_rules(&headers, &uri)?;
+    // A tournament's matches are 1 against 1, which every version and mode
+    // deals; its seats are how many may enter.
+    if kind == RoomKind::Tournament && !(MIN_ENTRANTS..=MAX_ENTRANTS).contains(&request.seats) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_seats",
+            "a tournament has 3 to 8 players",
+        ));
+    }
     // Seats and mode must be playable together on that version: 3 seats are
     // Freestyle only, and rules 1 has no three-player game at all.
-    if !rules.supports(request.mode, request.seats) {
+    if kind == RoomKind::Friendly && !rules.supports(request.mode, request.seats) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "bad_seats",
@@ -129,17 +191,54 @@ pub async fn create(
     let expires_at = Utc::now() + config.room_ttl();
     let room = store::create_room(
         &state.db,
-        host,
-        request.seats,
-        &mode,
-        rules.number(),
-        expires_at,
+        &NewRoom {
+            host,
+            seats: request.seats,
+            mode: &mode,
+            rules: rules.number(),
+            kind,
+            expires_at,
+        },
     )
     .await?;
     sync(&state, &room).await;
-    Ok(Json(
-        json!({ "room_id": room.id, "code": room.code, "expires_at": room.expires_at }),
-    ))
+    Ok(Json(json!({
+        "room_id": room.id, "code": room.code, "expires_at": room.expires_at,
+        "kind": room_kind_name(room.kind),
+    })))
+}
+
+/// A tournament room's own refusals of a join, in the contract's order
+/// (api.md, "REST"): an app without its screens first, whatever else is
+/// wrong, because an update fixes everything else too; then the flag; then
+/// a tournament already under way.
+async fn why_not_join_tournament(
+    state: &CarromState,
+    headers: &HeaderMap,
+    uri: &Uri,
+    room: &Room,
+    me: Uuid,
+) -> Result<(), ApiError> {
+    if !caller_features(headers, uri).tournaments {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "room_needs_update",
+            "This is a tournament room. Update Carrom Guys to join it.",
+        ));
+    }
+    require_flag(state, flag::TOURNAMENTS).await?;
+    if !room.members.contains(&me) && state.live.hub.lock().await.tournament_running(room.id) {
+        return Err(tournament_started());
+    }
+    Ok(())
+}
+
+fn tournament_started() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "tournament_started",
+        "That tournament has already started.",
+    )
 }
 
 pub async fn join(
@@ -150,6 +249,12 @@ pub async fn join(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let me = caller(&state, &headers)?;
     require_flag(&state, flag::ROOMS).await?;
+    let code = request.code.trim();
+    if let Some(room) = store::open_room_by_code(&state.db, code).await?
+        && room.kind == RoomKind::Tournament
+    {
+        why_not_join_tournament(&state, &headers, &uri, &room, me).await?;
+    }
     let rules = caller_rules(&headers, &uri)?;
     if state.live.hub.lock().await.is_playing(me) {
         return Err(ApiError::new(
@@ -158,8 +263,9 @@ pub async fn join(
             "finish or resign your game first",
         ));
     }
-    let room = match store::join_room(&state.db, request.code.trim(), me, rules.number()).await? {
-        Join::Joined(room) | Join::AlreadyIn(room) => room,
+    let (room, was_in) = match store::join_room(&state.db, code, me, rules.number()).await? {
+        Join::Joined(room) => (room, false),
+        Join::AlreadyIn(room) => (room, true),
         Join::OtherRules(room) => {
             // Players on different versions never share a game, so the seat
             // is not taken: the numbers say who has to update.
@@ -185,7 +291,11 @@ pub async fn join(
             ));
         }
     };
-    if state.live.hub.lock().await.room_in_play(room.id) {
+    let (in_play, cup_running) = {
+        let hub = state.live.hub.lock().await;
+        (hub.room_in_play(room.id), hub.tournament_running(room.id))
+    };
+    if in_play {
         // Take the seat back: a game in progress has no room for a newcomer.
         let _ = store::leave_room(&state.db, room.id, me).await;
         return Err(ApiError::new(
@@ -194,18 +304,29 @@ pub async fn join(
             "that room's game has already started",
         ));
     }
+    if cup_running && !was_in {
+        // It started between the check and the seat: nobody joins once it
+        // has. An entrant joining again by code is simply still in.
+        let _ = store::leave_room(&state.db, room.id, me).await;
+        return Err(tournament_started());
+    }
     leave_others(&state, me, Some(room.id)).await?;
     sync(&state, &room).await;
-    Ok(Json(json!({ "room_id": room.id, "code": room.code })))
+    Ok(Json(json!({
+        "room_id": room.id, "code": room.code, "kind": room_kind_name(room.kind),
+    })))
 }
 
-/// The host closes the room; anyone else leaves it.
+/// Leaves the room; the last one out closes it. A tournament room is always
+/// left, even mid-match: that withdraws the player from its tournament.
 pub async fn leave(
     State(state): State<CarromState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     let me = caller(&state, &headers)?;
+    // Only a friendly room's own game holds its players in it (`room_in_play`
+    // is never true of a tournament room).
     if state.live.hub.lock().await.room_in_play(id) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
