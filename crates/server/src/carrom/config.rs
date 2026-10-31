@@ -38,8 +38,14 @@ pub mod flag {
     /// answers `403 feature_disabled`. Unknown counts as on, so a document
     /// saved before the flag existed keeps them on.
     pub const LINK_CODES: &str = "link_codes";
+    /// Tournament rooms (carrom-guys docs/api.md, "Tournament rooms"). Off,
+    /// creating or joining one answers `403 feature_disabled` and a start is
+    /// refused; one already running plays to its end. Unknown counts as on
+    /// here, so the live document must say `false` before this server ships
+    /// (the app reads an absent one as off).
+    pub const TOURNAMENTS: &str = "tournaments";
 
-    pub const ALL: [&str; 8] = [
+    pub const ALL: [&str; 9] = [
         ONLINE,
         ROOMS,
         SHOP,
@@ -48,7 +54,12 @@ pub mod flag {
         STAKE_TABLES,
         VOICE,
         LINK_CODES,
+        TOURNAMENTS,
     ];
+
+    /// The flags a fresh document writes as `false`: features that must start
+    /// off, which an absent flag would switch on.
+    pub const OFF_BY_DEFAULT: [&str; 3] = [STAKE_TABLES, IAP, TOURNAMENTS];
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,6 +248,20 @@ impl Default for Rooms {
     }
 }
 
+/// Tournament rooms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tournaments {
+    /// How long a tournament match's ready gate stays open.
+    pub ready_seconds: u32,
+}
+
+impl Default for Tournaments {
+    fn default() -> Self {
+        Self { ready_seconds: 60 }
+    }
+}
+
 /// Rewarded ads (the server half of the carrom repository's ADR 0005).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -311,6 +336,7 @@ pub struct CarromConfig {
     pub match_rules: MatchRules,
     pub rooms: Rooms,
     pub ads: Ads,
+    pub tournaments: Tournaments,
 }
 
 impl Default for CarromConfig {
@@ -331,14 +357,10 @@ impl Default for CarromConfig {
             flags: flag::ALL
                 .iter()
                 // Stake tables are not built; selling coins for money stays off
-                // until the store opens (owner, 3 October 2026). Unknown flags
-                // count as on, so both are written out as false.
-                .map(|&name| {
-                    (
-                        name.to_owned(),
-                        name != flag::STAKE_TABLES && name != flag::IAP,
-                    )
-                })
+                // until the store opens (owner, 3 October 2026); tournaments
+                // open when the owner says. Unknown flags count as on, so each
+                // is written out as false.
+                .map(|&name| (name.to_owned(), !flag::OFF_BY_DEFAULT.contains(&name)))
                 .collect(),
             turn_seconds: 20,
             online_aim_guide: "short".to_owned(),
@@ -348,6 +370,7 @@ impl Default for CarromConfig {
             match_rules: MatchRules::default(),
             rooms: Rooms::default(),
             ads: Ads::default(),
+            tournaments: Tournaments::default(),
         }
     }
 }
@@ -402,11 +425,15 @@ impl CarromConfig {
         let grace = self.match_rules.disconnect_grace_seconds.clamp(10, 600);
         let bot_offer = self.matchmaking.bot_offer_after_seconds.clamp(5, 600);
         let timeouts = self.match_rules.timeouts_to_forfeit.clamp(1, 10);
+        // A gate too short to reach from a result screen, or so long that a
+        // round waits minutes on someone who has gone, is a typo.
+        let ready = self.tournaments.ready_seconds.clamp(15, 300);
         Timing {
             turn_ms: self.turn_ms(),
             grace_ms: u64::from(grace) * 1000,
             bot_offer_ms: u64::from(bot_offer) * 1000,
             max_timeouts: u8::try_from(timeouts).unwrap_or(3),
+            tournament_ready_ms: u64::from(ready) * 1000,
             ..Timing::default()
         }
     }
@@ -734,6 +761,45 @@ mod tests {
         assert!(
             config.flag("something_a_newer_client_knows"),
             "unknown flags are on"
+        );
+    }
+
+    #[test]
+    fn tournaments_ship_off_and_their_gate_is_clamped_to_something_playable() {
+        let config = CarromConfig::default();
+        assert!(
+            !config.flag(flag::TOURNAMENTS),
+            "tournaments open when the owner says; an absent flag would have opened them"
+        );
+        assert_eq!(
+            serde_json::to_value(&config).unwrap()["flags"]["tournaments"],
+            false,
+            "a fresh document writes it out, so it stays off when the dashboard saves it back"
+        );
+        assert_eq!(
+            config.timing().tournament_ready_ms,
+            60_000,
+            "a ready gate is open 60 s by default (api.md, tournaments.ready_seconds)"
+        );
+        for (asked, gate) in [(0, 15_000), (5, 15_000), (90, 90_000), (u32::MAX, 300_000)] {
+            let config = CarromConfig {
+                tournaments: Tournaments {
+                    ready_seconds: asked,
+                },
+                ..CarromConfig::default()
+            };
+            assert_eq!(
+                config.timing().tournament_ready_ms,
+                gate,
+                "ready_seconds {asked} is clamped to 15–300 s"
+            );
+        }
+        let stored: CarromConfig =
+            serde_json::from_value(serde_json::json!({"flags": {"rooms": true}})).unwrap();
+        assert!(
+            stored.flag(flag::TOURNAMENTS),
+            "a live document saved before the flag existed opens them: write `false` before \
+             deploying (CLAUDE.md)"
         );
     }
 

@@ -322,7 +322,16 @@ pub async fn grant(
     Ok(Json(json!({ "wallet": state.wallet(id).await? })))
 }
 
-type RoomRowView = (Uuid, String, Uuid, i16, String, Vec<Uuid>, DateTime<Utc>);
+type RoomRowView = (
+    Uuid,
+    String,
+    Uuid,
+    i16,
+    String,
+    Vec<Uuid>,
+    DateTime<Utc>,
+    String,
+);
 
 pub async fn rooms(
     State(state): State<CarromState>,
@@ -330,7 +339,7 @@ pub async fn rooms(
 ) -> Result<Json<Value>, ApiError> {
     require_admin(&state, &headers)?;
     let rows: Vec<RoomRowView> = sqlx::query_as(
-        "select id, code, host_id, seats, mode, members, created_at from rooms where status = 'open' order by created_at desc limit 200",
+        "select id, code, host_id, seats, mode, members, created_at, kind from rooms where status = 'open' order by created_at desc limit 200",
     )
     .fetch_all(&state.db)
     .await
@@ -338,12 +347,24 @@ pub async fn rooms(
     let hub = state.live.hub.lock().await;
     let list: Vec<Value> = rows
         .into_iter()
-        .map(|(id, code, host, seats, mode, members, created)| {
+        .map(|(id, code, host, seats, mode, members, created, kind)| {
+            // A tournament room says how far its tournament is, so a deploy
+            // can wait until none is running: a restart abandons it.
+            let tournament = hub
+                .tournament_state(id)
+                .map(|(status, round)| json!({"status": status, "round": round}));
             json!({"id": id, "code": code, "host": host, "seats": seats, "mode": mode,
-                   "members": members.len(), "in_play": hub.room_in_play(id), "created_at": created})
+                   "members": members.len(), "in_play": hub.room_in_play(id) || hub.tournament_running(id),
+                   "created_at": created, "kind": kind, "tournament": tournament})
         })
         .collect();
-    Ok(Json(json!({ "rooms": list })))
+    let running = list
+        .iter()
+        .filter(|r| r["tournament"]["status"] == "running")
+        .count();
+    Ok(Json(
+        json!({ "rooms": list, "tournaments_running": running }),
+    ))
 }
 
 pub async fn close_room(

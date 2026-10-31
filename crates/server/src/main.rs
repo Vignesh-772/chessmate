@@ -277,6 +277,20 @@ async fn carrom_state(admin_token: Option<String>) -> server::carrom::CarromStat
         Ok(()) => tracing::info!("carrom migrations up to date"),
         Err(e) => tracing::error!(%e, "carrom migrations failed; /carrom/v1/health will report it"),
     }
+    // Before the hub serves anyone: a tournament still running in the
+    // database was running in the hub this restart emptied. It ends,
+    // abandoned, and its host gets the card back (carrom-guys ADR 0007).
+    match server::carrom::tournaments::end_interrupted(&pool).await {
+        Ok(done) if done.abandoned > 0 || done.refunded > 0 => tracing::warn!(
+            abandoned = done.abandoned,
+            refunded = done.refunded,
+            "a restart ended carrom tournaments in progress; their hosts' cards were given back"
+        ),
+        Ok(_) => {}
+        Err(error) => {
+            tracing::error!(%error, "could not end the carrom tournaments a restart interrupted");
+        }
+    }
 
     // Its own secret: a leaked chess key must not mint carrom sessions.
     let secret = std::env::var("JWT_SECRET_CARROM").unwrap_or_else(|_| {

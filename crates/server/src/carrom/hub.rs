@@ -16,12 +16,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use carrom_core::layout::{Kind, kind};
 use carrom_core::rules::Queen;
 use carrom_core::wire::{
-    self, ClientMsg, EndReason, PlayerView, RoomScore, SeatView, ServerMsg, close_code,
+    self, ClientMsg, EndReason, PlayerView, RoomKind, RoomScore, SeatView, ServerMsg,
+    TournamentView, close_code,
 };
 use carrom_core::{GameState, Mode, ShotOutcome, Status};
 use uuid::Uuid;
 
 use super::versions::{Rules, Table};
+
+mod tournament;
+
+use tournament::{PendingCup, Tournament, Watch};
+pub use tournament::{TournamentRecord, abandoned_view};
 
 /// One WebSocket connection. Connections are keyed by this, never by user:
 /// a user reconnecting has two for a moment, and tearing down the old one
@@ -34,6 +40,35 @@ pub struct Profile {
     pub public_id: String,
     pub name: String,
     pub striker_skin: Option<String>,
+    /// Tournaments won (`PlayerView.tournament_trophies`).
+    pub tournament_trophies: u32,
+}
+
+/// What a socket's app can show beyond what every build understood, as it
+/// named it in `features` (api.md, "Conventions"). Fixed for the socket's
+/// life, like its rules version.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Features {
+    /// Tournament rooms: their lobby, bracket, ready gates and spectating.
+    /// Only such a socket is sent a tournament room's messages.
+    pub tournaments: bool,
+}
+
+impl Features {
+    /// From a comma-separated list (`features` on the socket,
+    /// `x-client-features` on REST). Unknown names are ignored, and absent
+    /// means none: every build released before tournaments.
+    #[must_use]
+    pub fn named(list: Option<&str>) -> Self {
+        let names = list.unwrap_or_default().split(',').map(str::trim);
+        let mut features = Self::default();
+        for name in names {
+            if name == wire::feature::TOURNAMENTS {
+                features.tournaments = true;
+            }
+        }
+        features
+    }
 }
 
 /// A live match, as the admin dashboard lists it.
@@ -75,6 +110,9 @@ pub struct Timing {
     /// 2026), added to that turn's clock so the countdown is not taken out of
     /// it. The app's countdown is the same length (`MatchController`).
     pub start_countdown_ms: u64,
+    /// How long a tournament match's ready gate stays open
+    /// (`tournaments.ready_seconds`).
+    pub tournament_ready_ms: u64,
 }
 
 impl Default for Timing {
@@ -87,6 +125,7 @@ impl Default for Timing {
             aims_per_second: 10,
             animation_cap_ms: 10_000,
             start_countdown_ms: 3_000,
+            tournament_ready_ms: 60_000,
         }
     }
 }
@@ -110,6 +149,19 @@ pub enum Effect {
     /// [`CarromHub::close_room`]. Their app is on another rules version than
     /// the room's, so they can never play its games.
     LeaveRoom { room_id: Uuid, user: Uuid },
+    /// Take one room card from `host` for the tournament `tournament_id`,
+    /// then call [`CarromHub::tournament_charged`]. The ledger key is the
+    /// tournament's (`room:{room}:tournament:{id}`), minted by the hub.
+    ChargeTournamentCard {
+        room_id: Uuid,
+        host: Uuid,
+        tournament_id: Uuid,
+    },
+    /// Write the tournament down (`tournaments`), unless a newer version of
+    /// it is already there. Nothing comes back. Unlike the other effects it
+    /// is carried out where it stands, before the messages after it are sent,
+    /// so the `tournament_update` that shows a result never outruns its record.
+    RecordTournament(Box<TournamentRecord>),
 }
 
 /// Why a room's lobby went away, which is what its members are told. The
@@ -233,7 +285,8 @@ pub enum MatchKind {
     /// A friendly room's match. The room keeps its scoreboard; nothing else
     /// moves, so two phones in one room cannot farm XP or coins.
     Friendly,
-    /// A tournament room's match (not built yet). Settles like a friendly.
+    /// A tournament room's bracket match. Settles like a friendly: the
+    /// bracket is its only tally.
     Tournament,
 }
 
@@ -290,6 +343,7 @@ pub struct RoomSnapshot {
     /// The rules version of the app that opened it. Only members whose app
     /// plays it may play its games.
     pub rules: Rules,
+    pub kind: RoomKind,
 }
 
 struct Presence {
@@ -297,6 +351,7 @@ struct Presence {
     /// The rules version this socket's app plays, which it named when it
     /// connected. Fixed for the socket's life: an app that updates reconnects.
     rules: Rules,
+    features: Features,
     aim_window_start: u64,
     aims_in_window: u32,
 }
@@ -356,6 +411,13 @@ struct Lobby {
     scores: BTreeMap<Uuid, (u32, u32)>,
     starting: bool,
     match_id: Option<Uuid>,
+    /// A tournament room's next tournament, as `pending_match` is a friendly
+    /// room's next match.
+    pending_cup: Option<PendingCup>,
+    /// The tournament running in it.
+    cup: Option<Box<Tournament>>,
+    /// The last one to end, shown until the host starts another.
+    last_cup: Option<Box<TournamentView>>,
 }
 
 #[derive(Default)]
@@ -374,6 +436,11 @@ pub struct CarromHub {
     /// Endings that happened while a player was away, delivered if they come
     /// back within the disconnect grace on an app of the match's version.
     missed_endings: HashMap<Uuid, MissedEnding>,
+    /// Who is watching which tournament match, by watcher.
+    watching: HashMap<Uuid, Watch>,
+    /// The served `tournaments` flag (`set_tournaments_open`). Closed until
+    /// the config says otherwise.
+    tournaments_open: bool,
 }
 
 struct MissedEnding {
@@ -481,11 +548,13 @@ impl CarromHub {
     /// its room card, which the expiry sweep must leave open however old they
     /// are: a room closed while its card is charged loses the lobby, and the
     /// charge comes back to nothing, so the host pays for a game never dealt.
+    /// A room with a tournament running is in play from its start to its
+    /// end, between rounds included.
     #[must_use]
     pub fn rooms_in_play(&self) -> Vec<Uuid> {
         self.lobbies
             .iter()
-            .filter(|(_, l)| l.match_id.is_some() || l.starting)
+            .filter(|(_, l)| l.match_id.is_some() || l.starting || l.cup.is_some())
             .map(|(&id, _)| id)
             .collect()
     }
@@ -507,13 +576,14 @@ impl CarromHub {
     // ---- connections ----------------------------------------------------
 
     /// A socket has been authenticated as `user`, from an app that plays
-    /// `rules`.
+    /// `rules` and can show `features`.
     pub fn connect(
         &mut self,
         user: Uuid,
         conn: ConnId,
         profile: Profile,
         rules: Rules,
+        features: Features,
         now: u64,
     ) -> Vec<Out> {
         let mut out = Vec::new();
@@ -523,10 +593,14 @@ impl CarromHub {
             Presence {
                 conn,
                 rules,
+                features,
                 aim_window_start: now,
                 aims_in_window: 0,
             },
         );
+        // A watch belongs to one socket: a reconnect forgets it, and the app
+        // asks again. The room hears the new count after this socket's hello.
+        let forgotten = self.watching.remove(&user).map(|w| w.room_id);
         // One live socket per account. The newest wins: it is the device the
         // player is holding, and the old one is most likely a dead connection
         // the phone has not noticed yet.
@@ -567,16 +641,24 @@ impl CarromHub {
             // quick match while waiting in a room), is left now if the room is
             // on another version: nothing else asks again until the room next
             // changes. The room's own game is left alone, and its end asks.
+            // A tournament room's member hears the room after state_resume,
+            // as on any connect (api.md, "Ordering").
             if let Some(&room_id) = self.in_lobby.get(&user) {
-                let evicted = self.evict_other_rules(room_id, user);
-                if !evicted.is_empty() {
-                    out.extend(evicted);
-                    out.extend(self.room_update(room_id));
+                if self.is_cup_room(room_id) {
+                    out.extend(self.lobby_hello(room_id, user, now));
+                } else {
+                    let evicted = self.evict_other_rules(room_id, user, now);
+                    if !evicted.is_empty() {
+                        out.extend(evicted);
+                        out.extend(self.room_update(room_id));
+                    }
                 }
             }
         } else if let Some(&room_id) = self.in_lobby.get(&user) {
-            out.extend(self.evict_other_rules(room_id, user));
-            out.extend(self.room_update(room_id));
+            out.extend(self.lobby_hello(room_id, user, now));
+        }
+        if let Some(room_id) = forgotten {
+            out.extend(self.cup_update(room_id, now));
         }
         // A player who dropped just as the game ended would otherwise wait for a
         // state_resume that never comes and never learn who won.
@@ -615,12 +697,26 @@ impl CarromHub {
         self.broadcast(match_id, Some(user), &msg)
     }
 
+    /// What a member's new socket hears of their room: `room_update` to
+    /// everyone (they are present now), and in a tournament room the
+    /// tournament after it, or, to an app without the screens, why it hears
+    /// nothing of the room.
+    fn lobby_hello(&mut self, room_id: Uuid, user: Uuid, now: u64) -> Vec<Out> {
+        let mut out = self.evict_other_rules(room_id, user, now);
+        out.extend(self.room_update(room_id));
+        if self.is_cup_room(room_id) && self.in_lobby.get(&user) == Some(&room_id) {
+            out.extend(self.cup_hello(room_id, user, now));
+        }
+        out
+    }
+
     /// Takes `user` out of a room whose rules version their app does not
     /// play, as `DELETE /rooms/{id}` would (api.md), and tells them why: they
     /// could never play its games. Nothing when their app plays it, when they
     /// have no socket, or while they sit in the room's own game, which nobody
-    /// leaves the room during (the game's end asks again).
-    fn evict_other_rules(&mut self, room_id: Uuid, user: Uuid) -> Vec<Out> {
+    /// leaves the room during (the game's end asks again). Leaving a
+    /// tournament room this way withdraws them from its tournament.
+    fn evict_other_rules(&mut self, room_id: Uuid, user: Uuid, now: u64) -> Vec<Out> {
         let Some(presence) = self.online.get(&user) else {
             return Vec::new();
         };
@@ -630,7 +726,13 @@ impl CarromHub {
             return Vec::new();
         };
         let room = lobby.snapshot.rules;
-        let in_its_game = playing.is_some() && playing == lobby.match_id;
+        let in_its_game = playing.is_some()
+            && (playing == lobby.match_id
+                || lobby
+                    .cup
+                    .as_ref()
+                    .zip(playing)
+                    .is_some_and(|(cup, m)| cup.at_of(m).is_some()));
         if yours == room || in_its_game || !lobby.snapshot.members.contains(&user) {
             return Vec::new();
         }
@@ -652,10 +754,12 @@ impl CarromHub {
             room.number(),
             yours.number()
         );
-        vec![
+        let mut out = vec![
             self.to(user, error("rules_mismatch", &message)),
             Out::Effect(Effect::LeaveRoom { room_id, user }),
-        ]
+        ];
+        out.extend(self.cup_member_left(room_id, user, now));
+        out
     }
 
     /// A socket has closed.
@@ -671,6 +775,9 @@ impl CarromHub {
         self.online.remove(&user);
         self.leave_queues(user);
         let mut out = Vec::new();
+        if let Some(watch) = self.watching.remove(&user) {
+            out.extend(self.cup_update(watch.room_id, now));
+        }
 
         if let Some(&match_id) = self.playing.get(&user) {
             // A socket on another version already left the seat away, and the
@@ -740,15 +847,38 @@ impl CarromHub {
             ClientMsg::Shoot { turn, shot } => self.shoot(user, turn, shot, now),
             ClientMsg::Emote { id } => self.emote(user, id),
             ClientMsg::Resign => self.resign(user, now),
-            ClientMsg::StateRequest => {
-                if let Some(&match_id) = self.playing.get(&user) {
-                    self.resume(match_id, user, now)
-                } else if let Some(&room_id) = self.in_lobby.get(&user) {
-                    self.room_update(room_id)
-                } else {
-                    Vec::new()
-                }
+            ClientMsg::StateRequest => self.state_request(user, now),
+            ClientMsg::TournamentReady { match_id } => self.tournament_ready(user, &match_id, now),
+            ClientMsg::Spectate { match_id } => self.spectate(user, conn, &match_id, now),
+            ClientMsg::SpectateStop => self.spectate_stop(user, now),
+        }
+    }
+
+    /// Everything again: the match, and the room. A tournament room's member
+    /// gets `room_update` and `tournament_update` after any `state_resume`;
+    /// a friendly room's lobby is resent only to someone not in a match.
+    fn state_request(&self, user: Uuid, now: u64) -> Vec<Out> {
+        let playing = self.playing.get(&user).copied();
+        let room = self.in_lobby.get(&user).copied();
+        if let Some(room_id) = room.filter(|&r| self.is_cup_room(r)) {
+            let mut out = playing
+                .map(|m| self.resume(m, user, now))
+                .unwrap_or_default();
+            if self.featured(user) {
+                out.extend(
+                    self.room_view(room_id)
+                        .and_then(|msg| self.to_opt(user, msg)),
+                );
             }
+            out.extend(self.cup_hello(room_id, user, now));
+            return out;
+        }
+        if let Some(match_id) = playing {
+            self.resume(match_id, user, now)
+        } else if let Some(room_id) = room {
+            self.room_update(room_id)
+        } else {
+            Vec::new()
         }
     }
 
@@ -809,17 +939,33 @@ impl CarromHub {
                 out.extend(self.time_out(match_id, now));
             }
         }
+        out.extend(self.tick_gates(now));
         out
     }
 
     // ---- rooms ------------------------------------------------------------
 
     /// Mirrors a room's membership from the database, and tells everybody in
-    /// it. Called after every REST change to a room.
+    /// it. Called after every REST change to a room. A member gone from a
+    /// tournament room is withdrawn from its tournament.
     pub fn sync_room(
         &mut self,
         snapshot: RoomSnapshot,
         profiles: Vec<(Uuid, Profile)>,
+        now: u64,
+    ) -> Vec<Out> {
+        self.sync_room_with(snapshot, profiles, None, now)
+    }
+
+    /// As [`Self::sync_room`], with the room's last tournament as the
+    /// database has it, for a lobby the hub does not hold yet (after a
+    /// restart). A lobby that already shows one keeps its own.
+    pub fn sync_room_with(
+        &mut self,
+        snapshot: RoomSnapshot,
+        profiles: Vec<(Uuid, Profile)>,
+        last_cup: Option<TournamentView>,
+        now: u64,
     ) -> Vec<Out> {
         for (user, profile) in profiles {
             self.profiles.entry(user).or_insert(profile);
@@ -830,11 +976,16 @@ impl CarromHub {
             .get(&room_id)
             .map(|l| l.snapshot.members.clone())
             .unwrap_or_default();
+        let mut gone = Vec::new();
         for user in before {
-            if !snapshot.members.contains(&user) && self.in_lobby.get(&user) == Some(&room_id) {
-                self.in_lobby.remove(&user);
+            if !snapshot.members.contains(&user) {
+                gone.push(user);
+                if self.in_lobby.get(&user) == Some(&room_id) {
+                    self.in_lobby.remove(&user);
+                }
             }
         }
+        let mut moved = Vec::new();
         for &user in &snapshot.members {
             // One lobby at a time: joining this one leaves any other.
             if let Some(old) = self.in_lobby.insert(user, room_id)
@@ -842,11 +993,17 @@ impl CarromHub {
                 && let Some(lobby) = self.lobbies.get_mut(&old)
             {
                 lobby.snapshot.members.retain(|&m| m != user);
+                moved.push((old, user));
             }
         }
         let members = snapshot.members.clone();
         match self.lobbies.get_mut(&room_id) {
-            Some(lobby) => lobby.snapshot = snapshot,
+            Some(lobby) => {
+                lobby.snapshot = snapshot;
+                if lobby.cup.is_none() && lobby.last_cup.is_none() {
+                    lobby.last_cup = last_cup.map(Box::new);
+                }
+            }
             None => {
                 self.lobbies.insert(
                     room_id,
@@ -857,27 +1014,38 @@ impl CarromHub {
                         scores: BTreeMap::new(),
                         starting: false,
                         match_id: None,
+                        pending_cup: None,
+                        cup: None,
+                        last_cup: last_cup.map(Box::new),
                     },
                 );
             }
         }
+        let mut out = Vec::new();
+        for user in gone {
+            out.extend(self.cup_member_left(room_id, user, now));
+        }
+        for (old, user) in moved {
+            out.extend(self.cup_member_left(old, user, now));
+        }
         // A member whose socket is on another version than the room's is
         // never ready to play in it.
-        let mut out = Vec::new();
         for user in members {
-            out.extend(self.evict_other_rules(room_id, user));
+            out.extend(self.evict_other_rules(room_id, user, now));
         }
         out.extend(self.room_update(room_id));
+        out.extend(self.cup_update(room_id, now));
         out
     }
 
     /// The room is gone. Members still in the lobby are told why; a game
-    /// already running from it plays on.
+    /// already running from it plays on. A tournament running in it is
+    /// abandoned, and its members see that before they hear the room closed.
     pub fn close_room(&mut self, room_id: Uuid, why: RoomClosed) -> Vec<Out> {
+        let mut out = self.abandon_cup(room_id, why);
         let Some(lobby) = self.lobbies.remove(&room_id) else {
-            return Vec::new();
+            return out;
         };
-        let mut out = Vec::new();
         for user in lobby.snapshot.members {
             if self.in_lobby.get(&user) == Some(&room_id) {
                 self.in_lobby.remove(&user);
@@ -898,6 +1066,11 @@ impl CarromHub {
         };
         if lobby.snapshot.host != user {
             return vec![self.to(user, error("not_host", "only the host can start the game"))];
+        }
+        // A tournament room's start is a tournament's, and `mode` is ignored:
+        // every match plays the room's.
+        if lobby.snapshot.kind == RoomKind::Tournament {
+            return self.tournament_start(user, room_id);
         }
         if let Some(refusal) = self.why_not_start(room_id, mode) {
             return vec![self.to(user, refusal)];
@@ -948,22 +1121,8 @@ impl CarromHub {
                 _ => refusal.msg(),
             });
         }
-        if let Some((member, theirs)) = snap.members.iter().find_map(|m| {
-            self.online
-                .get(m)
-                .filter(|p| p.rules != snap.rules)
-                .map(|p| (*m, p.rules))
-        }) {
-            let name = self.player_view(0, member).name;
-            return Some(error(
-                "rules_mismatch",
-                &format!(
-                    "{name} is on another version of Carrom Guys (rules {}; this room plays {}). \
-                     Everyone in a room needs the same version.",
-                    theirs.number(),
-                    snap.rules.number()
-                ),
-            ));
+        if let Some(refusal) = self.member_on_other_rules(snap) {
+            return Some(refusal);
         }
         if snap.members.iter().any(|m| self.playing.contains_key(m)) {
             return Some(error(
@@ -972,6 +1131,27 @@ impl CarromHub {
             ));
         }
         None
+    }
+
+    /// `rules_mismatch` naming a member whose app is on another version than
+    /// the room's, if one is.
+    fn member_on_other_rules(&self, snap: &RoomSnapshot) -> Option<ServerMsg> {
+        let (member, theirs) = snap.members.iter().find_map(|m| {
+            self.online
+                .get(m)
+                .filter(|p| p.rules != snap.rules)
+                .map(|p| (*m, p.rules))
+        })?;
+        let name = self.player_view(0, member).name;
+        Some(error(
+            "rules_mismatch",
+            &format!(
+                "{name} is on another version of Carrom Guys (rules {}; this room plays {}). \
+                 Everyone in a room needs the same version.",
+                theirs.number(),
+                snap.rules.number()
+            ),
+        ))
     }
 
     /// The database's answer to [`Effect::ChargeRoomCard`] for `match_id`.
@@ -1055,11 +1235,26 @@ impl CarromHub {
         }
     }
 
+    /// `room_update` to every member. A tournament room's goes only to apps
+    /// with its screens: older ones are told once, at connect, to update.
     fn room_update(&self, room_id: Uuid) -> Vec<Out> {
-        let Some(lobby) = self.lobbies.get(&room_id) else {
+        let (Some(lobby), Some(msg)) = (self.lobbies.get(&room_id), self.room_view(room_id)) else {
             return Vec::new();
         };
+        let cup_room = lobby.snapshot.kind == RoomKind::Tournament;
+        lobby
+            .snapshot
+            .members
+            .iter()
+            .filter(|&&user| !cup_room || self.featured(user))
+            .filter_map(|&user| self.to_opt(user, msg.clone()))
+            .collect()
+    }
+
+    fn room_view(&self, room_id: Uuid) -> Option<ServerMsg> {
+        let lobby = self.lobbies.get(&room_id)?;
         let snap = &lobby.snapshot;
+        let cup_room = snap.kind == RoomKind::Tournament;
         let seats = (0..snap.seats)
             .map(|seat| {
                 let user = snap.members.get(usize::from(seat)).copied();
@@ -1068,14 +1263,24 @@ impl CarromHub {
                     player: user.map(|u| self.player_view(seat, u)),
                     // Ready means present: a host deciding whether to start
                     // needs to know who would be dropped into a grace timer.
-                    ready: user.is_some_and(|u| self.online.contains_key(&u)),
+                    // In a tournament room, present on an app that can play
+                    // it: an older one would lose every gate.
+                    ready: user.is_some_and(|u| {
+                        if cup_room {
+                            self.featured(u)
+                        } else {
+                            self.online.contains_key(&u)
+                        }
+                    }),
                 }
             })
             .collect();
+        // A tournament room's tally is its bracket.
         let scoreboard = snap
             .members
             .iter()
             .enumerate()
+            .filter(|_| !cup_room)
             .filter_map(|(seat, &user)| {
                 let &(wins, games) = lobby.scores.get(&user)?;
                 let view = self.player_view(seat as u8, user);
@@ -1087,7 +1292,7 @@ impl CarromHub {
                 })
             })
             .collect();
-        let msg = ServerMsg::RoomUpdate {
+        Some(ServerMsg::RoomUpdate {
             room_id: room_id.to_string(),
             code: snap.code.clone(),
             host: snap
@@ -1097,11 +1302,8 @@ impl CarromHub {
                 .unwrap_or(0) as u8,
             seats,
             scoreboard,
-        };
-        snap.members
-            .iter()
-            .filter_map(|&user| self.to_opt(user, msg.clone()))
-            .collect()
+            kind: Some(snap.kind),
+        })
     }
 
     // ---- queue ------------------------------------------------------------
@@ -1130,6 +1332,16 @@ impl CarromHub {
             return vec![self.to(
                 user,
                 error("already_playing", "finish or resign your game first"),
+            )];
+        }
+        // They could not answer their next gate from a quick match.
+        if self.entrant_still_in(user) {
+            return vec![self.to(
+                user,
+                error(
+                    "already_playing",
+                    "you are still in this room's tournament; leave the room to queue",
+                ),
             )];
         }
         let key = (rules, mode_key(mode), players);
@@ -1319,7 +1531,7 @@ impl CarromHub {
 
         let mut out = self.broadcast(match_id, None, &result);
         if over {
-            out.extend(self.finish_by_rules(match_id));
+            out.extend(self.finish_by_rules(match_id, now));
         } else {
             let allowance = steps.min(self.timing.animation_cap_ms);
             out.extend(self.advance(match_id, now, allowance));
@@ -1394,7 +1606,7 @@ impl CarromHub {
             .collect();
         let sides: BTreeSet<u8> = active.iter().map(|&p| side_of(m.state(), p)).collect();
         if sides.len() <= 1 {
-            return self.finish(match_id, active, reason);
+            return self.finish(match_id, active, reason, now);
         }
 
         // Others play on. They learn this player has gone for good the same
@@ -1459,7 +1671,7 @@ impl CarromHub {
         self.broadcast(match_id, None, &msg)
     }
 
-    fn finish_by_rules(&mut self, match_id: Uuid) -> Vec<Out> {
+    fn finish_by_rules(&mut self, match_id: Uuid, now: u64) -> Vec<Out> {
         let m = &self.matches[&match_id];
         let state = m.state();
         let Status::Over { winners } = &state.status else {
@@ -1488,10 +1700,18 @@ impl CarromHub {
                 .filter(|&p| still_in(usize::from(p)))
                 .collect()
         };
-        self.finish(match_id, winners, EndReason::Finished)
+        self.finish(match_id, winners, EndReason::Finished, now)
     }
 
-    fn finish(&mut self, match_id: Uuid, winners: Vec<u8>, reason: EndReason) -> Vec<Out> {
+    fn finish(
+        &mut self,
+        match_id: Uuid,
+        winners: Vec<u8>,
+        reason: EndReason,
+        now: u64,
+    ) -> Vec<Out> {
+        // A knockout sends one player through, and the ending says which.
+        let winners = self.one_through(match_id, winners);
         // Rewards, rating and grants need the database, so the hub sends
         // them empty and `live` fills in each player's own copy.
         let msg = ServerMsg::GameOver {
@@ -1532,6 +1752,8 @@ impl CarromHub {
                 }
             }
         }
+        // Its watchers see the same ending, then that the watch is over.
+        out.extend(self.watch_over(match_id, rules, &msg));
 
         let m = self
             .matches
@@ -1551,7 +1773,12 @@ impl CarromHub {
             }
         }
         let mut room_scored = None;
+        let mut cup_room = None;
         if let Some((room_id, _)) = &m.room
+            && m.kind == MatchKind::Tournament
+        {
+            cup_room = Some(*room_id);
+        } else if let Some((room_id, _)) = &m.room
             && let Some(lobby) = self.lobbies.get_mut(room_id)
         {
             lobby.match_id = None;
@@ -1566,6 +1793,10 @@ impl CarromHub {
             room_scored = Some(*room_id);
         }
         let state = m.table.state();
+        // As the board showed it, the first seat's then the second's: a
+        // tournament match's two seats are its bracket's a and b.
+        let score = [state.score_of(0), state.score_of(1)];
+        let players: Vec<Uuid> = m.seats.iter().map(|s| s.user).collect();
         self.finished.push(FinishedMatch {
             match_id,
             mode: state.config.mode,
@@ -1589,10 +1820,18 @@ impl CarromHub {
             // Back in the lobby, anyone whose app has moved to another
             // version than the room's leaves it now that they can.
             for user in seated {
-                out.extend(self.evict_other_rules(room_id, user));
+                out.extend(self.evict_other_rules(room_id, user, now));
             }
             out.extend(self.room_update(room_id));
             // A room whose game just ended is in use: its idle time starts now.
+            out.push(Out::Effect(Effect::TouchRoom { room_id }));
+        } else if let Some(room_id) = cup_room {
+            out.extend(
+                self.cup_match_over(room_id, match_id, &players, &winners, reason, score, now),
+            );
+            for user in seated {
+                out.extend(self.evict_other_rules(room_id, user, now));
+            }
             out.push(Out::Effect(Effect::TouchRoom { room_id }));
         }
         out
@@ -1728,6 +1967,7 @@ impl CarromHub {
             public_id: profile.map_or_else(String::new, |p| p.public_id.clone()),
             name: profile.map_or_else(|| "Player".to_owned(), |p| p.name.clone()),
             striker_skin: profile.and_then(|p| p.striker_skin.clone()),
+            tournament_trophies: profile.map_or(0, |p| p.tournament_trophies),
         }
     }
 
@@ -1764,11 +2004,14 @@ impl CarromHub {
             .map(|p| p.conn)
     }
 
+    /// To the match's players still in it, but `except`, and as `spectated`
+    /// to everyone watching it.
     fn broadcast(&self, match_id: Uuid, except: Option<Uuid>, msg: &ServerMsg) -> Vec<Out> {
         let Some(m) = self.matches.get(&match_id) else {
             return Vec::new();
         };
-        m.seats
+        let mut out: Vec<Out> = m
+            .seats
             .iter()
             .filter(|s| Some(s.user) != except && !s.out)
             .filter_map(|s| {
@@ -1778,7 +2021,9 @@ impl CarromHub {
                     msg: msg.clone(),
                 })
             })
-            .collect()
+            .collect();
+        out.extend(self.watchers_of(match_id, m.rules(), msg));
+        out
     }
 }
 
@@ -1793,3 +2038,6 @@ fn side_of(state: &GameState, player: u8) -> u8 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tournament_tests;

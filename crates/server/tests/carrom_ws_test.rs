@@ -1236,3 +1236,541 @@ async fn a_three_seat_freestyle_room_deals_three_over_the_socket() {
     assert_eq!(kind, Some(carrom_core::wire::MatchKind::Friendly));
     server.stop().await;
 }
+
+// ---- tournament rooms (carrom-guys docs/api.md, "Tournament rooms") ---------
+
+use carrom_core::wire::{
+    Decided, MatchKind, MatchStatus, SpectateEndReason, TournamentEnded, TournamentStatus,
+    TournamentView,
+};
+
+impl Server {
+    /// Opens tournament rooms in the served document (every other flag is
+    /// absent, which counts as on). A fresh server ships them off.
+    async fn open_tournaments(&self) {
+        sqlx::query(
+            "insert into app_config (id, version, document) values (1, 2, $1)
+             on conflict (id) do update set document = excluded.document",
+        )
+        .bind(serde_json::json!({"config_version": 2, "flags": {"tournaments": true}}))
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
+    /// A POST from a new app: the newest rules and the tournament screens.
+    async fn post_new_app(
+        &self,
+        path: &str,
+        token: &str,
+        body: serde_json::Value,
+    ) -> (u16, serde_json::Value) {
+        let response = reqwest::Client::new()
+            .post(format!("http://{}/carrom/v1{path}", self.base))
+            .json(&body)
+            .bearer_auth(token)
+            .header("x-client-rules", RULES_VERSION.to_string())
+            .header("x-client-features", "tournaments")
+            .send()
+            .await
+            .expect("request");
+        let status = response.status().as_u16();
+        (
+            status,
+            response.json().await.unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    async fn delete(&self, path: &str, token: &str) -> u16 {
+        reqwest::Client::new()
+            .delete(format!("http://{}/carrom/v1{path}", self.base))
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("request")
+            .status()
+            .as_u16()
+    }
+
+    /// A socket from a new app, which names the tournament screens.
+    async fn socket_new_app(&self, token: &str) -> Socket {
+        let (ws, _) = tokio_tungstenite::connect_async(format!(
+            "ws://{}/carrom/v1/ws?token={token}&rules={RULES_VERSION}&features=tournaments",
+            self.base
+        ))
+        .await
+        .expect("socket upgrade");
+        Socket(ws)
+    }
+
+    async fn public_id(&self, token: &str) -> String {
+        self.get("/me", token).await.1["user"]["public_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// `n` guests in a new tournament room opened by the first, each with a
+    /// socket from a new app. The host has claimed the daily bonus for a card.
+    async fn tournament_of(&self, n: usize) -> Tournament {
+        let mut tokens = Vec::new();
+        for i in 0..n {
+            tokens.push(self.guest(&format!("Player {i}")).await);
+        }
+        let (status, _) = self
+            .post("/daily/claim", Some(&tokens[0]), serde_json::json!({}))
+            .await;
+        assert_eq!(status, 200);
+        let (status, room) = self
+            .post_new_app(
+                "/rooms",
+                &tokens[0],
+                serde_json::json!({"seats": 8, "mode": "freestyle", "kind": "tournament"}),
+            )
+            .await;
+        assert_eq!(status, 200, "{room}");
+        assert_eq!(room["kind"], "tournament");
+        let code = room["code"].as_str().unwrap().to_owned();
+        for token in &tokens[1..] {
+            let (status, joined) = self
+                .post_new_app("/rooms/join", token, serde_json::json!({"code": code}))
+                .await;
+            assert_eq!(status, 200, "{joined}");
+        }
+        let mut sockets = Vec::new();
+        let mut public_ids = Vec::new();
+        for token in &tokens {
+            sockets.push(self.socket_new_app(token).await);
+            public_ids.push(self.public_id(token).await);
+        }
+        Tournament {
+            room_id: room["room_id"].as_str().unwrap().to_owned(),
+            code,
+            tokens,
+            sockets,
+            public_ids,
+        }
+    }
+
+    async fn room_cards(&self, token: &str) -> i64 {
+        self.get("/wallet", token).await.1["room_cards"]
+            .as_i64()
+            .unwrap()
+    }
+}
+
+struct Tournament {
+    room_id: String,
+    code: String,
+    tokens: Vec<String>,
+    sockets: Vec<Socket>,
+    public_ids: Vec<String>,
+}
+
+impl Tournament {
+    /// The player (an index into tokens and sockets) holding `seed`.
+    fn holder(&self, view: &TournamentView, seed: u8) -> usize {
+        let public_id = &view.entrants[usize::from(seed) - 1].public_id;
+        self.public_ids
+            .iter()
+            .position(|p| p == public_id)
+            .expect("every entrant is one of the room's players")
+    }
+
+    async fn start(&mut self) -> TournamentView {
+        self.sockets[0]
+            .send(&ClientMsg::RoomStart {
+                room_id: self.room_id.clone(),
+                mode: None,
+            })
+            .await;
+        newest_cup(&mut self.sockets[0], "the draw", |v| {
+            v.status == TournamentStatus::Running
+        })
+        .await
+    }
+}
+
+/// The next `tournament_update` whose tournament passes `want`.
+async fn newest_cup(
+    socket: &mut Socket,
+    what: &str,
+    want: impl Fn(&TournamentView) -> bool,
+) -> TournamentView {
+    let ServerMsg::TournamentUpdate { tournament, .. } = socket
+        .until(
+            what,
+            |m| matches!(m, ServerMsg::TournamentUpdate { tournament, .. } if want(tournament)),
+        )
+        .await
+    else {
+        unreachable!()
+    };
+    tournament
+}
+
+/// The open gates: match id and the two seeds.
+fn open_gates(view: &TournamentView) -> Vec<(String, u8, u8)> {
+    view.rounds
+        .iter()
+        .flatten()
+        .filter(|m| m.status == MatchStatus::ReadyCheck)
+        .map(|m| (m.match_id.clone().unwrap(), m.a.unwrap(), m.b.unwrap()))
+        .collect()
+}
+
+async fn ready_both(t: &mut Tournament, match_id: &str, players: [usize; 2]) {
+    for p in players {
+        t.sockets[p]
+            .send(&ClientMsg::TournamentReady {
+                match_id: match_id.to_owned(),
+            })
+            .await;
+    }
+    for p in players {
+        let found = t.sockets[p]
+            .until("match_found", |m| matches!(m, ServerMsg::MatchFound { .. }))
+            .await;
+        let ServerMsg::MatchFound {
+            match_id: id,
+            kind,
+            room_code,
+            players: seated,
+            ..
+        } = found
+        else {
+            unreachable!()
+        };
+        assert_eq!(id, match_id, "the gate's match is the one dealt");
+        assert_eq!(kind, Some(MatchKind::Tournament));
+        assert_eq!(room_code.as_deref(), Some(t.code.as_str()));
+        assert_eq!(seated.len(), 2, "1 against 1");
+    }
+}
+
+#[tokio::test]
+async fn a_tournament_is_played_on_one_card_from_its_draw_to_its_champion() {
+    let server = Server::start().await;
+    server.open_tournaments().await;
+    let mut t = server.tournament_of(3).await;
+    let cards_before = server.room_cards(&t.tokens[0]).await;
+    let view = t.start().await;
+    for p in 1..3 {
+        newest_cup(&mut t.sockets[p], "the draw", |v| v.id == view.id).await;
+    }
+
+    let charges: Vec<(String, i64)> = sqlx::query_as(
+        "select idempotency_key, delta_room_cards from ledger where reason = 'room_start'",
+    )
+    .fetch_all(&server.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        charges,
+        vec![(format!("room:{}:tournament:{}", t.room_id, view.id), -1)],
+        "one card, from the host, under the tournament's own key"
+    );
+
+    // Three play: seed 1 has a bye, and 2 meets 3 at the ready gate.
+    let bye = view.rounds[0]
+        .iter()
+        .find_map(|m| m.result.as_ref().filter(|r| r.how == Decided::Bye))
+        .and_then(|r| r.winner)
+        .expect("one bye");
+    let gates = open_gates(&view);
+    let [(semi, sa, sb)] = &gates[..] else {
+        panic!("one gate: {view:?}")
+    };
+    let (semi, sa, sb) = (semi.clone(), *sa, *sb);
+    let (a, b, watcher) = (
+        t.holder(&view, sa),
+        t.holder(&view, sb),
+        t.holder(&view, bye),
+    );
+    ready_both(&mut t, &semi, [a, b]).await;
+
+    // The player with the bye watches it, and the players see them watching.
+    t.sockets[watcher]
+        .send(&ClientMsg::Spectate {
+            match_id: semi.clone(),
+        })
+        .await;
+    let snapshot = t.sockets[watcher]
+        .until("spectate_snapshot", |m| {
+            matches!(m, ServerMsg::SpectateSnapshot { .. })
+        })
+        .await;
+    assert!(
+        matches!(&snapshot, ServerMsg::SpectateSnapshot { match_id, players, .. }
+            if *match_id == semi && players.len() == 2),
+        "the table as it stands, with both names: {snapshot:?}"
+    );
+    newest_cup(&mut t.sockets[a], "one watcher", |v| {
+        v.rounds[0]
+            .iter()
+            .any(|m| m.match_id.as_deref() == Some(&semi) && m.watchers == 1)
+    })
+    .await;
+
+    t.sockets[b].send(&ClientMsg::Resign).await;
+    let over = t.sockets[a]
+        .until("game_over", |m| matches!(m, ServerMsg::GameOver { .. }))
+        .await;
+    assert!(
+        matches!(over, ServerMsg::GameOver { rewards: None, rating: None, ref grants, .. } if grants.is_empty()),
+        "a tournament match settles like a friendly: {over:?}"
+    );
+    let watched = t.sockets[watcher]
+        .until("the watched game_over", |m| {
+            matches!(m, ServerMsg::Spectated { event, .. } if matches!(**event, ServerMsg::GameOver { .. }))
+        })
+        .await;
+    assert!(matches!(watched, ServerMsg::Spectated { match_id, .. } if match_id == semi));
+    t.sockets[watcher]
+        .until("the end of the watch", |m| {
+            matches!(
+                m,
+                ServerMsg::SpectateEnd {
+                    reason: SpectateEndReason::Over,
+                    ..
+                }
+            )
+        })
+        .await;
+
+    // The semi-final done, the final opens: the bye against its winner.
+    let view = newest_cup(&mut t.sockets[watcher], "the final's gate", |v| {
+        v.round == Some(1) && !open_gates(v).is_empty()
+    })
+    .await;
+    let gates = open_gates(&view);
+    let [(fin, fa, fb)] = &gates[..] else {
+        panic!("one final: {view:?}")
+    };
+    let (fin, fa, fb) = (fin.clone(), *fa, *fb);
+    let finalists = [t.holder(&view, fa), t.holder(&view, fb)];
+    assert!(finalists.contains(&watcher) && finalists.contains(&a));
+    ready_both(&mut t, &fin, finalists).await;
+    t.sockets[a].send(&ClientMsg::Resign).await;
+
+    let done = newest_cup(&mut t.sockets[watcher], "the result", |v| {
+        v.status == TournamentStatus::Finished
+    })
+    .await;
+    assert_eq!(
+        done.champion,
+        Some(bye),
+        "the one who did not resign the final"
+    );
+    assert_eq!(
+        done.standings.iter().map(|s| s.place).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+
+    let champion_id: (uuid::Uuid,) = sqlx::query_as("select id from users where public_id = $1")
+        .bind(&t.public_ids[watcher])
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+    let (status, champion): (String, Option<uuid::Uuid>) =
+        sqlx::query_as("select status, champion_id from tournaments where id = $1::uuid")
+            .bind(&done.id)
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (status.as_str(), champion),
+        ("finished", Some(champion_id.0)),
+        "the result is written down"
+    );
+    let (_, me) = server.get("/me", &t.tokens[watcher]).await;
+    assert_eq!(me["tournament_trophies"], 1, "the champion's trophy: {me}");
+
+    assert_eq!(
+        server.room_cards(&t.tokens[0]).await,
+        cards_before - 1,
+        "its matches cost nothing: the one card is the whole price"
+    );
+    let (paid,): (i64,) =
+        sqlx::query_as("select count(*) from ledger where reason in ('win', 'match')")
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+    assert_eq!(paid, 0, "no win coins and no XP for any tournament match");
+    let (played,): (i64,) = sqlx::query_as("select count(*) from matches where room_id = $1::uuid")
+        .bind(&t.room_id)
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+    assert_eq!(played, 2, "both matches are recorded");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn nobody_joins_a_running_tournament_and_leaving_mid_match_resigns_it() {
+    let server = Server::start().await;
+    server.open_tournaments().await;
+    let mut t = server.tournament_of(4).await;
+    let view = t.start().await;
+
+    let late = server.guest("Late").await;
+    let (status, body) = server
+        .post_new_app("/rooms/join", &late, serde_json::json!({"code": t.code}))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("tournament_started")),
+        "{body}"
+    );
+
+    let (match_id, sa, sb) = open_gates(&view)[0].clone();
+    let (stay, leaver) = (t.holder(&view, sa), t.holder(&view, sb));
+    ready_both(&mut t, &match_id, [stay, leaver]).await;
+    let status = server
+        .delete(&format!("/rooms/{}", t.room_id), &t.tokens[leaver])
+        .await;
+    assert_eq!(
+        status, 204,
+        "a tournament room is always left, even mid-match"
+    );
+    let over = t.sockets[stay]
+        .until("game_over", |m| matches!(m, ServerMsg::GameOver { .. }))
+        .await;
+    assert!(
+        matches!(&over, ServerMsg::GameOver { winners, reason: EndReason::Resigned, .. } if *winners == vec![0]),
+        "the one who stayed wins, by resignation: {over:?}"
+    );
+    let view = newest_cup(&mut t.sockets[stay], "the leaver marked", |v| {
+        v.entrants[usize::from(sb) - 1].left
+    })
+    .await;
+    let result = view.rounds[0]
+        .iter()
+        .find(|m| m.match_id.as_deref() == Some(&match_id))
+        .and_then(|m| m.result.clone())
+        .expect("decided");
+    assert_eq!(
+        (result.winner, result.how, result.reason),
+        (Some(sa), Decided::Played, Some(EndReason::Resigned))
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn an_older_app_in_a_tournament_room_hears_only_that_it_must_update() {
+    let server = Server::start().await;
+    server.open_tournaments().await;
+    let t = server.tournament_of(3).await;
+    drop(t.sockets);
+    let mut old = server.socket(&t.tokens[1]).await;
+    let first = old
+        .until("anything", |m| !matches!(m, ServerMsg::Pong))
+        .await;
+    assert_eq!(
+        first,
+        ServerMsg::Error {
+            code: "room_needs_update".to_owned(),
+            message: "You're in a tournament room. Update Carrom Guys to play in it.".to_owned(),
+        },
+        "no room_update and no tournament_update, only why"
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_restart_ends_a_running_tournament_gives_its_card_back_once_and_keeps_the_room() {
+    let server = Server::start().await;
+    server.open_tournaments().await;
+    let mut t = server.tournament_of(3).await;
+    let before = server.room_cards(&t.tokens[0]).await;
+    let view = t.start().await;
+    assert_eq!(server.room_cards(&t.tokens[0]).await, before - 1);
+
+    drop(t.sockets);
+    server.restart_hub().await;
+    // What the server does at boot, before it serves anyone.
+    let done = server::carrom::tournaments::end_interrupted(&server.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        (done.abandoned, done.refunded),
+        (1, 1),
+        "the running tournament is ended and its card given back"
+    );
+    let again = server::carrom::tournaments::end_interrupted(&server.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        (again.abandoned, again.refunded),
+        (0, 0),
+        "a second boot changes nothing"
+    );
+    assert_eq!(
+        server.room_cards(&t.tokens[0]).await,
+        before,
+        "the restart cost the host nothing"
+    );
+    let refunds: Vec<(String, String, i64)> = sqlx::query_as(
+        "select idempotency_key, reason, delta_room_cards from ledger where delta_room_cards > 0 \
+         and reason = 'room_refund'",
+    )
+    .fetch_all(&server.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        refunds,
+        vec![(
+            format!("room:{}:tournament:{}:refund", t.room_id, view.id),
+            "room_refund".to_owned(),
+            1
+        )]
+    );
+    let (status, ended): (String, Option<String>) =
+        sqlx::query_as("select status, ended from tournaments where id = $1::uuid")
+            .bind(&view.id)
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (status.as_str(), ended.as_deref()),
+        ("abandoned", Some("server_restart"))
+    );
+
+    // A member reconnecting finds the room as the database has it.
+    let mut member = server.socket_new_app(&t.tokens[1]).await;
+    let lobby = member
+        .until("room_update", |m| matches!(m, ServerMsg::RoomUpdate { .. }))
+        .await;
+    assert!(matches!(
+        lobby,
+        ServerMsg::RoomUpdate {
+            kind: Some(carrom_core::wire::RoomKind::Tournament),
+            ..
+        }
+    ));
+    let shown = newest_cup(&mut member, "the abandoned tournament", |_| true).await;
+    assert_eq!(
+        (shown.id.as_str(), shown.status, shown.ended),
+        (
+            view.id.as_str(),
+            TournamentStatus::Abandoned,
+            Some(TournamentEnded::ServerRestart)
+        ),
+        "with its results so far, and why it stopped"
+    );
+
+    // The host can start a new one, on a new card.
+    let mut host = server.socket_new_app(&t.tokens[0]).await;
+    host.send(&ClientMsg::RoomStart {
+        room_id: t.room_id.clone(),
+        mode: None,
+    })
+    .await;
+    let next = newest_cup(&mut host, "a new tournament", |v| {
+        v.status == TournamentStatus::Running
+    })
+    .await;
+    assert_ne!(next.id, view.id);
+    assert_eq!(server.room_cards(&t.tokens[0]).await, before - 1);
+    server.stop().await;
+}
