@@ -718,8 +718,9 @@ fn the_record_is_written_at_the_start_and_after_every_decided_match_ever_newer()
 }
 
 #[test]
-fn a_tied_board_sends_the_better_seed_through() {
-    let mut hub = room_of(4);
+fn a_tied_board_sends_the_better_seed_through_and_its_ending_names_only_them() {
+    // Three: the bye's holder is free to watch the one match of round 1.
+    let mut hub = room_of(3);
     let (_, out) = started(&mut hub, 0);
     let view = cup(&out, 1).unwrap();
     let dealt = deal_all(&mut hub, &view, 10);
@@ -729,18 +730,52 @@ fn a_tied_board_sends_the_better_seed_through() {
         .find(|m| m.status == MatchStatus::Playing)
         .unwrap()
         .clone();
-    let match_id = Uuid::parse_str(m.match_id.as_deref().unwrap()).unwrap();
-    let out = hub.finish(match_id, vec![0, 1], EndReason::Finished, 20);
+    let (a, b) = (m.a.unwrap(), m.b.unwrap());
+    let players = [holder(&live, a), holder(&live, b)];
+    let watcher = (1..=3).find(|n| !players.contains(n)).unwrap();
+    let match_id = m.match_id.clone().unwrap();
+    assert!(
+        matches!(
+            to(&spectate(&mut hub, watcher, &match_id, 15), watcher).first(),
+            Some(ServerMsg::SpectateSnapshot { .. })
+        ),
+        "the bye's holder watches the match"
+    );
+    let id = Uuid::parse_str(&match_id).unwrap();
+    let out = hub.finish(id, vec![0, 1], EndReason::Finished, 20);
     let view = cup(&out, 1).unwrap();
     let result = view.rounds[0]
         .iter()
         .find(|x| x.match_id == m.match_id)
         .and_then(|x| x.result.clone())
         .unwrap();
+    let better = a.min(b);
     assert_eq!(
         result.winner,
-        Some(m.a.unwrap().min(m.b.unwrap())),
+        Some(better),
         "a knockout needs one winner; seeds are random, so the better seed is a fair coin"
+    );
+    // Seat 0 is the bracket's a.
+    let through = vec![u8::from(better == b)];
+    for n in players {
+        assert_eq!(
+            game_over_of(&out, n).map(|(winners, _)| winners),
+            Some(through.clone()),
+            "each player's result names the one the bracket sends through, or both would \
+             read a win and the app would tell the other they went through"
+        );
+    }
+    let watched = to(&out, watcher).into_iter().find_map(|msg| match msg {
+        ServerMsg::Spectated { event, .. } => match *event {
+            ServerMsg::GameOver { winners, .. } => Some(winners),
+            _ => None,
+        },
+        _ => None,
+    });
+    assert_eq!(
+        watched,
+        Some(through),
+        "its watchers hear the same one winner, not a tie that sends nobody through"
     );
 }
 
