@@ -389,7 +389,9 @@ single-elimination knockout among everyone in it, on one room card.
   closes with one player ready is a walkover, with none nobody goes
   through. Each match is an ordinary 1v1 room match of kind `Tournament`, on
   the room's rules version and mode, so it settles like a friendly. A shared
-  win (a tied Freestyle board) sends the better seed through.
+  win (a tied Freestyle board) sends the better seed through, and the
+  match's `game_over` names only that one (`one_through`), for its players
+  and watchers alike: the app words "You go through" from `game_over`.
 - **Leaving withdraws.** `DELETE /rooms/{id}` always leaves a tournament
   room. Leaving, opening or joining another room, or being taken out for
   another rules version resigns a live match of theirs, decides an open gate

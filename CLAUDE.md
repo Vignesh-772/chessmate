@@ -258,7 +258,10 @@ make something feel faster — render optimistically and reconcile instead.
 - **A tournament room runs many matches; `room_in_play` is a friendly's.**
   A tournament's card is keyed `room:{room}:tournament:{id}`, the id minted
   at `room_start` and kept until a tournament starts with it, like a
-  friendly's pending match. `why_not_cup` is its `why_not_start`, asked
+  friendly's pending match (`PendingCup`). The ledger replays a key whoever
+  posts it, so an id is reused only by the host it was minted for or once
+  its card is known paid; otherwise a new host would be charged to the old
+  one. `why_not_cup` is its `why_not_start`, asked
   before the charge and again after. Membership changes reach the bracket
   only through `cup_member_left`, from every place a member is taken out of
   a lobby (`sync_room`'s diff, a move to another lobby, `evict_other_rules`),
