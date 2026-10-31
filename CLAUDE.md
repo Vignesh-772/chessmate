@@ -241,8 +241,8 @@ make something feel faster — render optimistically and reconcile instead.
   strike first (`strike_until` in `carrom_ws_test`).
 - **What a carrom match pays is its `MatchKind`, never `room_id`** (owner,
   21 October 2026). Only quick match pays anything. A friendly room's match,
-  and a tournament's once they exist, is recorded and its `match_results`
-  rows are written empty, so a late `game_over` and a second settlement
+  and a tournament's, is recorded and its `match_results` rows are written
+  empty, so a late `game_over` and a second settlement
   find nothing to pay. The room's scoreboard lives in the hub and still
   counts it. A tournament is played in a room too, which is why `room_id`
   cannot be the test.
@@ -255,6 +255,27 @@ make something feel faster — render optimistically and reconcile instead.
   and `playable` is the one rule for player counts. A `room_start` mode is
   for that game only: it waits on the lobby (`start_mode`) through the
   charge and is cleared when the game starts.
+- **A tournament room runs many matches; `room_in_play` is a friendly's.**
+  A tournament's card is keyed `room:{room}:tournament:{id}`, the id minted
+  at `room_start` and kept until a tournament starts with it, like a
+  friendly's pending match. `why_not_cup` is its `why_not_start`, asked
+  before the charge and again after. Membership changes reach the bracket
+  only through `cup_member_left`, from every place a member is taken out of
+  a lobby (`sync_room`'s diff, a move to another lobby, `evict_other_rules`),
+  so `sync_room` takes `now`. Tournament messages go only to sockets that
+  named `features=tournaments` (`hub::Features`); the rules version cannot
+  say which screens an app has.
+- **The `tournaments` flag must be written `false` in the live document
+  before this server deploys.** Unknown flags are on, and the live document
+  predates the flag. A fresh document writes it false (`flag::OFF_BY_DEFAULT`).
+- **A restart abandons running tournaments and refunds their cards**
+  (`tournaments::end_interrupted`, called in `main` before serving). A second
+  instance booting against the same database ends the first's: deploys wait
+  until `GET /admin/rooms` says `tournaments_running: 0`.
+- **Building with `CARGO_PROFILE_DEV_DEBUG=0` on this Mac needs
+  `CARGO_PROFILE_DEV_STRIP=none` too.** Cargo strips when debug info is off,
+  and the stripped proc-macro dylibs fail to load ("mis-aligned LINKEDIT
+  string pool"), which surfaces as sqlx missing its derives.
 - **`carrom-core` is a path dependency on `../carrom-guys/core-rs`.** Its
   `wire.rs` is mirrored by the Unity client, so change it there, never by
   redefining its types here.
