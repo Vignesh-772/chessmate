@@ -362,7 +362,7 @@ fn client_secret_ok(secret: &str, client_id: &str) -> bool {
     let mut validation = jsonwebtoken::Validation::new(Algorithm::ES256);
     validation.set_audience(&["https://appleid.apple.com"]);
     validation.set_issuer(&[TEAM]);
-    let Ok(data) = jsonwebtoken::decode::<Value>(secret, &key, &validation) else {
+    let Ok(data) = server::auth::jwt_crypto::decode::<Value>(secret, &key, &validation) else {
         return false;
     };
     let kid_ok = jsonwebtoken::decode_header(secret)
@@ -495,7 +495,7 @@ fn apple_token(subject: &str, nonce: Option<&str>, audience: &str) -> String {
     let mut header = Header::new(Algorithm::RS256);
     header.kid = Some("test-key-1".to_owned());
     let key = EncodingKey::from_rsa_pem(include_bytes!("fixtures/test_signing_key.pem")).unwrap();
-    jsonwebtoken::encode(&header, &claims, &key).unwrap()
+    server::auth::jwt_crypto::encode(&header, &claims, &key).unwrap()
 }
 
 /// A fresh sign-in with Apple for `subject`: token and raw nonce.

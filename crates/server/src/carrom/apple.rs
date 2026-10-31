@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::auth::jwt_crypto;
 use crate::auth::verifier::{
     self, APPLE_JWKS_URL, Jwks, NoncedIdentity, OidcVerifier, VerifyError,
 };
@@ -325,7 +326,7 @@ impl Apple {
             aud: CLIENT_SECRET_AUDIENCE,
             sub: client_id,
         };
-        match jsonwebtoken::encode(&header, &claims, &secret.key) {
+        match jwt_crypto::encode(&header, &claims, &secret.key) {
             Ok(jwt) => Some(jwt),
             Err(error) => {
                 tracing::error!(%error, "could not sign Apple's client secret");

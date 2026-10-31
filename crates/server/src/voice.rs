@@ -6,10 +6,11 @@
 //! contained change — see ADR 0001's note on avoiding a proprietary SDK.
 
 use chrono::{Duration, Utc};
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::jwt::AgeBracket;
+use crate::auth::jwt_crypto::encode;
 
 /// What a participant may do in a room.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -243,7 +244,8 @@ mod tests {
 
     #[test]
     fn the_token_is_signed_with_the_api_secret() {
-        use jsonwebtoken::{DecodingKey, Validation, decode};
+        use crate::auth::jwt_crypto::decode;
+        use jsonwebtoken::{DecodingKey, Validation};
         let token = livekit()
             .token("g", "u", "n", AgeBracket::Adult, true)
             .unwrap();
