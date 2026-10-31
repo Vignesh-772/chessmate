@@ -158,7 +158,9 @@ pub enum Effect {
         tournament_id: Uuid,
     },
     /// Write the tournament down (`tournaments`), unless a newer version of
-    /// it is already there. Nothing comes back.
+    /// it is already there. Nothing comes back. Unlike the other effects it
+    /// is carried out where it stands, before the messages after it are sent,
+    /// so the `tournament_update` that shows a result never outruns its record.
     RecordTournament(Box<TournamentRecord>),
 }
 
