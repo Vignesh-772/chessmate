@@ -13,7 +13,10 @@ use uuid::Uuid;
 
 use super::CarromState;
 use super::config::flag;
-use super::hub::{CarromHub, ChargeResult, ConnId, Effect, FinishedMatch, Out, RoomClosed, Timing};
+use super::hub::{
+    CarromHub, ChargeResult, ConnId, Effect, FinishedMatch, Out, RoomClosed, Timing,
+    TournamentRecord,
+};
 use super::progress::{self, Settled};
 use super::{rooms, store, tournaments};
 
@@ -160,17 +163,32 @@ async fn apply(state: &CarromState, mut out: Vec<Out>, mut finished: Vec<Finishe
                     out.extend(hub.tournament_charged(room_id, tournament_id, result, now_ms()));
                     finished.extend(hub.take_finished());
                 }
-                Effect::RecordTournament(record) => {
-                    if let Err(error) = tournaments::record(&state.db, &record).await {
-                        tracing::error!(%error, tournament = %record.id, "could not record a tournament");
-                    }
-                }
+                Effect::RecordTournament(record) => record_tournament(state, &record).await,
                 Effect::TouchRoom { room_id } => touch_room(state, room_id).await,
                 Effect::LeaveRoom { room_id, user } => {
                     out.extend(leave_room(state, room_id, user).await);
                 }
             }
         }
+    }
+}
+
+/// Writes a tournament down, trying twice more on a failure. Its last write
+/// is the record a champion's trophy is counted from, and a tournament the
+/// database still has running is abandoned by the next restart.
+async fn record_tournament(state: &CarromState, record: &TournamentRecord) {
+    let mut failure = None;
+    for wait_ms in [0, 250, 1_000] {
+        if wait_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+        }
+        match tournaments::record(&state.db, record).await {
+            Ok(()) => return,
+            Err(error) => failure = Some(error),
+        }
+    }
+    if let Some(error) = failure {
+        tracing::error!(%error, tournament = %record.id, status = ?record.status, "could not record a tournament");
     }
 }
 
