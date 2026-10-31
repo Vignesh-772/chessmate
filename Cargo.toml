@@ -14,6 +14,15 @@ repository = "https://github.com/REPLACE_ME/chessmate"
 # wildcard dependencies — cargo-deny flags those, and rightly so.
 chess-core = { path = "crates/chess-core", version = "0.1.0" }
 protocol   = { path = "crates/protocol", version = "0.1.0" }
+# Carrom Guys' rules, physics and wire types. A sibling repository rather than a
+# workspace member: the Unity client's C# twin is kept in step with it there,
+# and it must stay buildable on its own. See docs/adr/0011-multi-app-server.md.
+carrom-core = { path = "../carrom-guys/core-rs", version = "0.1.0" }
+# Rules version 1, frozen: the core every app released before rules versions
+# plays. The server runs each match, room and Journey claim on its own
+# version's core (carrom-guys ADR 0006), so those apps keep playing. The crate
+# sits one level down so its embedded tables are the frozen copies beside it.
+carrom-core-v1 = { path = "../carrom-guys/core-rs-v1/core-rs", version = "0.1.0" }
 
 shakmaty   = "0.30"
 serde      = { version = "1", features = ["derive"] }

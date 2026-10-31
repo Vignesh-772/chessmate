@@ -35,6 +35,22 @@ allow = [
     "GPL-3.0-or-later",     # shakmaty. Expected and fine while we do not ship the server.
 ]
 
+# Our own unpublished crates are not checked against the list above.
+#
+# This exists for Carrom Guys' cores: `carrom-core`, its rules and wire types,
+# and `carrom-core-v1`, rules version 1 frozen beside it, which the server
+# links by path from its sibling repository (ADR 0011; carrom-guys ADR 0006).
+# They are ours, `publish = false`, and licensed `LicenseRef-Proprietary` — an id
+# that means nothing to an allow-list, and adding it to `allow` would wave
+# through any third-party crate that happened to declare the same string.
+# `ignore` only applies to crates that cannot have come from a registry, so a
+# dependency arriving from crates.io is still checked in full; AGPL still cannot
+# get in this way. Revisit if carrom-core is ever published anywhere, or if a
+# private registry is added to `registries` below.
+[licenses.private]
+ignore = true
+registries = []
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

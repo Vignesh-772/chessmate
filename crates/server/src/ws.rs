@@ -272,20 +272,41 @@ fn to_wire(event: Event, players: Option<Players>) -> Wire {
 }
 
 /// Everyone currently connected, so the hub's outbound messages can be routed.
+///
+/// Each socket is tagged with its own id. A phone that reconnects opens the
+/// new socket before the old one is noticed dead, so the old socket's teardown
+/// arrives *after* the new registration. Removing by player alone would
+/// unregister the new socket, and the player would then receive nothing.
 #[derive(Default)]
-pub struct Connections(Mutex<HashMap<Uuid, mpsc::UnboundedSender<Wire>>>);
+pub struct Connections(Mutex<HashMap<Uuid, (u64, mpsc::UnboundedSender<Wire>)>>);
+
+static NEXT_SOCKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl Connections {
-    async fn add(&self, player: Uuid, tx: mpsc::UnboundedSender<Wire>) {
-        self.0.lock().await.insert(player, tx);
+    /// Registers a socket, replacing any older one, and returns its id.
+    async fn add(&self, player: Uuid, tx: mpsc::UnboundedSender<Wire>) -> u64 {
+        let socket = NEXT_SOCKET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.lock().await.insert(player, (socket, tx));
+        socket
     }
 
-    async fn remove(&self, player: Uuid) {
-        self.0.lock().await.remove(&player);
+    /// Unregisters this socket if it is still the player's current one, and
+    /// says whether it was. A socket already replaced removes nothing.
+    async fn remove(&self, player: Uuid, socket: u64) -> bool {
+        let mut connections = self.0.lock().await;
+        if connections
+            .get(&player)
+            .is_some_and(|(id, _)| *id == socket)
+        {
+            connections.remove(&player);
+            true
+        } else {
+            false
+        }
     }
 
     async fn send(&self, player: Uuid, message: Wire) {
-        if let Some(tx) = self.0.lock().await.get(&player) {
+        if let Some((_, tx)) = self.0.lock().await.get(&player) {
             let _ = tx.send(message);
         }
     }
@@ -306,7 +327,7 @@ impl Connections {
     async fn deliver(&self, messages: Vec<(Uuid, Wire)>) {
         let connections = self.0.lock().await;
         for (to, message) in messages {
-            if let Some(tx) = connections.get(&to) {
+            if let Some((_, tx)) = connections.get(&to) {
                 // A closed channel means they went away between the hub
                 // deciding and us delivering, which is normal.
                 let _ = tx.send(message);
@@ -429,7 +450,7 @@ async fn serve(socket: WebSocket, state: AppState, player: Uuid) {
     };
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Wire>();
-    state.live.connections.add(player, tx).await;
+    let socket = state.live.connections.add(player, tx).await;
 
     // Anything already in progress is resumed before the first client message,
     // so a reconnect redraws the board without having to ask.
@@ -470,9 +491,13 @@ async fn serve(socket: WebSocket, state: AppState, player: Uuid) {
     }
 
     writer.abort();
-    state.live.connections.remove(player).await;
-    let notices = state.live.hub.lock().await.disconnected(player, now_ms());
-    dispatch(&state, notices).await;
+    // Only the player's current socket leaving is the player leaving. A
+    // replaced socket closing late must neither unregister its successor nor
+    // start a disconnect grace against a player who is still here.
+    if state.live.connections.remove(player, socket).await {
+        let notices = state.live.hub.lock().await.disconnected(player, now_ms());
+        dispatch(&state, notices).await;
+    }
     settle_finished(&state).await;
 }
 

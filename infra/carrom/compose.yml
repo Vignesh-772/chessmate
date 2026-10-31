@@ -1,0 +1,94 @@
+# What Carrom runs on the shared API host, beside ChessMate (and Trace & Write).
+#
+# Its own compose project, database and cache: nothing here reads or writes
+# ChessMate's containers or volumes. The one shared piece is ChessMate's Caddy,
+# which already owns ports 80/443; the carrom service joins chessmate_default
+# so that Caddy can reach it as carrom-server-1 (see Caddyfile.block).
+#
+# The multi-app binary always boots chess too and migrates whatever
+# DATABASE_URL names, so chess here points at an empty database in Carrom's own
+# Postgres, and Caddy only lets /carrom/* through.
+
+name: carrom
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: carrom
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # For the chess half of the binary, never reachable from outside. The
+      # carrom database is created by the server on first boot.
+      POSTGRES_DB: chess_unused
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U carrom -d chess_unused"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    command: ["valkey-server", "--save", "", "--appendonly", "no", "--maxmemory", "32mb"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  # Not called "server": compose gives every container its service name as a
+  # DNS alias on each network it joins, and on chessmate_default "server" is
+  # what ChessMate's Caddy proxies to. A second "server" there would take a
+  # share of chess traffic.
+  carrom:
+    image: ${IMAGE}
+    container_name: carrom-server-1
+    restart: unless-stopped
+    depends_on:
+      postgres: {condition: service_healthy}
+      valkey: {condition: service_healthy}
+    environment:
+      DATABASE_URL: postgres://carrom:${POSTGRES_PASSWORD}@postgres:5432/chess_unused
+      DATABASE_URL_CARROM: postgres://carrom:${POSTGRES_PASSWORD}@postgres:5432/carrom
+      VALKEY_URL: redis://valkey:6379
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET_CARROM: ${JWT_SECRET_CARROM}
+      # The Android app mints Google ID tokens for the WEB client of the
+      # carrom-guys Firebase project.
+      CARROM_GOOGLE_CLIENT_IDS: ${CARROM_GOOGLE_CLIENT_IDS:-}
+      # Enables /carrom/v1/admin. Unset means no admin endpoints at all.
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      # Origins the hosted admin dashboard may call /carrom/v1/admin/* from.
+      # Empty means the dashboard's own two Firebase Hosting origins.
+      CARROM_ADMIN_ORIGINS: ${CARROM_ADMIN_ORIGINS:-}
+      # Play Games sign-in: the carrom-guys web OAuth client. Either unset
+      # means the provider is not configured.
+      CARROM_PLAY_GAMES_CLIENT_ID: ${CARROM_PLAY_GAMES_CLIENT_ID:-}
+      CARROM_PLAY_GAMES_CLIENT_SECRET: ${CARROM_PLAY_GAMES_CLIENT_SECRET:-}
+      # Sign in with Apple: the bundle id turns it on. The team's key makes
+      # Apple's tokens revocable on account deletion, which Apple requires;
+      # without it the server warns at boot.
+      CARROM_APPLE_AUDIENCES: ${CARROM_APPLE_AUDIENCES:-}
+      CARROM_APPLE_TEAM_ID: ${CARROM_APPLE_TEAM_ID:-}
+      CARROM_APPLE_KEY_ID: ${CARROM_APPLE_KEY_ID:-}
+      CARROM_APPLE_PRIVATE_KEY: ${CARROM_APPLE_PRIVATE_KEY:-}
+      # Friendly-room voice: ChessMate's LiveKit project today, under carrom's
+      # own names. Any of the three unset means no voice.
+      CARROM_LIVEKIT_URL: ${CARROM_LIVEKIT_URL:-}
+      CARROM_LIVEKIT_API_KEY: ${CARROM_LIVEKIT_API_KEY:-}
+      CARROM_LIVEKIT_API_SECRET: ${CARROM_LIVEKIT_API_SECRET:-}
+      RUST_LOG: server=info,tower_http=warn
+    expose: ["8080"]
+    networks: [default, chessmate]
+    # A small box shared with two other apps: a runaway here must not starve them.
+    mem_limit: 384m
+
+networks:
+  chessmate:
+    name: chessmate_default
+    external: true
+
+volumes:
+  pgdata:

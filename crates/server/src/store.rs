@@ -48,23 +48,44 @@ pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::Error> {
 /// A fresh database must serve a working config rather than an error: the
 /// client fails open, and so should we.
 pub async fn load_config(pool: &PgPool) -> Result<AppConfig, StoreError> {
-    let row: Option<(serde_json::Value,)> =
-        sqlx::query_as("select document from app_config where id = 1")
-            .fetch_optional(pool)
-            .await?;
-
-    match row {
-        None => Ok(AppConfig::default()),
-        Some((document,)) => serde_json::from_value(document)
-            .map_err(|e| StoreError::Corrupt(format!("app_config.document: {e}"))),
-    }
+    load_document(pool).await
 }
 
 /// Writes the config document and bumps its version.
 pub async fn save_config(pool: &PgPool, config: &AppConfig) -> Result<AppConfig, StoreError> {
     let mut next = config.clone();
     next.config_version = config.config_version + 1;
-    let document = serde_json::to_value(&next)
+    save_document(pool, next.config_version, &next).await?;
+    Ok(next)
+}
+
+/// Reads whichever app's document the `app_config` row holds.
+///
+/// Every app's database has the same one-row table (ADR 0011); what differs is
+/// the document's shape, which is the type parameter.
+pub async fn load_document<T>(pool: &PgPool) -> Result<T, StoreError>
+where
+    T: serde::de::DeserializeOwned + Default,
+{
+    let row: Option<(serde_json::Value,)> =
+        sqlx::query_as("select document from app_config where id = 1")
+            .fetch_optional(pool)
+            .await?;
+
+    match row {
+        None => Ok(T::default()),
+        Some((document,)) => serde_json::from_value(document)
+            .map_err(|e| StoreError::Corrupt(format!("app_config.document: {e}"))),
+    }
+}
+
+/// Replaces the `app_config` row. The caller has already bumped the version.
+pub async fn save_document<T: serde::Serialize>(
+    pool: &PgPool,
+    version: i64,
+    document: &T,
+) -> Result<(), StoreError> {
+    let document = serde_json::to_value(document)
         .map_err(|e| StoreError::Corrupt(format!("serialising config: {e}")))?;
 
     sqlx::query(
@@ -75,12 +96,11 @@ pub async fn save_config(pool: &PgPool, config: &AppConfig) -> Result<AppConfig,
                 document = excluded.document,
                 updated_at = now()",
     )
-    .bind(next.config_version)
+    .bind(version)
     .bind(&document)
     .execute(pool)
     .await?;
-
-    Ok(next)
+    Ok(())
 }
 
 // ---- accounts -----------------------------------------------------------
@@ -318,8 +338,11 @@ fn to_user(row: (Uuid, String, String, String, bool)) -> Result<User, StoreError
 
 // ---- refresh tokens -----------------------------------------------------
 
-pub async fn store_refresh(
-    pool: &PgPool,
+/// Stores a new refresh token. Takes any executor so a sign-in that changes
+/// other things too (carrom's link-code redeem) can issue inside its own
+/// transaction.
+pub async fn store_refresh<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     user_id: Uuid,
     token: &RefreshToken,
 ) -> Result<Uuid, StoreError> {
@@ -332,7 +355,7 @@ pub async fn store_refresh(
     .bind(user_id)
     .bind(&token.hash)
     .bind(token.expires_at)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(id)
 }
@@ -875,7 +898,7 @@ const ROOM_TTL_MINUTES: i64 = 30;
 ///
 /// No `0`, `O`, `1`, `I` or `L`: these codes get read aloud and typed in by
 /// hand, and those five are where that goes wrong.
-const CODE_ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+pub(crate) const CODE_ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 
 fn new_code(rng: &mut impl rand::Rng) -> String {
     (0..5)
@@ -2251,6 +2274,20 @@ pub async fn request_deletion(pool: &PgPool, user_id: Uuid) -> Result<bool, Stor
         .execute(pool)
         .await?;
     Ok(done.rows_affected() > 0)
+}
+
+/// When the account asked to be deleted, while it waits out the grace
+/// period; None for an account that did not ask, or no longer exists.
+pub async fn deletion_requested_at(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> Result<Option<DateTime<Utc>>, StoreError> {
+    let row: Option<(Option<DateTime<Utc>>,)> =
+        sqlx::query_as("select deletion_requested_at from users where id = $1")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.and_then(|(at,)| at))
 }
 
 /// Cancels a pending deletion. Returns true if there was one to cancel.

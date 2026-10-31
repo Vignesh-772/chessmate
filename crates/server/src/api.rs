@@ -10,10 +10,10 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::auth::jwt::{ACCESS_TOKEN_TTL, AgeBracket, Jwt, RefreshToken};
+use crate::auth::jwt::{ACCESS_TOKEN_TTL, Jwt};
 use crate::auth::verifier::{DeviceVerifier, OidcVerifier, VerifiedIdentity, VerifyError};
 use crate::config::{self, AppConfig, Gate, Platform};
-use crate::store::{self, RefreshOutcome, StoreError};
+use crate::store::{self, StoreError};
 
 /// The identity providers this deployment is configured for.
 ///
@@ -68,79 +68,137 @@ pub struct AppState {
     pub config: std::sync::Arc<crate::config_source::ConfigService>,
 }
 
+/// ChessMate's HTTP surface, at every prefix it is served under.
+///
+/// The same routes answer at `/v1` and at `/chess/v1` (ADR 0011). `/v1` is not
+/// deprecated in any sense that lets it be removed: it is compiled into every
+/// build already in the stores, and those cannot be recalled. Both prefixes are
+/// one set of routes nested twice, so they cannot drift apart.
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
-        .route("/v1/app-config", get(app_config).put(put_config))
-        .route("/v1/auth/exchange", post(exchange))
-        .route("/v1/auth/refresh", post(refresh))
-        .route("/v1/me", get(me).delete(delete_account))
+        .nest("/v1", chess_routes())
+        .nest("/chess/v1", chess_routes())
+        .with_state(state)
+}
+
+fn chess_routes() -> Router<AppState> {
+    Router::new()
+        .route("/app-config", get(app_config).put(put_config))
+        .route("/auth/exchange", post(exchange))
+        .route("/auth/refresh", post(refresh))
+        .route("/me", get(me).delete(delete_account))
         .route(
-            "/v1/account/deletion-requests",
+            "/account/deletion-requests",
             post(request_account_deletion).layer(site_cors()),
         )
-        .route("/v1/auth/link", post(link_account))
-        .route("/v1/auth/email/link", post(link_email))
-        .route("/v1/auth/email/sign-in", post(sign_in_with_email))
-        .route("/v1/me/name", post(rename_account))
-        .route("/v1/profile/me", get(my_profile))
-        .route("/v1/profile/{id}", get(profile))
-        .route("/v1/games/{id}", get(game_detail))
-        .route("/v1/history", get(history))
-        .route("/v1/rooms", post(create_room))
-        .route("/v1/rooms/join", post(join_room))
-        .route("/v1/rooms/{id}", axum::routing::delete(cancel_room))
+        .route("/auth/link", post(link_account))
+        .route("/auth/email/link", post(link_email))
+        .route("/auth/email/sign-in", post(sign_in_with_email))
+        .route("/me/name", post(rename_account))
+        .route("/profile/me", get(my_profile))
+        .route("/profile/{id}", get(profile))
+        .route("/games/{id}", get(game_detail))
+        .route("/history", get(history))
+        .route("/rooms", post(create_room))
+        .route("/rooms/join", post(join_room))
+        .route("/rooms/{id}", axum::routing::delete(cancel_room))
         .route(
-            "/v1/tournaments",
+            "/tournaments",
             get(list_tournaments).post(create_tournament),
         )
-        .route("/v1/tournaments/{id}", get(tournament_detail))
-        .route(
-            "/v1/tournaments/join-by-code",
-            post(join_tournament_by_code),
-        )
-        .route("/v1/tournaments/{id}/join", post(join_tournament))
-        .route("/v1/tournaments/{id}/ready", post(set_ready))
-        .route("/v1/tournaments/{id}/leave", post(leave_tournament))
-        .route("/v1/leaderboard", get(leaderboard))
-        .route(
-            "/v1/local-games",
-            get(list_local_games).post(sync_local_games),
-        )
-        .route("/v1/push/register", post(register_push))
-        .route("/v1/push/forget", post(forget_push))
-        .route("/v1/ws", get(crate::ws::handler))
-        .route("/v1/moderation/block", post(block))
-        .route("/v1/moderation/report", post(report))
-        .route("/v1/voice/token", post(voice_token))
-        .with_state(state)
+        .route("/tournaments/{id}", get(tournament_detail))
+        .route("/tournaments/join-by-code", post(join_tournament_by_code))
+        .route("/tournaments/{id}/join", post(join_tournament))
+        .route("/tournaments/{id}/ready", post(set_ready))
+        .route("/tournaments/{id}/leave", post(leave_tournament))
+        .route("/leaderboard", get(leaderboard))
+        .route("/local-games", get(list_local_games).post(sync_local_games))
+        .route("/push/register", post(register_push))
+        .route("/push/forget", post(forget_push))
+        .route("/ws", get(crate::ws::handler))
+        .route("/moderation/block", post(block))
+        .route("/moderation/report", post(report))
+        .route("/voice/token", post(voice_token))
 }
 
 // ---- errors -------------------------------------------------------------
 
+#[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
     code: &'static str,
     message: String,
+    /// Fields an error documents beside `error` and `message`, such as
+    /// carrom's `409 locked {needs}`.
+    details: serde_json::Map<String, serde_json::Value>,
 }
 
 impl ApiError {
-    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             status,
             code,
             message: message.into(),
+            details: serde_json::Map::new(),
         }
+    }
+
+    /// The machine-readable code, for a caller that reacts to one error
+    /// differently (carrom remembers a Play Games identity across the age
+    /// gate).
+    #[must_use]
+    pub(crate) fn code(&self) -> &'static str {
+        self.code
+    }
+
+    /// Adds a field to the error body. `error` and `message` cannot be
+    /// replaced this way: every client reads those two.
+    #[must_use]
+    pub(crate) fn with(mut self, key: &str, value: impl Into<serde_json::Value>) -> Self {
+        if key != "error" && key != "message" {
+            self.details.insert(key.to_owned(), value.into());
+        }
+        self
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (
-            self.status,
-            Json(serde_json::json!({ "error": self.code, "message": self.message })),
-        )
-            .into_response()
+        let mut body = self.details;
+        body.insert("error".to_owned(), self.code.into());
+        body.insert("message".to_owned(), self.message.into());
+        (self.status, Json(serde_json::Value::Object(body))).into_response()
+    }
+}
+
+/// A JSON request body whose rejection is an [`ApiError`]. axum's own
+/// `Json` answers a malformed body with plain text, which a client that
+/// reads every error as `{error, message}` cannot parse. The status stays
+/// axum's: 400 for bad syntax, 415 for a missing content type, 422 for JSON
+/// of the wrong shape.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ApiJson<T>(pub T);
+
+impl<T, S> axum::extract::FromRequest<S> for ApiJson<T>
+where
+    Json<T>: axum::extract::FromRequest<S, Rejection = axum::extract::rejection::JsonRejection>,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(
+        request: axum::extract::Request,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        match Json::<T>::from_request(request, state).await {
+            Ok(Json(value)) => Ok(Self(value)),
+            Err(rejection) => Err(ApiError::new(
+                rejection.status(),
+                "bad_request",
+                rejection.body_text(),
+            )),
+        }
     }
 }
 
@@ -336,84 +394,32 @@ impl From<store::User> for UserView {
     }
 }
 
+/// The account machinery, pointed at chess's database, signer and verifiers.
+fn accounts(state: &AppState) -> crate::accounts::Accounts<'_> {
+    crate::accounts::Accounts {
+        db: &state.db,
+        jwt: &state.jwt,
+        verifiers: &state.verifiers,
+        // A second provider under an address both issuers verified is the
+        // same person, so it joins the account the first one made instead of
+        // starting another (migration 0011).
+        email_joining: crate::accounts::EmailJoining::Verified,
+    }
+}
+
 async fn exchange(
     State(state): State<AppState>,
     Json(request): Json<ExchangeRequest>,
 ) -> Result<Json<Session>, ApiError> {
-    let identity = state
-        .verifiers
-        .verify(&request.provider, &request.token)
-        .map_err(|e| match e {
-            VerifyError::UnknownProvider(p) => ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "unknown_provider",
-                format!("no verifier for `{p}`"),
-            ),
-            other => ApiError::new(StatusCode::UNAUTHORIZED, "bad_identity", other.to_string()),
-        })?;
-
-    let existing =
-        store::user_for_identity(&state.db, &identity.provider, &identity.subject).await?;
-
-    // A second provider under an address both issuers verified is the same
-    // person, so it joins the account the first one made instead of starting
-    // another. Only Google and Apple addresses take part: see migration 0011.
-    let joined = match (&existing, &identity.verified_email) {
-        (None, Some(email)) => match store::user_for_verified_email(&state.db, email).await? {
-            Some(user) => {
-                store::link_identity(&state.db, user.id, &identity.provider, &identity.subject)
-                    .await?;
-                Some(user)
-            }
-            None => None,
-        },
-        _ => None,
-    };
-
-    let user = match existing.or(joined) {
-        Some(user) => user,
-        None => {
-            // First sight of this identity: the age gate must be answered now.
-            // Defaulting it would be choosing on a child's behalf.
-            let bracket = request
-                .age_bracket
-                .as_deref()
-                .and_then(AgeBracket::parse)
-                .ok_or_else(|| {
-                    ApiError::new(
-                        StatusCode::BAD_REQUEST,
-                        "age_bracket_required",
-                        "a new account must state its age bracket",
-                    )
-                })?;
-
-            // A generated name rather than "Player". A leaderboard and a game
-            // history full of identical names is unreadable, and it makes the
-            // account read as a placeholder rather than as yours.
-            let name = request
-                .display_name
-                .clone()
-                .filter(|n| !n.trim().is_empty())
-                .or_else(|| identity.display_name.clone())
-                .unwrap_or_else(|| store::generated_display_name(&mut rand::rng()));
-
-            store::create_user_with_identity(
-                &state.db,
-                &name,
-                bracket,
-                &identity.provider,
-                &identity.subject,
-            )
-            .await?
-        }
-    };
-
-    if let Some(email) = &identity.verified_email {
-        store::remember_verified_email(&state.db, &identity.provider, &identity.subject, email)
-            .await?;
-    }
-
-    issue_session(&state, user).await
+    let signed_in = accounts(&state)
+        .exchange(crate::accounts::Credentials {
+            provider: &request.provider,
+            token: &request.token,
+            age_bracket: request.age_bracket.as_deref(),
+            display_name: request.display_name.as_deref(),
+        })
+        .await?;
+    session(&state, signed_in).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -425,65 +431,24 @@ async fn refresh(
     State(state): State<AppState>,
     Json(request): Json<RefreshRequest>,
 ) -> Result<Json<Session>, ApiError> {
-    let now = Utc::now();
-    match store::rotate_refresh(&state.db, &request.refresh_token, now).await? {
-        RefreshOutcome::Rejected => Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "invalid_refresh_token",
-            "sign in again",
-        )),
-        RefreshOutcome::Reused { user_id } => {
-            tracing::warn!(%user_id, "refresh token reuse: revoked the whole chain");
-            Err(ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                "refresh_token_reused",
-                "this session was ended for safety; sign in again",
-            ))
-        }
-        RefreshOutcome::Rotated { user_id, token } => {
-            let user = store::user(&state.db, user_id).await?.ok_or_else(|| {
-                ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "sign in again")
-            })?;
-            let access = state
-                .jwt
-                .issue_access(user.id, user.age_bracket, user.is_guest, now)
-                .map_err(|e| {
-                    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string())
-                })?;
-            let view = view_of(&state, user).await?;
-            Ok(Json(Session {
-                access_token: access,
-                refresh_token: token,
-                expires_in: ACCESS_TOKEN_TTL.num_seconds(),
-                user: view,
-            }))
-        }
-    }
+    let signed_in = accounts(&state).refresh(&request.refresh_token).await?;
+    session(&state, signed_in).await
 }
 
 async fn issue_session(state: &AppState, user: store::User) -> Result<Json<Session>, ApiError> {
-    // Signing in is how a deleted account comes back. Here rather than in each
-    // sign-in handler because this is the one place all of them meet, and a
-    // way back that only works down some of the routes is worse than none.
-    //
-    // Safe against a stale token: refresh tokens were destroyed by the
-    // deletion, so reaching this line means the account was proved again.
-    if store::cancel_deletion(&state.db, user.id).await? {
-        tracing::info!(user = %user.id, "account restored inside the grace period");
-    }
+    let signed_in = accounts(state).issue(user, false).await?;
+    session(state, signed_in).await
+}
 
-    let now = Utc::now();
-    let access = state
-        .jwt
-        .issue_access(user.id, user.age_bracket, user.is_guest, now)
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()))?;
-    let refresh = RefreshToken::generate(now);
-    store::store_refresh(&state.db, user.id, &refresh).await?;
-    let view = view_of(state, user).await?;
-
+/// Chess's JSON shape for a session.
+async fn session(
+    state: &AppState,
+    signed_in: crate::accounts::SignedIn,
+) -> Result<Json<Session>, ApiError> {
+    let view = view_of(state, signed_in.user).await?;
     Ok(Json(Session {
-        access_token: access,
-        refresh_token: refresh.secret,
+        access_token: signed_in.access_token,
+        refresh_token: signed_in.refresh_token,
         expires_in: ACCESS_TOKEN_TTL.num_seconds(),
         user: view,
     }))
@@ -628,6 +593,20 @@ async fn voice_token(
     }))
 }
 
+/// The HTTP answer to a token we will not accept.
+///
+/// `wrong_app` is its own code so a client pointed at the wrong prefix learns
+/// that, instead of refreshing and signing in again in a loop that can never
+/// succeed (ADR 0011).
+pub(crate) fn token_rejection(error: &crate::auth::jwt::TokenError) -> ApiError {
+    match error {
+        crate::auth::jwt::TokenError::WrongApp { .. } => {
+            ApiError::new(StatusCode::UNAUTHORIZED, "wrong_app", error.to_string())
+        }
+        other => ApiError::new(StatusCode::UNAUTHORIZED, "invalid_token", other.to_string()),
+    }
+}
+
 /// Pulls the caller's user id out of the bearer token.
 fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError> {
     let token = headers
@@ -641,7 +620,7 @@ fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError>
         .jwt
         .verify_access(token)
         .map(|claims| claims.sub)
-        .map_err(|e| ApiError::new(StatusCode::UNAUTHORIZED, "invalid_token", e.to_string()))
+        .map_err(|e| token_rejection(&e))
 }
 
 /// The caller's user id, or the reason we will not serve them.
@@ -659,7 +638,7 @@ fn caller(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError> {
     let claims = state
         .jwt
         .verify_access(token)
-        .map_err(|e| ApiError::new(StatusCode::UNAUTHORIZED, "invalid_token", e.to_string()))?;
+        .map_err(|e| token_rejection(&e))?;
     Ok(claims.sub)
 }
 
@@ -1654,34 +1633,9 @@ async fn link_account(
     Json(body): Json<LinkAccount>,
 ) -> Result<Json<UserView>, ApiError> {
     let me = caller(&state, &headers)?;
-
-    let identity = state
-        .verifiers
-        .verify(&body.provider, &body.token)
-        .map_err(|e| match e {
-            // The provider is real but this deployment has no credentials for
-            // it. Say that, rather than implying the token was bad.
-            VerifyError::UnknownProvider(name) => ApiError::new(
-                StatusCode::NOT_IMPLEMENTED,
-                "provider_not_configured",
-                format!("{name} sign-in is not set up on this server yet"),
-            ),
-            other => ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                "bad_identity_token",
-                other.to_string(),
-            ),
-        })?;
-
-    store::link_identity(&state.db, me, &identity.provider, &identity.subject).await?;
-    if let Some(email) = &identity.verified_email {
-        store::remember_verified_email(&state.db, &identity.provider, &identity.subject, email)
-            .await?;
-    }
-
-    let user = store::user(&state.db, me).await?.ok_or_else(|| {
-        ApiError::new(StatusCode::UNAUTHORIZED, "no_such_user", "unknown account")
-    })?;
+    let user = accounts(&state)
+        .link(me, &body.provider, &body.token)
+        .await?;
     Ok(Json(view_of(&state, user).await?))
 }
 

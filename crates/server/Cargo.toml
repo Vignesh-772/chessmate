@@ -27,6 +27,8 @@ http-body-util = "0.1"
 [dependencies]
 chess-core = { workspace = true }
 protocol = { workspace = true }
+carrom-core = { workspace = true }
+carrom-core-v1 = { workspace = true }
 
 axum = { version = "0.8", features = ["ws"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
@@ -40,12 +42,24 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "macros", "migrate", "uuid", "chrono", "json"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-# rust_crypto rather than aws_lc_rs: pure Rust, no C toolchain, and one fewer
-# licence to justify in deny.toml.
-jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto", "use_pem"] }
+# With no crypto backend: auth/jwt_crypto.rs installs our own. `rust_crypto`
+# still links p256 0.13 and crypto-bigint 0.5 (RUSTSEC-2026-0387), and
+# `aws_lc_rs` is C, with a licence deny.toml does not allow.
+jsonwebtoken = { version = "11", default-features = false, features = ["use_pem"] }
 rand = "0.9"
-sha2 = "0.10"
+# `oid` names SHA-256 inside RS256's PKCS#1 v1.5 signatures (auth/jwt_crypto.rs).
+sha2 = { version = "0.10", features = ["oid"] }
+# HS256 sessions (auth/jwt_crypto.rs) and the link-code hashes
+# (carrom/link_codes.rs), at the version sha2 0.10 pairs with.
+hmac = "0.12"
 base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 redis = { version = "1", features = ["tokio-comp"] }
 argon2 = "0.5.3"
+# ECDSA P-256: AdMob's server-side-verification signatures (carrom/ads.rs) and
+# ES256 (auth/jwt_crypto.rs). `pkcs8` parses the DER public keys Google
+# publishes and Apple's .p8 signing keys.
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+# RS256 (auth/jwt_crypto.rs): Google's and Apple's id tokens, and the Google
+# service-account assertion. See deny.toml on RUSTSEC-2023-0071.
+rsa = "0.9"

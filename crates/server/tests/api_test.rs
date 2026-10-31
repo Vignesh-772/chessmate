@@ -1313,7 +1313,7 @@ fn id_token(provider: &str, sub: &str, email: &str, verified: bool) -> String {
     let key =
         jsonwebtoken::EncodingKey::from_rsa_pem(include_bytes!("fixtures/test_signing_key.pem"))
             .expect("fixture key");
-    jsonwebtoken::encode(&header, &claims, &key).expect("should sign")
+    server::auth::jwt_crypto::encode(&header, &claims, &key).expect("should sign")
 }
 
 fn exchange(provider: &str, token: String) -> Request<Body> {
@@ -1368,6 +1368,70 @@ async fn an_unverified_address_never_joins_an_existing_account() {
     assert_ne!(
         google["user"]["id"], apple["user"]["id"],
         "joining on an address nobody verified would hand one person's account to another"
+    );
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn a_provider_joining_an_account_is_not_asked_its_age_again() {
+    let db = TestDb::create().await;
+    let app = router(state_with_providers(db.pool.clone()));
+
+    let (status, google) = call(
+        &app,
+        exchange("google", id_token("google", "g-1", "ada@example.com", true)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{google}");
+    let (status, apple) = call(
+        &app,
+        post_json(
+            "/v1/auth/exchange",
+            serde_json::json!({
+                "provider": "apple",
+                "token": id_token("apple", "a-1", "ada@example.com", true),
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        (status, &apple["user"]["id"]),
+        (StatusCode::OK, &google["user"]["id"]),
+        "the age gate is for a new account; joining one that answered it must not ask again: \
+         {apple}"
+    );
+    db.drop_it().await;
+}
+
+#[tokio::test]
+async fn a_linked_providers_verified_address_is_remembered_for_the_next_provider() {
+    let db = TestDb::create().await;
+    let app = router(state_with_providers(db.pool.clone()));
+    let (me, token) = guest(&app, DEVICE_ID).await;
+
+    let (status, linked) = call(
+        &app,
+        post_json_as(
+            "/v1/auth/link",
+            &token,
+            serde_json::json!({
+                "provider": "apple",
+                "token": id_token("apple", "a-1", "ada@example.com", true),
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{linked}");
+    let (status, google) = call(
+        &app,
+        exchange("google", id_token("google", "g-1", "ada@example.com", true)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{google}");
+    assert_eq!(
+        google["user"]["id"].as_str(),
+        Some(me.to_string().as_str()),
+        "an address recorded by linking must join the next provider to that account: {google}"
     );
     db.drop_it().await;
 }

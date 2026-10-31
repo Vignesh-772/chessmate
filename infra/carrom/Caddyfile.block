@@ -1,0 +1,22 @@
+
+# Carrom Guys (infra/carrom). Only Carrom's routes: the binary also carries
+# chess over an empty database, and answering /v1 here would let a chess build
+# pointed at the wrong host create accounts nobody can find.
+api.vickyapp.in {
+    encode gzip
+
+    handle /carrom/* {
+        reverse_proxy carrom-server-1:8080 {
+            flush_interval -1
+        }
+    }
+
+    handle {
+        respond "Not found" 404
+    }
+
+    log {
+        output stdout
+        format console
+    }
+}
