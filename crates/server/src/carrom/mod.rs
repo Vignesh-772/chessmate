@@ -37,6 +37,7 @@ pub mod shop;
 pub mod social;
 pub mod store;
 pub mod support;
+pub mod tournaments;
 pub mod versions;
 pub mod voice;
 pub mod ws;

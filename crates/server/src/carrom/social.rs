@@ -61,7 +61,7 @@ async fn are_friends(pool: &PgPool, a: Uuid, b: Uuid) -> Result<bool, ApiError> 
     Ok(yes)
 }
 
-type PersonRow = (Uuid, String, String, Option<String>);
+type PersonRow = (Uuid, String, String, Option<String>, i64);
 type RequestRow = (i64, String, String, Option<String>, DateTime<Utc>);
 type NotificationRow = (
     i64,
@@ -78,8 +78,11 @@ pub async fn list(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let me = current_user(&state, &headers).await?.id;
+    // Trophies are counted from the tournaments each friend won.
     let friends: Vec<PersonRow> = sqlx::query_as(
-        "select u.id, u.public_id, u.display_name, p.avatar from friendships f join users u on u.id = f.friend_id \
+        "select u.id, u.public_id, u.display_name, p.avatar, \
+                (select count(*) from tournaments t where t.champion_id = u.id and t.status = 'finished') \
+         from friendships f join users u on u.id = f.friend_id \
          left join profiles p on p.user_id = u.id where f.user_id = $1 order by u.display_name",
     )
     .bind(me)
@@ -104,9 +107,10 @@ pub async fn list(
     .map_err(db)?;
     let hub = state.live.hub.lock().await;
     Ok(Json(json!({
-        "friends": friends.into_iter().map(|(id, public_id, name, avatar)| json!({
+        "friends": friends.into_iter().map(|(id, public_id, name, avatar, trophies)| json!({
             "public_id": public_id, "name": name, "avatar": avatar,
             "online": hub.is_online(id), "playing": hub.is_playing(id),
+            "tournament_trophies": trophies,
         })).collect::<Vec<_>>(),
         "requests_in": incoming.into_iter().map(|(id, public_id, name, avatar, at)| json!({
             "id": id, "public_id": public_id, "name": name, "avatar": avatar, "created_at": at,
@@ -341,15 +345,15 @@ pub async fn invite(
             "you can invite your friends",
         ));
     }
-    let room: Option<(String,)> = sqlx::query_as(
-        "select code from rooms where id = $1 and status = 'open' and $2 = any(members)",
+    let room: Option<(String, String)> = sqlx::query_as(
+        "select code, kind from rooms where id = $1 and status = 'open' and $2 = any(members)",
     )
     .bind(room_id)
     .bind(me.id)
     .fetch_optional(&state.db)
     .await
     .map_err(db)?;
-    let Some((code,)) = room else {
+    let Some((code, kind)) = room else {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "no_such_room",
@@ -362,7 +366,9 @@ pub async fn invite(
         "room_invite",
         "Room invite",
         &format!("{} invited you to room {code}", me.display_name),
-        json!({"room_id": room_id, "code": code}),
+        // The app says "tournament" before following it; an older one is
+        // refused at the join with words that tell it to update.
+        json!({"room_id": room_id, "code": code, "kind": kind}),
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)
