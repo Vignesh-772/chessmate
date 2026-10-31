@@ -26,7 +26,7 @@ use super::versions::{Rules, Table};
 
 mod tournament;
 
-use tournament::{Tournament, Watch};
+use tournament::{PendingCup, Tournament, Watch};
 pub use tournament::{TournamentRecord, abandoned_view};
 
 /// One WebSocket connection. Connections are keyed by this, never by user:
@@ -410,8 +410,8 @@ struct Lobby {
     starting: bool,
     match_id: Option<Uuid>,
     /// A tournament room's next tournament, as `pending_match` is a friendly
-    /// room's next match: its id (the card's key) and who was charged for it.
-    pending_cup: Option<(Uuid, Uuid)>,
+    /// room's next match.
+    pending_cup: Option<PendingCup>,
     /// The tournament running in it.
     cup: Option<Box<Tournament>>,
     /// The last one to end, shown until the host starts another.
