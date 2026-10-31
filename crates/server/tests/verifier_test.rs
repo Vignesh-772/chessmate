@@ -6,8 +6,9 @@
 //! what makes this worth having rather than a mock that agrees with itself.
 
 use chrono::{Duration, Utc};
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::Serialize;
+use server::auth::jwt_crypto::encode;
 use server::auth::verifier::{Jwks, OidcVerifier, VerifyError};
 
 const ISSUER: &str = "https://accounts.google.com";

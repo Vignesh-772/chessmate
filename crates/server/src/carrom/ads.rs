@@ -224,7 +224,7 @@ impl SsvVerifier {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(&key_id)
-            .copied()
+            .cloned()
             .ok_or(SsvError::UnknownKey(key_id))?;
         // Web-safe base64; padding varies, so it is stripped and not required.
         let der = base64::engine::general_purpose::URL_SAFE_NO_PAD

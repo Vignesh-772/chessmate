@@ -74,7 +74,7 @@ impl ServiceAccountTokens {
         }
 
         let now = chrono::Utc::now().timestamp();
-        let assertion = jsonwebtoken::encode(
+        let assertion = crate::auth::jwt_crypto::encode(
             &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256),
             &Claims {
                 iss: &self.account.client_email,

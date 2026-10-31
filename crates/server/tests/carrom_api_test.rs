@@ -22,7 +22,7 @@ const VOICE_SECRET: &str = "a-livekit-secret-long-enough-for-tests";
 fn voice_claims(token: &str) -> serde_json::Value {
     let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
     validation.validate_aud = false;
-    jsonwebtoken::decode::<serde_json::Value>(
+    server::auth::jwt_crypto::decode::<serde_json::Value>(
         token,
         &jsonwebtoken::DecodingKey::from_secret(VOICE_SECRET.as_bytes()),
         &validation,
