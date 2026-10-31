@@ -111,7 +111,8 @@ make something feel faster — render optimistically and reconcile instead.
   as `display_name` on *both* exchanges, because the age-gated retry is the one
   that creates the account. Apple is iOS-only and is offered wherever Google is
   (sign-in sheet and profile linking): offering Google without it is an App
-  Review rejection. The server reads `APPLE_CLIENT_IDS`, which is the bundle id.
+  Review rejection. The server reads `APPLE_CLIENT_IDS`, which is the bundle id
+  (chess's only: carrom's Apple sign-in has its own `CARROM_APPLE_*`).
 - **Google and Apple sign-ins join on a verified email, nothing weaker.** A new
   Google or Apple identity whose issuer verified its address joins the one
   account already holding that address (`identities.verified_email`, migration
@@ -119,6 +120,12 @@ make something feel faster — render optimistically and reconcile instead.
   email provider's addresses never take part: nothing verifies them, so a
   password account made with somebody else's address could otherwise claim
   their Google sign-in. Two existing accounts sharing an address are left alone.
+  This is chess's rule, not the platform's: each app names its own
+  `accounts::EmailJoining` when it builds its `Accounts` (chess `Verified`,
+  carrom `Never`), and the verifiers only report the address. A joining
+  identity skips the age gate (its account answered it), so the join is
+  decided in `Accounts::admit`, before the gate. `migrations_carrom/0012`
+  copies the column to keep `identities` chess's shape; carrom never fills it.
 - **iOS push needs an APNs key in Firebase, not just the entitlement.**
   `Runner.entitlements` carries `aps-environment` and the App ID has the
   capability, but FCM cannot reach an iPhone until an APNs auth key is uploaded
@@ -190,6 +197,133 @@ make something feel faster — render optimistically and reconcile instead.
   game; `allGames()` merges the server's copy on top of it, keyed by the id
   this device chose, and `HistoryEntry.fromLocal` mirrors the server's history
   query exactly so a game does not change how it reads on the day it syncs.
+
+- **This server serves two apps** (ADR 0011). Chess answers at `/v1` and
+  `/chess/v1`, which are one route table nested twice, and carrom answers at
+  `/carrom/v1`. Every session token carries `aud`, and each app signs with its
+  own secret. A chess token with no `aud` is pre-platform and still means
+  chess. Never share a table between the two databases. The platform tables
+  in `migrations_carrom/0001` must match chess's column for column, and
+  `carrom_db_test` fails until a chess change to them is copied across.
+- **`jsonwebtoken` rejects any token with an `aud` unless the audience is
+  configured.** `Jwt::verify_access` turns that check off and compares `aud`
+  itself. Otherwise the pre-platform, audience-less chess tokens and the new
+  ones cannot both be accepted.
+- **sqlx 0.9 refuses SQL built at runtime.** `query(&format!(..))` does not
+  compile. Build `'static` SQL with `concat!` (see `carrom/store.rs`'s
+  `room_columns!`), or wrap a vetted string in `sqlx::AssertSqlSafe`.
+- **Carrom money moves only by ledger insert.** A trigger applies each entry
+  to `wallets`, and the wallet's CHECKs refuse overdrafts, so never `update
+  wallets` directly. Every entry needs a unique `idempotency_key`. A
+  client-chosen key must be prefixed with the user id first.
+- **The carrom hub is pure and keyed by connection id.** It never reads a
+  clock or awaits. Anything that needs the database leaves it as
+  `Out::Effect` and comes back as an event. Both gateways tag each socket
+  with its own id. A late teardown of a replaced socket must never
+  unregister its successor (`chess_reconnect_test` guards chess's).
+- **Axum middleware must not hold a borrow of the request across an
+  `.await`.** `Body` is not `Sync`, and the resulting "FromFn is not a
+  Service" error does not say that. Copy what you need out of the request
+  first.
+- **Carrom progression locks the player's `progress` row first** (`carrom/
+  progress.rs`), then writes the ledger, which locks the wallet. Keep that
+  order, and lock several players' rows sorted by id, or two requests will
+  deadlock. The row is made on first use: a test that edits it directly must
+  read `/progress` first, or its `update` touches nothing.
+- **Progression grants are ledger entries, including ones worth no money.**
+  Their key is api.md's with the account inserted (`levelup:{user}:{L}`),
+  and the progression reasons may post zero coins and cards. Anything that
+  lists the ledger as coin history filters those out.
+- **A carrom game won by a quit is void.** A quit is a seat that left
+  before its 3rd strike (`SeatStats::left`); when every loser quit, the
+  winners get nothing, not even win coins (`progress::is_void`, checked in
+  `live::settle`). A socket test that wants a paid win must have the loser
+  strike first (`strike_until` in `carrom_ws_test`).
+- **What a carrom match pays is its `MatchKind`, never `room_id`** (owner,
+  21 October 2026). Only quick match pays anything. A friendly room's match,
+  and a tournament's once they exist, is recorded and its `match_results`
+  rows are written empty, so a late `game_over` and a second settlement
+  find nothing to pay. The room's scoreboard lives in the hub and still
+  counts it. A tournament is played in a room too, which is why `room_id`
+  cannot be the test.
+- **A room card is charged under the id of the match it pays for**
+  (`room:{room}:match:{match}`). The hub mints that id and keeps it on the
+  lobby until a match starts with it. Never key a charge on a count kept in
+  the hub: the count restarts at 0 with the server, so the next game
+  replays a key that was already paid and starts free. Anything that can
+  refuse a start belongs in `why_not_start`, which runs before the charge,
+  and `playable` is the one rule for player counts. A `room_start` mode is
+  for that game only: it waits on the lobby (`start_mode`) through the
+  charge and is cleared when the game starts.
+- **`carrom-core` is a path dependency on `../carrom-guys/core-rs`.** Its
+  `wire.rs` is mirrored by the Unity client, so change it there, never by
+  redefining its types here.
+- **Carrom plays every rules version still in players' hands, each on its
+  own core** (carrom-guys ADR 0006; owner, 21 October 2026: old apps must
+  keep working). `carrom-core-v1` (`../carrom-guys/core-rs-v1/core-rs`) is
+  rules 1, frozen; `carrom-core` is the newest. Every match, quick-match
+  queue, room and Journey claim belongs to one version, and an app that
+  names none plays 1. Only `carrom/versions.rs` names a core other than
+  `carrom-core`: deal through `Rules::deal`, play through `Table`, replay
+  claims through `Rules::replay_stage`, and count players with
+  `Rules::supports`, never `== 2 || == 4` (rules 1 has no three-player
+  game; rules 2 deals 3 in Freestyle only). Messages are written with
+  `carrom-core`'s types and a frozen core's values cross through their JSON,
+  which `a_rules_one_game_reads_the_same_in_the_newest_types` guards. Tests
+  must never depend on two versions playing a shot alike or apart: check
+  each against its own crate and assert which crate played by its
+  `RULES_VERSION` (`Table::played_by`, a claim's `rules`). The image needs
+  `core-rs-v1/` copied too (`infra/carrom/ship.sh`).
+- **A match speaks only to sockets of its own version** (`present`). An app
+  updated mid-game reconnects on another version: it gets
+  `rules_mismatch` instead of `state_resume`, its seat stays away until the
+  grace forfeits it, and nothing of the match is sent to it. A lobby member
+  on another version leaves the room through `Effect::LeaveRoom`, at
+  connect, at sync, or when the room's game they sat in ends.
+- **Carrom's server config is its database, never Remote Config** (owner's
+  call, 4 October 2026). Remote Config is the app's, for settings only the
+  app uses. The rules the server plays by are edited on the admin dashboard
+  (`/carrom/v1/admin/config`), which refuses a save from a stale version.
+- **A Play Games server auth code redeems once, at Google.** A first sign-in
+  spends it before learning the account is new, so the `age_bracket_required`
+  answer remembers the player for the retry (`PlayGames::await_age`). Any
+  other retry needs a fresh code from the app.
+- **Google's token endpoint answers 400 for our mistakes too.** Only
+  `invalid_grant` is the player's code. `unauthorized_client`,
+  `invalid_request` and the like mean this server is misconfigured, so
+  `play_games.rs` classifies by the `error` field, not the status. Google's
+  body goes to the log and never into a client's `message`.
+- **Carrom accounts are linked, never merged** (carrom-guys ADR 0008).
+  Only a link-code redeem moves an identity, and only off an account with
+  no progress (`carrom::account::attach` with `may_move`); `/auth/link`
+  still answers `identity_taken`. Carrom's `/auth/exchange` answers `410
+  account_deleted` for an account waiting to be deleted unless the request
+  says `restore` (absent: false for `device`, true otherwise), so a linked
+  phone's launch cannot undo a deletion made on another. Chess restores on
+  every sign-in: `exchange_verified` passes true, carrom calls
+  `exchange_restoring`.
+- **Sign in with Apple is not in carrom's `Verifiers`.** They would take an
+  Apple token without its nonce. The nonce is spent only by a request that
+  succeeds, so every refusal that leaves it good for a retry (the age gate,
+  410, `identity_taken`) is answered first (`Accounts::admit`) and the spend
+  comes just before the session or the link.
+- **Lock a carrom account's `users` row before its `link_codes`, and `for
+  no key update`.** Every insert that names the account (an event, a code, a
+  refresh token) takes a key-share lock on that row, so a `for update` there
+  deadlocks with a code being cancelled. Judging a guess holds the code's row
+  first and then only takes key-share on the account (its lock event), which
+  `no key update` never waits for.
+- **A link-code guess is counted before it is judged** (`Limits::admit`) and
+  handed back if right. Counting only after the database said "wrong" lets a
+  burst sent at once pass every limit, the server-wide one included, which is
+  what bounds guessing a six-character code.
+- **AdMob signs the percent-decoded query, and signs every publisher's
+  callbacks with the same keys.** `SsvVerifier` follows Tink's
+  `RewardedAdsVerifier` (`java.net.URI#getQuery`). It reads `ad_unit`,
+  `custom_data` and `transaction_id` from the signed content, never from
+  the URL again. It credits only `ads.rewarded_ad_units`; an empty list
+  credits any unit and logs a warning. A ticket's `expires_at` ends both
+  its place in the daily cap and its redemption.
 
 ## Working in this repo
 

@@ -204,20 +204,16 @@ pub enum RemoteConfigError {
     Http(#[from] reqwest::Error),
     #[error("google refused the token request: {0}")]
     Token(String),
+    #[error(transparent)]
+    Auth(#[from] crate::google_auth::GoogleAuthError),
     #[error("remote config returned {0}")]
     Status(reqwest::StatusCode),
 }
 
-struct AccessToken {
-    value: String,
-    expires_at: Instant,
-}
-
 /// Reads the configuration out of Firebase Remote Config.
 pub struct RemoteConfig {
-    account: ServiceAccount,
+    tokens: crate::google_auth::ServiceAccountTokens,
     http: reqwest::Client,
-    token: RwLock<Option<AccessToken>>,
 }
 
 impl RemoteConfig {
@@ -225,79 +221,26 @@ impl RemoteConfig {
     /// If the service account JSON cannot be parsed.
     pub fn new(service_account_json: &str) -> Result<Self, RemoteConfigError> {
         let account: ServiceAccount = serde_json::from_str(service_account_json)?;
+        let http = reqwest::Client::new();
         Ok(Self {
-            account,
-            http: reqwest::Client::new(),
-            token: RwLock::new(None),
+            tokens: crate::google_auth::ServiceAccountTokens::new(
+                account,
+                "https://www.googleapis.com/auth/firebase.remoteconfig",
+                http.clone(),
+            ),
+            http,
         })
     }
 
     #[must_use]
     pub fn project_id(&self) -> &str {
-        &self.account.project_id
+        &self.tokens.account().project_id
     }
 
-    /// A Google access token, minted from the service account and reused.
-    ///
-    /// Tokens last an hour; treated as expiring five minutes early so a request
-    /// cannot go out holding one that dies in flight.
+    /// A Google access token for Remote Config, minted and cached by the
+    /// shared service-account flow.
     async fn access_token(&self) -> Result<String, RemoteConfigError> {
-        if let Some(token) = self.token.read().await.as_ref()
-            && token.expires_at > Instant::now()
-        {
-            return Ok(token.value.clone());
-        }
-
-        #[derive(serde::Serialize)]
-        struct Claims<'a> {
-            iss: &'a str,
-            scope: &'a str,
-            aud: &'a str,
-            exp: i64,
-            iat: i64,
-        }
-
-        let now = chrono::Utc::now().timestamp();
-        let assertion = jsonwebtoken::encode(
-            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256),
-            &Claims {
-                iss: &self.account.client_email,
-                scope: "https://www.googleapis.com/auth/firebase.remoteconfig",
-                aud: "https://oauth2.googleapis.com/token",
-                exp: now + 3600,
-                iat: now,
-            },
-            &jsonwebtoken::EncodingKey::from_rsa_pem(self.account.private_key.as_bytes())?,
-        )?;
-
-        #[derive(Deserialize)]
-        struct TokenResponse {
-            access_token: String,
-            expires_in: u64,
-        }
-
-        let response = self
-            .http
-            .post("https://oauth2.googleapis.com/token")
-            .form(&[
-                ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
-                ("assertion", &assertion),
-            ])
-            .send()
-            .await?;
-
-        if !response.status().is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(RemoteConfigError::Token(body));
-        }
-
-        let token: TokenResponse = response.json().await?;
-        let value = token.access_token.clone();
-        *self.token.write().await = Some(AccessToken {
-            value: token.access_token,
-            expires_at: Instant::now() + Duration::from_secs(token.expires_in.saturating_sub(300)),
-        });
-        Ok(value)
+        Ok(self.tokens.get().await?)
     }
 
     /// # Errors
@@ -326,13 +269,16 @@ impl RemoteConfig {
         // one.
         let url = format!(
             "https://firebaseremoteconfig.googleapis.com/v1/projects/{}/namespaces/firebase-server/remoteConfig",
-            self.account.project_id
+            self.tokens.account().project_id
         );
         let response = self
             .http
             .get(&url)
             .bearer_auth(token)
-            .header("Accept-Encoding", "gzip")
+            // No `Accept-Encoding: gzip`: reqwest is built without its gzip
+            // feature, so it would hand the compressed bytes to the JSON
+            // decoder and every read would fail with "error decoding response
+            // body". The template is a few KB; plain is fine.
             .send()
             .await?;
 

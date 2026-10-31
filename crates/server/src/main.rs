@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use server::api::{AppState, Verifiers, router};
+use server::api::{AppState, Verifiers};
 use server::auth::jwt::Jwt;
 use server::auth::verifier::{
     self, APPLE_JWKS_URL, DeviceVerifier, GOOGLE_JWKS_URL, Jwks, OidcVerifier,
@@ -27,21 +27,21 @@ use tower_http::trace::TraceLayer;
 /// exactly like the lazy database pool above, and for the same reason: "the
 /// server is up" and "Google is reachable" are separate questions, and a server
 /// that refuses to start over the second one takes offline play down with it.
-async fn google_verifier() -> Option<Arc<OidcVerifier>> {
-    oidc_verifier(
-        "Google",
-        "GOOGLE_CLIENT_IDS",
-        GOOGLE_JWKS_URL,
-        OidcVerifier::google,
-    )
-    .await
+///
+/// `variable` names the list to read: each app has its own OAuth clients, so
+/// its own list (ADR 0011).
+async fn google_verifier(variable: &str) -> Option<Arc<OidcVerifier>> {
+    oidc_verifier("Google", variable, GOOGLE_JWKS_URL, OidcVerifier::google).await
 }
 
-/// Builds the Apple verifier, if this deployment has been given bundle ids.
+/// Builds ChessMate's Apple verifier, if this deployment has been given bundle
+/// ids.
 ///
-/// `APPLE_CLIENT_IDS` is the app's bundle id (`in.vickapp.chessmate`). App
+/// `APPLE_CLIENT_IDS` is ChessMate's bundle id (`in.vickapp.chessmate`). App
 /// Review requires Sign in with Apple beside Google on iOS (guideline 4.8), so
-/// a deployment serving the iOS app needs both set.
+/// a deployment serving the iOS app needs both set. Carrom's Apple sign-in is
+/// not this: it checks a nonce and has its own settings (`CARROM_APPLE_*`,
+/// `carrom::apple`).
 async fn apple_verifier() -> Option<Arc<OidcVerifier>> {
     oidc_verifier(
         "Apple",
@@ -55,11 +55,11 @@ async fn apple_verifier() -> Option<Arc<OidcVerifier>> {
 /// The shared half of [`google_verifier`] and [`apple_verifier`].
 async fn oidc_verifier(
     issuer: &str,
-    env: &str,
+    variable: &str,
     jwks_url: &str,
     build: fn(Vec<String>, Jwks) -> OidcVerifier,
 ) -> Option<Arc<OidcVerifier>> {
-    let audiences: Vec<String> = std::env::var(env)
+    let audiences: Vec<String> = std::env::var(variable)
         .unwrap_or_default()
         .split(',')
         .map(|id| id.trim().to_owned())
@@ -67,7 +67,7 @@ async fn oidc_verifier(
         .collect();
 
     if audiences.is_empty() {
-        tracing::warn!("{env} not set — {issuer} sign-in is disabled");
+        tracing::warn!("{variable} not set — {issuer} sign-in is disabled for it");
         return None;
     }
 
@@ -153,7 +153,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Chosen by CONFIG_SOURCE: the database, or Firebase Remote Config.
     let config_service = server::config_source::from_env(db.clone());
 
-    let google = google_verifier().await;
+    let google = google_verifier("GOOGLE_CLIENT_IDS").await;
     let apple = apple_verifier().await;
 
     // Signing keys rotate. Fetching them once at boot works for days and then
@@ -241,10 +241,142 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // each is that nothing is arriving.
     server::ws::spawn_caretaker(state.clone());
 
-    let app = router(state).layer(TraceLayer::new_for_http());
+    let carrom = carrom_state(state.admin_token.clone()).await;
+    let app = server::platform::router(state, Some(carrom)).layer(TraceLayer::new_for_http());
     let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     tracing::info!("chessmate server listening on {bind}");
-    axum::serve(listener, app).await?;
+    // With the peer's address: carrom's link codes count wrong guesses per
+    // address, and a request that did not come through Caddy has no
+    // X-Forwarded-For to say it.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
+}
+
+/// Carrom Guys: its own database, secret and Google clients (ADR 0011).
+///
+/// Nothing here can stop the server booting. The pool is lazy and a missing
+/// database or failed migration is logged and reported by
+/// `/carrom/v1/health`, as chess's are by `/health`.
+async fn carrom_state(admin_token: Option<String>) -> server::carrom::CarromState {
+    use server::carrom::{CarromState, db};
+
+    let url = std::env::var("DATABASE_URL_CARROM").unwrap_or_else(|_| db::DEFAULT_URL.to_owned());
+    if let Err(error) = db::ensure_database(&url).await {
+        tracing::error!(%error, "could not create the carrom database; create it by hand");
+    }
+    let pool = db::lazy_pool(&url).unwrap_or_else(|error| {
+        tracing::error!(%error, "DATABASE_URL_CARROM is not usable; falling back to the local default");
+        db::lazy_pool(db::DEFAULT_URL).expect("the default url parses")
+    });
+    match db::migrate(&pool).await {
+        Ok(()) => tracing::info!("carrom migrations up to date"),
+        Err(e) => tracing::error!(%e, "carrom migrations failed; /carrom/v1/health will report it"),
+    }
+
+    // Its own secret: a leaked chess key must not mint carrom sessions.
+    let secret = std::env::var("JWT_SECRET_CARROM").unwrap_or_else(|_| {
+        tracing::warn!("JWT_SECRET_CARROM is unset — using the development secret");
+        "carrom-development-secret-do-not-ship".to_owned()
+    });
+
+    let mut state = CarromState::new(pool.clone(), secret.as_bytes(), Duration::from_secs(60));
+    let google = google_verifier("CARROM_GOOGLE_CLIENT_IDS").await;
+    if let Some(verifier) = google.clone() {
+        tokio::spawn(verifier::refresh_forever(
+            verifier,
+            GOOGLE_JWKS_URL.to_owned(),
+            Duration::from_secs(60 * 60),
+        ));
+    }
+    state.verifiers = Arc::new(Verifiers {
+        google,
+        apple: None,
+        device: DeviceVerifier,
+    });
+    state.admin_token = admin_token;
+    state.admin_origins =
+        server::carrom::admin::origins(std::env::var("CARROM_ADMIN_ORIGINS").ok().as_deref());
+    // Play Games codes are checked with Google per sign-in, so there are no
+    // keys to fetch or refresh here, just the web client's id and secret.
+    state.play_games = server::carrom::play_games::PlayGames::from_env().map(Arc::new);
+    state.voice = server::carrom::voice::Voice::from_env().map(Arc::new);
+    state.store_verifier = store_verifier();
+    state.ads = ssv_verifier();
+    // Sign in with Apple: keys fetched now and hourly after (and on a key id
+    // we do not hold), as Google's are.
+    state.apple = server::carrom::apple::Apple::from_env().await.map(Arc::new);
+    if let Some(apple) = state.apple.clone() {
+        tokio::spawn(verifier::refresh_forever(
+            apple.verifier(),
+            apple.keys_url().to_owned(),
+            Duration::from_secs(60 * 60),
+        ));
+    }
+
+    // The same deletion promise as chess, on carrom's own accounts, with
+    // Apple's tokens revoked first.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60 * 60));
+            loop {
+                tick.tick().await;
+                match state.sweep_deletions().await {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        tracing::info!(count = n, "erased carrom accounts past their grace period")
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "could not sweep deleted carrom accounts")
+                    }
+                }
+            }
+        });
+    }
+
+    server::carrom::live::spawn_caretaker(state.clone());
+    state
+}
+
+/// `STORE_MODE=play` checks purchases with Google Play and needs
+/// `PLAY_PACKAGE_NAME` and `PLAY_SERVICE_ACCOUNT_JSON`. Anything else, or a
+/// Play setup that cannot be read, is the fake store, which only ever accepts
+/// `test-` tokens, so a misconfiguration cannot turn into free coins.
+fn store_verifier() -> Arc<dyn server::carrom::iap::StoreVerifier> {
+    use server::carrom::iap::{FakeStore, PlayStore};
+    if std::env::var("STORE_MODE").as_deref() != Ok("play") {
+        tracing::warn!("STORE_MODE is not play — purchases use the fake store (test- tokens only)");
+        return Arc::new(FakeStore);
+    }
+    let package = std::env::var("PLAY_PACKAGE_NAME").unwrap_or_default();
+    let account = std::env::var("PLAY_SERVICE_ACCOUNT_JSON").unwrap_or_default();
+    match PlayStore::new(package, &account) {
+        Ok(play) => Arc::new(play),
+        Err(error) => {
+            tracing::error!(%error, "PLAY_SERVICE_ACCOUNT_JSON is unusable — falling back to the fake store");
+            Arc::new(FakeStore)
+        }
+    }
+}
+
+/// `ADS_SSV_MODE=insecure-dev` accepts unsigned AdMob callbacks, for local runs
+/// only. Otherwise the keys are fetched now and hourly after (a minute after a
+/// failure), and whenever a callback names a key id we do not hold.
+fn ssv_verifier() -> Arc<server::carrom::ads::SsvVerifier> {
+    use server::carrom::ads::{SsvMode, SsvVerifier, refresh_forever};
+    if std::env::var("ADS_SSV_MODE").as_deref() == Ok("insecure-dev") {
+        tracing::warn!("ADS_SSV_MODE=insecure-dev — AdMob callbacks are NOT verified");
+        return Arc::new(SsvVerifier::new(SsvMode::InsecureDev));
+    }
+    let verifier = Arc::new(SsvVerifier::new(SsvMode::Verify));
+    tokio::spawn(refresh_forever(
+        verifier.clone(),
+        Duration::from_secs(60 * 60),
+    ));
+    verifier
 }

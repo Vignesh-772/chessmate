@@ -11,7 +11,10 @@ api.chessmate.vickyapp.in {
 
     # Caddy upgrades WebSocket connections through reverse_proxy without any
     # extra configuration, which is most of why it is here rather than nginx.
-    reverse_proxy server:8080 {
+    # By container name, not the service name: other apps on this host join
+    # chessmate_default too, and a compose service called "server" there
+    # (Trace & Write's is) answers to the same alias, splitting chess traffic.
+    reverse_proxy chessmate-server-1:8080 {
         flush_interval -1
     }
 

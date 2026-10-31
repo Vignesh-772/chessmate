@@ -6,8 +6,12 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode_header};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
+
+use crate::auth::jwt_crypto::decode;
 
 /// Who the token says this is, once we believe it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +50,11 @@ pub enum VerifyError {
     WrongAudience,
     #[error("the token has expired")]
     Expired,
+    /// The token's `nonce` claim is missing, or is not the hash of the nonce
+    /// the request sent. Without this check a token lifted from one sign-in
+    /// could be replayed into another.
+    #[error("the token was not issued for this request")]
+    WrongNonce,
     #[error("no verifier is configured for `{0}`")]
     UnknownProvider(String),
 }
@@ -74,6 +83,15 @@ struct IdTokenClaims {
     sub: String,
     #[serde(default)]
     name: Option<String>,
+    #[serde(flatten)]
+    email: EmailClaims,
+}
+
+/// The address claims, which Google's and Apple's tokens both carry. Read the
+/// same way from a plain and a nonced token: what an app does with the address
+/// is the app's rule (`accounts::EmailJoining`), not the verifier's.
+#[derive(Debug, Deserialize)]
+struct EmailClaims {
     #[serde(default)]
     email: Option<String>,
     /// Google sends a boolean here and Apple sends the string "true".
@@ -84,7 +102,7 @@ struct IdTokenClaims {
     is_private_email: Option<serde_json::Value>,
 }
 
-impl IdTokenClaims {
+impl EmailClaims {
     fn verified_email(&self) -> Option<String> {
         let truthy = |v: &Option<serde_json::Value>| match v {
             Some(serde_json::Value::Bool(b)) => *b,
@@ -95,6 +113,42 @@ impl IdTokenClaims {
         let relay = truthy(&self.is_private_email) || email.ends_with("@privaterelay.appleid.com");
         (truthy(&self.email_verified) && !relay && email.contains('@')).then_some(email)
     }
+}
+
+/// What a nonced token (Sign in with Apple) adds to [`IdTokenClaims`].
+#[derive(Debug, Deserialize)]
+struct NoncedClaims {
+    sub: String,
+    #[serde(default)]
+    nonce: Option<String>,
+    /// A string or a list; already checked against the configured audiences.
+    aud: serde_json::Value,
+    exp: i64,
+    #[serde(flatten)]
+    email: EmailClaims,
+}
+
+/// An identity from a token that carried a nonce, with what the caller needs
+/// to keep that nonce spent and to talk to the issuer about this sign-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoncedIdentity {
+    pub identity: VerifiedIdentity,
+    /// The audience the token was minted for (Apple: the app's bundle id),
+    /// which is the client id any later call to the issuer must name.
+    pub audience: String,
+    /// The token's `exp`, in Unix seconds: how long its nonce must stay spent.
+    pub expires_at: i64,
+}
+
+/// The `nonce` an issuer is asked to put in a token for `raw`: the lowercase
+/// hex SHA-256 of it. The app sends the raw nonce to us and only its hash to
+/// the issuer, so a token seen in transit does not reveal what to send.
+#[must_use]
+pub fn nonce_hash(raw: &str) -> String {
+    Sha256::digest(raw.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Verifies OpenID Connect identity tokens — Google and Sign in with Apple both
@@ -120,10 +174,11 @@ pub const GOOGLE_JWKS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
 /// under our control, so both are accepted.
 pub const GOOGLE_ISSUERS: [&str; 2] = ["https://accounts.google.com", "accounts.google.com"];
 
-/// Where Apple publishes the keys that sign Sign in with Apple id tokens.
+/// Where Apple publishes the keys that sign Sign in with Apple identity tokens.
 pub const APPLE_JWKS_URL: &str = "https://appleid.apple.com/auth/keys";
 
-/// Apple has one spelling, unlike Google.
+/// The one issuer of a Sign in with Apple identity token: Apple has one
+/// spelling, unlike Google.
 pub const APPLE_ISSUER: &str = "https://appleid.apple.com";
 
 /// Fetches a key set from an issuer's JWKS endpoint.
@@ -172,12 +227,16 @@ impl OidcVerifier {
         )
     }
 
-    /// A verifier for Sign in with Apple id tokens.
+    /// A verifier for Sign in with Apple identity tokens.
     ///
-    /// `audiences` is the app's **bundle id**: the native sign-in sheet mints
-    /// tokens for that, not for a Services ID, which only the web flow uses.
-    /// The token never carries a name — Apple hands the name to the app once,
-    /// on the first authorisation, and the app sends it as `display_name`.
+    /// `audiences` is the app's **bundle id** (and any other app of the team
+    /// that signs in here): the native sign-in sheet mints tokens for that, not
+    /// for a Services ID, which only the web flow uses. The token never carries
+    /// a name — Apple hands the name to the app once, on the first
+    /// authorisation, and the app sends it as `display_name`.
+    ///
+    /// ChessMate verifies these with [`OidcVerifier::verify`]. Carrom's carry
+    /// a nonce and are verified with [`OidcVerifier::verify_nonced`].
     #[must_use]
     pub fn apple(audiences: Vec<String>, keys: Jwks) -> Self {
         Self::new("apple", vec![APPLE_ISSUER.to_owned()], audiences, keys)
@@ -207,6 +266,57 @@ impl OidcVerifier {
     /// A [`VerifyError`] naming which check failed, so a misconfigured audience
     /// does not look like an attack in the logs.
     pub fn verify(&self, token: &str) -> Result<VerifiedIdentity, VerifyError> {
+        let claims: IdTokenClaims = self.claims(token)?;
+        Ok(VerifiedIdentity {
+            provider: self.provider.clone(),
+            verified_email: claims.email.verified_email(),
+            subject: claims.sub,
+            display_name: claims.name,
+        })
+    }
+
+    /// As [`OidcVerifier::verify`], for a token that must carry the nonce of
+    /// this request: its `nonce` claim must be [`nonce_hash`] of `raw_nonce`.
+    /// A token with no nonce fails, as does an empty `raw_nonce`. The name an
+    /// issuer may put in the token is dropped: it is never an account's name.
+    ///
+    /// # Errors
+    /// As [`OidcVerifier::verify`], and [`VerifyError::WrongNonce`].
+    pub fn verify_nonced(
+        &self,
+        token: &str,
+        raw_nonce: &str,
+    ) -> Result<NoncedIdentity, VerifyError> {
+        let claims: NoncedClaims = self.claims(token)?;
+        let expected = nonce_hash(raw_nonce);
+        if raw_nonce.is_empty() || claims.nonce.as_deref() != Some(expected.as_str()) {
+            return Err(VerifyError::WrongNonce);
+        }
+        let audience = match &claims.aud {
+            serde_json::Value::String(aud) => Some(aud.clone()),
+            serde_json::Value::Array(list) => list
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .find(|aud| self.audiences.iter().any(|ours| ours == aud))
+                .map(str::to_owned),
+            _ => None,
+        }
+        .ok_or(VerifyError::WrongAudience)?;
+        Ok(NoncedIdentity {
+            identity: VerifiedIdentity {
+                provider: self.provider.clone(),
+                verified_email: claims.email.verified_email(),
+                subject: claims.sub,
+                display_name: None,
+            },
+            audience,
+            expires_at: claims.exp,
+        })
+    }
+
+    /// Every check but the caller's own: key id, signature, issuer, audience
+    /// and expiry.
+    fn claims<T: DeserializeOwned>(&self, token: &str) -> Result<T, VerifyError> {
         let header = decode_header(token).map_err(|_| VerifyError::Malformed)?;
         let kid = header.kid.ok_or(VerifyError::Malformed)?;
 
@@ -227,7 +337,7 @@ impl OidcVerifier {
         validation.set_audience(&self.audiences);
         validation.leeway = 30;
 
-        let data = decode::<IdTokenClaims>(token, &key, &validation).map_err(|e| {
+        let data = decode::<T>(token, &key, &validation).map_err(|e| {
             use jsonwebtoken::errors::ErrorKind;
             match e.kind() {
                 ErrorKind::ExpiredSignature => VerifyError::Expired,
@@ -237,13 +347,7 @@ impl OidcVerifier {
                 _ => VerifyError::Malformed,
             }
         })?;
-
-        Ok(VerifiedIdentity {
-            provider: self.provider.clone(),
-            verified_email: data.claims.verified_email(),
-            subject: data.claims.sub,
-            display_name: data.claims.name,
-        })
+        Ok(data.claims)
     }
 }
 

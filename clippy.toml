@@ -1,0 +1,11 @@
+# jsonwebtoken is built with no crypto backend, and its fallback panics on
+# first use and then stays for the life of the process. The wrappers in
+# crates/server/src/auth/jwt_crypto.rs install the server's provider first.
+disallowed-methods = [
+    { path = "jsonwebtoken::encode", reason = "use server::auth::jwt_crypto::encode, which installs the crypto provider first" },
+    { path = "jsonwebtoken::decode", reason = "use server::auth::jwt_crypto::decode, which installs the crypto provider first" },
+    { path = "jsonwebtoken::crypto::sign", reason = "needs the provider auth::jwt_crypto installs; go through its encode" },
+    { path = "jsonwebtoken::crypto::verify", reason = "needs the provider auth::jwt_crypto installs; go through its decode" },
+    { path = "jsonwebtoken::jws::encode", reason = "needs the provider auth::jwt_crypto installs; add a wrapper there" },
+    { path = "jsonwebtoken::jws::decode", reason = "needs the provider auth::jwt_crypto installs; add a wrapper there" },
+]
