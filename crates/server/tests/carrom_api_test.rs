@@ -2050,3 +2050,439 @@ async fn health_and_app_config_say_which_rules_versions_are_played() {
     assert_eq!(unchanged.status().as_u16(), 304);
     api.stop().await;
 }
+
+// ---- tournament rooms (carrom-guys docs/api.md, "Tournament rooms") ---------
+
+/// Opens or closes tournament rooms in the served document. Every other flag
+/// is absent, which counts as on.
+async fn tournaments_flag(pool: &PgPool, open: bool) {
+    sqlx::query(
+        "insert into app_config (id, version, document) values (1, 2, $1)
+         on conflict (id) do update set document = excluded.document",
+    )
+    .bind(json!({"config_version": 2, "flags": {"tournaments": open}}))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A request from an app on `rules` that names `features` in
+/// `x-client-features` (`None`: a build from before tournament rooms).
+fn from_app(
+    method: &str,
+    path: &str,
+    token: &str,
+    body: Value,
+    rules: Option<u32>,
+    features: Option<&str>,
+) -> Request<Body> {
+    let mut request = on_rules(method, path, token, body, rules);
+    if let Some(features) = features {
+        request
+            .headers_mut()
+            .insert("x-client-features", features.parse().unwrap());
+    }
+    request
+}
+
+const SCREENS: Option<&str> = Some("tournaments");
+
+/// A tournament room opened by `host` on the newest rules, with `seats`.
+async fn tournament_room(api: &Api, host: &str, seats: u8) -> (String, String) {
+    let (status, room) = answer(
+        api.raw(from_app(
+            "POST",
+            "/rooms",
+            host,
+            json!({"seats": seats, "mode": "freestyle", "kind": "tournament"}),
+            Some(NEWEST),
+            SCREENS,
+        ))
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{room}");
+    (
+        room["room_id"].as_str().unwrap().to_owned(),
+        room["code"].as_str().unwrap().to_owned(),
+    )
+}
+
+async fn join_from(
+    api: &Api,
+    token: &str,
+    code: &str,
+    rules: Option<u32>,
+    features: Option<&str>,
+) -> (u16, Value) {
+    answer(
+        api.raw(from_app(
+            "POST",
+            "/rooms/join",
+            token,
+            json!({"code": code}),
+            rules,
+            features,
+        ))
+        .await,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_tournament_room_seats_three_to_eight_and_says_its_kind() {
+    let api = Api::start().await;
+    tournaments_flag(&api.pool, true).await;
+    let host = api.guest().await;
+    let create = |body: Value| {
+        let api = &api;
+        let host = host.clone();
+        async move {
+            answer(
+                api.raw(from_app(
+                    "POST",
+                    "/rooms",
+                    &host,
+                    body,
+                    Some(NEWEST),
+                    SCREENS,
+                ))
+                .await,
+            )
+            .await
+        }
+    };
+    for seats in [3, 8] {
+        let (status, room) =
+            create(json!({"seats": seats, "mode": "classic", "kind": "tournament"})).await;
+        assert_eq!(status, 200, "{seats} seats is a tournament: {room}");
+        assert_eq!(room["kind"], "tournament", "the answer says what was made");
+    }
+    for seats in [2, 9] {
+        let (status, body) =
+            create(json!({"seats": seats, "mode": "freestyle", "kind": "tournament"})).await;
+        assert_eq!(
+            (status, body["error"].as_str(), body["message"].as_str()),
+            (
+                400,
+                Some("bad_seats"),
+                Some("a tournament has 3 to 8 players")
+            ),
+            "{seats} seats: {body}"
+        );
+    }
+    let (status, body) = create(json!({"seats": 4, "mode": "freestyle", "kind": "league"})).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("bad_kind")),
+        "{body}"
+    );
+    let (status, room) = create(json!({"seats": 2, "mode": "freestyle"})).await;
+    assert_eq!(
+        (status, room["kind"].as_str()),
+        (200, Some("friendly")),
+        "no kind is a friendly room, as it always was: {room}"
+    );
+    let (status, room) = answer(
+        api.raw(from_app(
+            "POST",
+            "/rooms",
+            &host,
+            json!({"seats": 5, "mode": "disc_pool", "kind": "tournament"}),
+            None,
+            SCREENS,
+        ))
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "1-against-1 is every version's game: {room}");
+    let (kind, seats, rules): (String, i16, i32) =
+        sqlx::query_as("select kind, seats, rules from rooms where id = $1")
+            .bind(Uuid::parse_str(room["room_id"].as_str().unwrap()).unwrap())
+            .fetch_one(&api.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (kind.as_str(), seats, rules),
+        ("tournament", 5, i32::try_from(RULES_ONE).unwrap()),
+        "the creator's rules version, as for any room"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn tournament_rooms_stay_shut_until_the_flag_opens_them() {
+    let api = Api::start().await;
+    let host = api.guest().await;
+    let tournament = json!({"seats": 4, "mode": "freestyle", "kind": "tournament"});
+    let (status, body) = answer(
+        api.raw(from_app(
+            "POST",
+            "/rooms",
+            &host,
+            tournament.clone(),
+            Some(NEWEST),
+            SCREENS,
+        ))
+        .await,
+    )
+    .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (403, Some("feature_disabled")),
+        "a fresh server ships them off: {body}"
+    );
+    let (status, friendly) = api
+        .call(
+            "POST",
+            "/rooms",
+            Some(&host),
+            Some(json!({"seats": 2, "mode": "freestyle"})),
+        )
+        .await;
+    assert_eq!(status, 200, "friendly rooms are not behind it: {friendly}");
+
+    tournaments_flag(&api.pool, true).await;
+    let (_, code) = tournament_room(&api, &host, 4).await;
+    tournaments_flag(&api.pool, false).await;
+    let guest = api.guest().await;
+    let (status, body) = join_from(&api, &guest, &code, Some(NEWEST), SCREENS).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (403, Some("feature_disabled")),
+        "joining one is shut too: {body}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn an_older_app_is_told_to_update_before_any_other_refusal_of_a_tournament_join() {
+    let api = Api::start().await;
+    tournaments_flag(&api.pool, true).await;
+    let host = api.guest().await;
+    let (_, code) = tournament_room(&api, &host, 3).await;
+
+    let old = api.guest().await;
+    let (status, body) = join_from(&api, &old, &code, None, None).await;
+    assert_eq!(
+        (status, body["error"].as_str(), body["message"].as_str()),
+        (
+            409,
+            Some("room_needs_update"),
+            Some("This is a tournament room. Update Carrom Guys to join it.")
+        ),
+        "before rules_mismatch, because an update fixes both: {body}"
+    );
+    let (status, body) = join_from(&api, &old, &code, None, SCREENS).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("rules_mismatch")),
+        "with the screens, the version is the next thing wrong: {body}"
+    );
+
+    for _ in 0..2 {
+        let guest = api.guest().await;
+        let (status, joined) = join_from(&api, &guest, &code, Some(NEWEST), SCREENS).await;
+        assert_eq!(status, 200, "{joined}");
+        assert_eq!(joined["kind"], "tournament", "the join says what it joined");
+    }
+    let (status, body) = join_from(&api, &old, &code, Some(NEWEST), None).await;
+    assert_eq!(
+        body["error"].as_str(),
+        Some("room_needs_update"),
+        "a full room still tells an older app to update first ({status})"
+    );
+    let late = api.guest().await;
+    let (status, body) = join_from(&api, &late, &code, Some(NEWEST), SCREENS).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("room_full")),
+        "{body}"
+    );
+    let (status, body) = answer(
+        api.raw(on_rules(
+            "POST",
+            "/rooms/join?features=tournaments",
+            &late,
+            json!({"code": code}),
+            Some(NEWEST),
+        ))
+        .await,
+    )
+    .await;
+    assert_eq!(
+        body["error"].as_str(),
+        Some("room_full"),
+        "the features may come as a query parameter too ({status})"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_tournament_room_is_left_like_any_room_and_its_invite_says_what_it_is() {
+    let api = Api::start().await;
+    tournaments_flag(&api.pool, true).await;
+    let (host, friend) = (api.guest().await, api.guest().await);
+    let code_of = |token: String| {
+        let api = &api;
+        async move {
+            api.call("GET", "/me", Some(&token), None).await.1["user"]["public_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let (host_code, friend_code) = (code_of(host.clone()).await, code_of(friend.clone()).await);
+    for (from, to) in [(&host, &friend_code), (&friend, &host_code)] {
+        let (status, body) = api
+            .call(
+                "POST",
+                "/friends/requests",
+                Some(from),
+                Some(json!({"public_id": to})),
+            )
+            .await;
+        assert!(status == 201 || status == 200, "{body}");
+    }
+    let (id, code) = tournament_room(&api, &host, 4).await;
+    let (status, _) = api
+        .call(
+            "POST",
+            &format!("/rooms/{id}/invite"),
+            Some(&host),
+            Some(json!({"public_id": friend_code})),
+        )
+        .await;
+    assert_eq!(status, 204);
+    let (_, inbox) = api.call("GET", "/notifications", Some(&friend), None).await;
+    let invite = inbox["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["kind"] == "room_invite")
+        .expect("the invite is in the inbox");
+    assert_eq!(
+        (
+            invite["data"]["code"].as_str(),
+            invite["data"]["kind"].as_str()
+        ),
+        (Some(code.as_str()), Some("tournament")),
+        "the app can say tournament before it follows the invite: {invite}"
+    );
+
+    let (status, _) = join_from(&api, &friend, &code, Some(NEWEST), SCREENS).await;
+    assert_eq!(status, 200);
+    let (status, _) = api
+        .call("DELETE", &format!("/rooms/{id}"), Some(&friend), None)
+        .await;
+    assert_eq!(status, 204, "leaving a tournament room always works");
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn every_member_of_a_tournament_room_gets_its_one_voice_channel() {
+    let api = Api::start_with_voice().await;
+    tournaments_flag(&api.pool, true).await;
+    let host = api.guest().await;
+    let (id, code) = tournament_room(&api, &host, 8).await;
+    let mut members = vec![host];
+    for _ in 0..2 {
+        let guest = api.guest().await;
+        let (status, _) = join_from(&api, &guest, &code, Some(NEWEST), SCREENS).await;
+        assert_eq!(status, 200);
+        members.push(guest);
+    }
+    let mut rooms = std::collections::BTreeSet::new();
+    for token in &members {
+        let (status, body) = api
+            .call("POST", &format!("/rooms/{id}/voice"), Some(token), None)
+            .await;
+        assert_eq!(status, 200, "every member, whatever they are doing: {body}");
+        rooms.insert(body["room"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(
+        rooms.into_iter().collect::<Vec<_>>(),
+        vec![format!("carrom-room-{id}")],
+        "one channel for the whole room"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn trophies_are_counted_from_finished_tournaments_on_me_and_on_friends() {
+    let api = Api::start().await;
+    let (champ, friend) = (api.guest().await, api.guest().await);
+    let champ_id = api.user_id(&champ).await;
+    let (_, me) = api.call("GET", "/me", Some(&champ), None).await;
+    assert_eq!(me["tournament_trophies"], 0, "none won yet: {me}");
+    for (status, champion) in [
+        ("finished", Some(champ_id)),
+        ("finished", Some(champ_id)),
+        ("finished", None),
+        ("abandoned", None),
+        ("running", None),
+    ] {
+        sqlx::query(
+            "insert into tournaments (id, room_id, host_id, rules, mode, entrants, status, ended, \
+                                      bracket, view, champion_id, version, started_at, finished_at) \
+             values ($1, $2, $3, 2, 'freestyle', array[$3]::uuid[], $4, \
+                     case when $4 = 'abandoned' then 'closed' end, '{}', '{}', $5, 1, now(), \
+                     case when $4 = 'running' then null else now() end)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(Uuid::new_v4())
+        .bind(champ_id)
+        .bind(status)
+        .bind(champion)
+        .execute(&api.pool)
+        .await
+        .unwrap();
+    }
+    let (_, me) = api.call("GET", "/me", Some(&champ), None).await;
+    assert_eq!(
+        me["tournament_trophies"], 2,
+        "one per finished tournament won, and nothing for one abandoned or running: {me}"
+    );
+    let champ_code = me["user"]["public_id"].as_str().unwrap().to_owned();
+    let friend_code = api.call("GET", "/me", Some(&friend), None).await.1["user"]["public_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (from, to) in [(&champ, &friend_code), (&friend, &champ_code)] {
+        api.call(
+            "POST",
+            "/friends/requests",
+            Some(from),
+            Some(json!({"public_id": to})),
+        )
+        .await;
+    }
+    let (_, friends) = api.call("GET", "/friends", Some(&friend), None).await;
+    assert_eq!(
+        friends["friends"][0]["tournament_trophies"], 2,
+        "a friend's trophies show on the friends list: {friends}"
+    );
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn the_dashboard_lists_each_rooms_kind() {
+    let api = Api::start_with_admin("s3cret-admin").await;
+    tournaments_flag(&api.pool, true).await;
+    let host = api.guest().await;
+    let (id, _) = tournament_room(&api, &host, 4).await;
+    let (status, body) = api.admin("GET", "/admin/rooms", "s3cret-admin", None).await;
+    assert_eq!(status, 200, "{body}");
+    let room = body["rooms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id.as_str())
+        .expect("listed");
+    assert_eq!(room["kind"], "tournament");
+    assert_eq!(
+        body["tournaments_running"], 0,
+        "a deploy can see that none is running: {body}"
+    );
+    api.stop().await;
+}
