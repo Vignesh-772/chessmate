@@ -659,6 +659,42 @@ impl CarromHub {
 
     // ---- results and withdrawals ---------------------------------------
 
+    /// The winners a tournament match's `game_over` names: the one player
+    /// the bracket sends through. A tied Freestyle board (two winners), or
+    /// one nobody won, goes to the better seed. Otherwise both players of a
+    /// tie would read a win, and its watchers that nobody went through,
+    /// while the bracket moved one of them on. Any other match's winners are
+    /// left as the board decided them.
+    pub(super) fn one_through(&self, match_id: Uuid, winners: Vec<u8>) -> Vec<u8> {
+        let Some(m) = self.matches.get(&match_id) else {
+            return winners;
+        };
+        if m.kind != MatchKind::Tournament || winners.len() == 1 {
+            return winners;
+        }
+        let Some(cup) = m
+            .room
+            .as_ref()
+            .and_then(|(room_id, _)| self.lobbies.get(room_id))
+            .and_then(|l| l.cup.as_deref())
+        else {
+            return winners;
+        };
+        let candidates: Vec<u8> = if winners.is_empty() {
+            (0..m.seats.len() as u8).collect()
+        } else {
+            winners.clone()
+        };
+        candidates
+            .into_iter()
+            .filter_map(|seat| {
+                let user = m.seats.get(usize::from(seat))?.user;
+                Some((cup.seed_of(user)?, seat))
+            })
+            .min()
+            .map_or(winners, |(_, seat)| vec![seat])
+    }
+
     /// A tournament match ended. Its winner goes through, with the game's end
     /// reason and the score as the board showed it. A shared win (a tied
     /// Freestyle board) sends the better seed through: a knockout needs one

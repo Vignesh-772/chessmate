@@ -1708,6 +1708,8 @@ impl CarromHub {
         reason: EndReason,
         now: u64,
     ) -> Vec<Out> {
+        // A knockout sends one player through, and the ending says which.
+        let winners = self.one_through(match_id, winners);
         // Rewards, rating and grants need the database, so the hub sends
         // them empty and `live` fills in each player's own copy.
         let msg = ServerMsg::GameOver {
