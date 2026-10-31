@@ -122,6 +122,13 @@ async fn apply(state: &CarromState, mut out: Vec<Out>, mut finished: Vec<Finishe
                         .send(conn, Frame::Close(code, reason))
                         .await;
                 }
+                // Written where the hub put it, before the tournament_update
+                // that follows it: a champion's app asks /me for the trophy as
+                // soon as the final arrives, and a restart must find every
+                // tournament a member has been shown.
+                Out::Effect(Effect::RecordTournament(record)) => {
+                    record_tournament(state, &record).await;
+                }
                 Out::Effect(effect) => effects.push(effect),
             }
         }
