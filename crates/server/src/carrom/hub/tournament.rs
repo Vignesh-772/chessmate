@@ -49,6 +49,18 @@ pub(super) struct Tournament {
     started_at_ms: u64,
 }
 
+/// A tournament room's next tournament, minted at `room_start` and kept
+/// until a tournament starts with it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PendingCup {
+    /// The tournament's id, and so its card's ledger key.
+    id: Uuid,
+    /// Whose card the key is charged to: the host who pressed start.
+    payer: Uuid,
+    /// The card is known to be taken: the start was refused after its charge.
+    paid: bool,
+}
+
 struct Gate {
     deadline_ms: u64,
     /// The seeds who have said they are ready.
@@ -245,15 +257,26 @@ impl CarromHub {
         let lobby = self.lobbies.get_mut(&room_id).expect("checked above");
         lobby.starting = true;
         // Minted once and kept until a tournament starts with it, so a start
-        // refused after its charge and retried pays once, and a restarted hub,
-        // which mints anew, never replays a key already paid.
-        let (tournament_id, payer) = *lobby
-            .pending_cup
-            .get_or_insert_with(|| (Uuid::new_v4(), user));
+        // refused after its charge and retried pays once, whoever is host by
+        // then, and a restarted hub, which mints anew, never replays a key
+        // already paid. A key nobody is known to have paid for (no card, or a
+        // charge that failed) is the host's who pressed start: a new host
+        // starts on their own card, never on someone who has since handed
+        // over or left. A failed charge that did take a card is then a key no
+        // tournament started on, which the next boot gives back.
+        let pending = match lobby.pending_cup {
+            Some(p) if p.paid || p.payer == user => p,
+            _ => PendingCup {
+                id: Uuid::new_v4(),
+                payer: user,
+                paid: false,
+            },
+        };
+        lobby.pending_cup = Some(pending);
         vec![Out::Effect(Effect::ChargeTournamentCard {
             room_id,
-            host: payer,
-            tournament_id,
+            host: pending.payer,
+            tournament_id: pending.id,
         })]
     }
 
@@ -313,8 +336,11 @@ impl CarromHub {
         };
         // An answer for a start this lobby never asked for (the room was
         // closed and opened again while the charge was out).
-        if lobby.pending_cup.map(|(id, _)| id) != Some(tournament_id) {
+        let Some(pending) = lobby.pending_cup.as_mut().filter(|p| p.id == tournament_id) else {
             return Vec::new();
+        };
+        if matches!(result, ChargeResult::Charged | ChargeResult::AlreadyCharged) {
+            pending.paid = true;
         }
         lobby.starting = false;
         let host = lobby.snapshot.host;
@@ -335,7 +361,7 @@ impl CarromHub {
     /// or not, and opens the first round's gates.
     fn begin_cup(&mut self, room_id: Uuid, now: u64) -> Vec<Out> {
         let lobby = &self.lobbies[&room_id];
-        let Some((id, payer)) = lobby.pending_cup else {
+        let Some(PendingCup { id, payer, .. }) = lobby.pending_cup else {
             return Vec::new();
         };
         let entrants = lobby.snapshot.members.clone();

@@ -328,6 +328,60 @@ fn a_host_with_no_room_card_starts_nothing_and_a_retry_pays_once() {
 }
 
 #[test]
+fn a_new_host_after_a_start_that_paid_nothing_pays_with_their_own_card() {
+    let mut hub = room_of(3);
+    let unpaid = charge_of(&room_start(&mut hub, 1, 10));
+    hub.tournament_charged(ROOM, unpaid, ChargeResult::NoCards, 20);
+    // The host hands the room to user 2 (or leaves, which does the same).
+    let mut snapshot = cup_room(&[1, 2, 3], 8);
+    snapshot.host = user(2);
+    hub.sync_room(snapshot, Vec::new(), 25);
+    let out = room_start(&mut hub, 2, 30);
+    let fresh = charge_of(&out);
+    assert_eq!(
+        effects(&out),
+        vec![Effect::ChargeTournamentCard {
+            room_id: ROOM,
+            host: user(2),
+            tournament_id: fresh,
+        }],
+        "the new host's start charges the new host, never the one who handed over"
+    );
+    assert_ne!(
+        fresh, unpaid,
+        "under a key of their own: nobody paid the old one"
+    );
+}
+
+#[test]
+fn a_card_already_paid_carries_its_tournament_to_a_new_host_without_a_second_charge() {
+    let mut hub = room_of(3);
+    let paid = charge_of(&room_start(&mut hub, 1, 10));
+    // A member leaves while the charge is out, so the start is refused after it.
+    hub.sync_room(cup_room(&[1, 2], 8), Vec::new(), 15);
+    hub.tournament_charged(ROOM, paid, ChargeResult::Charged, 20);
+    let mut snapshot = cup_room(&[1, 2, 3], 8);
+    snapshot.host = user(2);
+    hub.sync_room(snapshot, Vec::new(), 25);
+    assert_eq!(
+        effects(&room_start(&mut hub, 2, 30)),
+        vec![Effect::ChargeTournamentCard {
+            room_id: ROOM,
+            host: user(1),
+            tournament_id: paid,
+        }],
+        "the card already taken is replayed, so the tournament costs one card in all"
+    );
+    let out = hub.tournament_charged(ROOM, paid, ChargeResult::AlreadyCharged, 40);
+    assert!(hub.tournament_running(ROOM));
+    assert_eq!(
+        records(&out).first().map(|r| r.payer),
+        Some(user(1)),
+        "and its record names who paid, whom a restart refunds"
+    );
+}
+
+#[test]
 fn a_start_refused_after_its_card_was_charged_is_retried_on_the_same_card() {
     let mut hub = room_of(3);
     let id = charge_of(&room_start(&mut hub, 1, 10));
